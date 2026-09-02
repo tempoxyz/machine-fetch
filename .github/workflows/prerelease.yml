@@ -1,8 +1,6 @@
 name: Prerelease
 
 on:
-  push:
-    branches: [main]
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
 
@@ -16,7 +14,7 @@ concurrency:
 jobs:
   publish:
     name: Package preview
-    if: vars.PKG_PR_NEW_ENABLED == 'true' && github.repository == 'tempoxyz/machine-fetch' && (github.event_name == 'push' || !github.event.pull_request.draft)
+    if: vars.PKG_PR_NEW_ENABLED == 'true' && github.repository == 'tempoxyz/machine-fetch' && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
