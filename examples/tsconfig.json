@@ -1,0 +1,13 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "machine-fetch": ["../src/index.ts"],
+      "machine-fetch/evm": ["../src/evm.ts"],
+      "machine-fetch/mppx": ["../src/mppx.ts"],
+      "machine-fetch/x402": ["../src/x402.ts"]
+    },
+    "types": ["node"]
+  },
+  "include": ["./*.ts"]
+}

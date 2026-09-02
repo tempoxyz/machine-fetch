@@ -1,0 +1,234 @@
+# Public API
+
+## `machine-fetch`
+
+### `machineFetch(options)`
+
+Creates a Fetch-compatible function. The protocol adapter observes the selected payment, then
+`machineFetch` resolves metadata, enforces policy, prepares funds, and lets the protocol client
+create its credential.
+
+```ts
+type MachineFetchOptions = {
+  payment: PaymentClient
+  sources?: readonly PaymentSource[]
+  policy?: PaymentPolicy
+  onEvent?(event: MachineFetchEvent): void | Promise<void>
+}
+
+type MachineFetch = {
+  (input: RequestInfo | URL, init?: RequestInit & { payment?: boolean }): Promise<Response>
+  readonly raw: typeof globalThis.fetch
+  dispose(): void
+}
+```
+
+`payment: false` bypasses payment handling for one request. `raw` is the underlying unwrapped
+Fetch function. Call `dispose()` when a long-lived x402 adapter is no longer needed.
+
+### `PaymentPolicy`
+
+```ts
+type PaymentPolicy = {
+  allowedOrigins?: readonly string[]
+  allowedNetworks?: readonly string[]
+  allowedProtocols?: readonly string[]
+  maxAtomicAmount?: bigint
+  maxPayment?: { amount: string; currency: string }
+  sameCurrencyOnly?: boolean // default true
+  maxSlippageBps?: number // default 100
+  deadlineSeconds?: number // default 30
+}
+```
+
+Origin policy runs before the first request. Payment policy runs after a payment is selected and
+metadata is resolved, but before funding or signing. `maxPayment` fails closed when currency or
+decimals are unavailable; use `maxAtomicAmount` for raw unit limits.
+
+### `PaymentClient`
+
+```ts
+type PaymentClient = {
+  name: string
+  protocols: readonly string[]
+  bind(options: { beforePayment: BeforePayment }): {
+    fetch: typeof globalThis.fetch
+    raw: typeof globalThis.fetch
+    dispose?(): void
+  }
+}
+```
+
+Implement this interface to add another payment protocol. The adapter must invoke
+`beforePayment` after selecting a challenge and immediately before credential creation.
+
+### Common models
+
+```ts
+type MaybePromise<T> = T | Promise<T>
+
+type PaymentRequirement = {
+  protocol: string
+  method: string
+  intent: string
+  network: string
+  asset: string
+  amount: bigint
+  recipient?: string
+  resource?: string
+  currency?: string
+  decimals?: number
+  metadata?: Readonly<Record<string, unknown>>
+}
+
+type PaymentPreparation = {
+  context?: unknown
+  funding?: FundingReceipt
+}
+
+type FundingReceipt = {
+  source: string
+  status: 'available' | 'acquired'
+  network: string
+  assetIn?: string
+  amountIn?: bigint
+  assetOut: string
+  amountOut: bigint
+  reference?: string
+}
+
+type PaymentSourceContext = {
+  policy: ResolvedPaymentPolicy
+}
+
+type BoundPaymentClient = {
+  fetch: typeof globalThis.fetch
+  raw: typeof globalThis.fetch
+  dispose?(): void
+}
+```
+
+`ResolvedPaymentPolicy` has the same optional allowlists and ceilings as `PaymentPolicy`; its
+`sameCurrencyOnly`, `maxSlippageBps`, and `deadlineSeconds` fields are required after defaults are
+applied. `BeforePayment` is the hook signature connecting a `PaymentClient` to this pipeline.
+
+### `PaymentSource`
+
+```ts
+type PaymentSource = {
+  name: string
+  resolve?(requirement: PaymentRequirement):
+    | PaymentRequirement
+    | undefined
+    | Promise<PaymentRequirement | undefined>
+  prepare(requirement: PaymentRequirement, context: PaymentSourceContext):
+    | PaymentPreparation
+    | undefined
+    | Promise<PaymentPreparation | undefined>
+}
+```
+
+Sources are tried in order. `resolve` returns `undefined` when unsupported. A source without
+`resolve` is a catch-all. `prepare` may acquire funds and/or return protocol-specific credential
+context.
+
+### Events
+
+`payment.challenge`, `funding.complete`, `payment.ready`, and `payment.failed`. Observers are
+best-effort: thrown observer errors never alter payment control flow.
+
+```ts
+type MachineFetchEvent =
+  | { type: 'payment.challenge'; requirement: PaymentRequirement }
+  | { type: 'funding.complete'; requirement: PaymentRequirement; receipt: FundingReceipt }
+  | { type: 'payment.ready'; requirement: PaymentRequirement }
+  | { type: 'payment.failed'; requirement: PaymentRequirement; error: Error }
+```
+
+### Errors
+
+`MachineFetchError`, `PaymentPolicyError`, `FundingError`, `NoRouteError`, and
+`InsufficientFundsError`.
+
+## `machine-fetch/mppx`
+
+### `fromMppx(client, options?)`
+
+Adapts an existing `Mppx.create(...)` client. It reuses the client's methods, transport, and raw
+Fetch function. Mppx continues to negotiate native MPP and x402, retry requests, and create the
+actual credentials.
+
+```ts
+const payment = fromMppx(mppx, {
+  maxPaymentRetries: 3,
+  acceptPaymentPolicy: 'same-origin',
+})
+```
+
+Mppx does not expose its create-time attestation, payment preferences, challenge ordering, or
+retry configuration on the returned client. Pass any of those settings again in `options`. Event
+handlers registered on the original instance are not transferred; use `machineFetch.onEvent` on
+the wrapper or register handlers on a client created specifically for the wrapper.
+
+Also exported: `MppxClient`, `FromMppxOptions`, and `normalizeMppxChallenge`.
+
+## `machine-fetch/x402`
+
+### `fromX402(client, options?)`
+
+Adapts an official `x402Client`. Existing scheme registrations, extensions, selectors, spend
+controls, and hooks remain active. `options.fetch` selects the raw Fetch implementation.
+
+One active machine-fetch binding is allowed per x402 client; call `dispose()` before rebinding.
+Also exported: `FromX402Options` and `normalizeX402Payment`.
+
+## `machine-fetch/evm`
+
+### `evmPayWith(options)`
+
+Creates a `PaymentSource` backed by Viem token definitions and caller-trusted exact-output routes.
+
+```ts
+type EvmPayWithOptions = {
+  tokens: readonly Token[]
+  payWith: readonly Token[]
+  routes: readonly EvmRoute[]
+  getClient(chainId: number): EvmClient | undefined | Promise<EvmClient | undefined>
+  account?: Address
+  sameCurrencyOnly?: boolean
+  maxSlippageBps?: number
+  deadlineSeconds?: number
+  readBalance?(parameters: { client: EvmClient; account: Address; token: EvmToken }):
+    bigint | Promise<bigint>
+}
+```
+
+`tokens` defines assets a server may request. `payWith` defines assets the account may spend.
+Routes are trusted integrations, not server input. The source checks target balance first, obtains
+exact-output quotes for any shortfall, applies the stricter local/global slippage and deadline,
+verifies source and post-route target balances, chooses the cheapest decimal-normalized quote for
+same-currency assets, and serializes acquisitions per chain/account.
+
+### `defineEvmRoute(route)`
+
+Defines and freezes a route with `supports`, `quoteExactOutput`, and `execute` operations. The route
+owns router allowlisting, allowance strategy, simulation, and transaction submission.
+
+```ts
+type EvmRoute = {
+  name: string
+  supports(parameters: EvmRouteSupportParameters): MaybePromise<boolean>
+  quoteExactOutput(parameters: EvmRouteQuoteParameters): MaybePromise<{
+    amountIn: bigint
+    expiresAt?: number
+    data?: unknown
+  }>
+  execute(parameters: EvmRouteExecutionParameters): MaybePromise<
+    { reference?: string } | undefined
+  >
+}
+```
+
+The subpath also exports `EvmClient`, `EvmToken`, `EvmRouteQuote`,
+`EvmRouteSupportParameters`, `EvmRouteQuoteParameters`, `EvmRouteExecutionParameters`,
+`EvmRoute`, and `EvmPayWithOptions`.
