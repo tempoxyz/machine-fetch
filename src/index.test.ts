@@ -4,7 +4,7 @@ import {
   type PaymentClient,
   PaymentPolicyError,
   type PaymentRequirement,
-} from '../src/index.js'
+} from './index.js'
 
 const requirement: PaymentRequirement = {
   protocol: 'x402',
@@ -143,5 +143,55 @@ describe('machineFetch', () => {
     })
     await expect(fetcher('https://api.example.com/data')).rejects.toThrow('no funds')
     expect(events).toEqual(['payment.challenge', 'payment.failed'])
+  })
+
+  test('continues past sources that cannot resolve the requirement', async () => {
+    const skipped = vi.fn(() => undefined)
+    const selected = vi.fn(() => undefined)
+    const fetcher = machineFetch({
+      payment: paymentClient(),
+      sources: [
+        { name: 'skip', resolve: () => undefined, prepare: skipped },
+        { name: 'selected', prepare: selected },
+      ],
+    })
+
+    await fetcher('https://api.example.com/data')
+
+    expect(skipped).not.toHaveBeenCalled()
+    expect(selected).toHaveBeenCalledOnce()
+  })
+
+  test('normalizes non-error preparation failures', async () => {
+    const fetcher = machineFetch({
+      payment: paymentClient(),
+      sources: [
+        {
+          name: 'source',
+          prepare: () => {
+            throw 'no funds'
+          },
+        },
+      ],
+    })
+
+    await expect(fetcher('https://api.example.com/data')).rejects.toThrow(
+      'Payment preparation failed',
+    )
+  })
+
+  test('exposes raw fetch and disposes the payment binding', () => {
+    const raw = vi.fn(async () => new Response())
+    const dispose = vi.fn()
+    const payment: PaymentClient = {
+      name: 'test',
+      protocols: ['x402'],
+      bind: () => ({ fetch: raw, raw, dispose }),
+    }
+    const fetcher = machineFetch({ payment })
+
+    expect(fetcher.raw).toBe(raw)
+    fetcher.dispose()
+    expect(dispose).toHaveBeenCalledOnce()
   })
 })

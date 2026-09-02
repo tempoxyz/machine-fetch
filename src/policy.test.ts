@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
-import { PaymentPolicyError } from '../src/errors.js'
-import { assertRequirement, parseUnits, resolvePolicy } from '../src/policy.js'
+import { PaymentPolicyError } from './errors.js'
+import { assertOrigin, assertRequirement, parseUnits, resolvePolicy } from './policy.js'
 
 const requirement = {
   protocol: 'mpp',
@@ -59,5 +59,19 @@ describe('policy', () => {
       ),
     ).toThrow('decimals')
     expect(() => parseUnits('1', -1)).toThrow(PaymentPolicyError)
+  })
+
+  test('accepts Request inputs and relative URLs in browser-like environments', () => {
+    const policy = resolvePolicy({ allowedOrigins: ['https://example.com'] })
+    expect(() => assertOrigin(new Request('https://example.com/data'), policy)).not.toThrow()
+    Object.defineProperty(globalThis, 'location', {
+      configurable: true,
+      value: { href: 'https://example.com/base' },
+    })
+    try {
+      expect(() => assertOrigin('/data', policy)).not.toThrow()
+    } finally {
+      Reflect.deleteProperty(globalThis, 'location')
+    }
   })
 })

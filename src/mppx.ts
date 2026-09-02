@@ -1,31 +1,46 @@
-import { Mppx } from 'mppx/client'
+import type { Challenge } from 'mppx'
+import { Mppx, type Transport } from 'mppx/client'
+import { Types as X402 } from 'mppx/x402'
 import type { PaymentClient, PaymentRequirement } from './types.js'
 
-/** Minimum Mppx client surface accepted by {@link fromMppx}. */
-export type MppxClient = Readonly<{
-  fetch: typeof globalThis.fetch
-  rawFetch: typeof globalThis.fetch
-  methods: readonly unknown[]
-  transport: unknown
+/** Public Mppx client accepted by {@link fromMppx}. */
+export type MppxClient<
+  methods extends Mppx.Methods = Mppx.Methods,
+  transport extends Transport.AnyTransport = Transport.Transport,
+> = Readonly<{
+  methods: methods
+  rawFetch: Mppx.Mppx<readonly [], transport>['rawFetch']
+  transport: transport
 }>
 
 /** Mppx create-time settings that cannot be recovered from an existing client. */
-export type FromMppxOptions = Readonly<
+export type FromMppxOptions<
+  methods extends Mppx.Methods = Mppx.Methods,
+  transport extends Transport.AnyTransport = Transport.Transport,
+> = Readonly<
   Omit<
-    Mppx.create.Config<Mppx.Methods>,
+    Mppx.create.Config<methods, transport>,
     'fetch' | 'methods' | 'onChallenge' | 'polyfill' | 'transport'
   >
 >
 
 /** Adapts an existing Mppx client without replacing its methods, transport, or raw fetch. */
-export function fromMppx(client: MppxClient, options: FromMppxOptions = {}): PaymentClient {
+export function fromMppx<
+  const methods extends Mppx.Methods,
+  const transport extends Transport.AnyTransport,
+>(
+  client: MppxClient<methods, transport>,
+  options: FromMppxOptions<methods, transport> = {},
+): PaymentClient {
   return {
     name: 'mppx',
     protocols: ['mpp', 'x402'],
     bind({ beforePayment }) {
+      // Mppx event listeners are observational and intentionally swallow listener errors. A new
+      // wrapper with onChallenge keeps policy rejection fail-closed before credential creation.
       const wrapped = Mppx.create({
-        methods: client.methods as Mppx.Methods,
-        transport: client.transport as never,
+        methods: client.methods,
+        transport: client.transport,
         fetch: client.rawFetch,
         polyfill: false,
         ...options,
@@ -40,16 +55,11 @@ export function fromMppx(client: MppxClient, options: FromMppxOptions = {}): Pay
 }
 
 /** Converts an MPP or Mppx-translated x402 challenge to the common model. */
-export function normalizeMppxChallenge(
-  challenge: Readonly<{
-    method: string
-    intent: string
-    realm: string
-    id?: string | undefined
-    request: Readonly<Record<string, unknown>>
-    meta?: Readonly<Record<string, string>> | undefined
-  }>,
-): PaymentRequirement {
+export function normalizeMppxChallenge(challenge: Challenge.Challenge): PaymentRequirement {
+  if (challenge.id.startsWith(X402.syntheticChallengeIdPrefix))
+    return normalizeX402Challenge(challenge)
+  // Native MPP request fields are method-defined. Normalize the shared conventions after Mppx has
+  // selected the method; x402 is handled above by its concrete public schema.
   const request = challenge.request
   const methodDetails = recordField(request, 'methodDetails')
   const asset = stringField(request, 'currency') ?? stringField(request, 'asset')
@@ -67,7 +77,7 @@ export function normalizeMppxChallenge(
     stringField(request, 'currencyCode') ??
     (challenge.method === 'stripe' ? stringField(request, 'currency')?.toUpperCase() : undefined)
   return {
-    protocol: isX402Request(challenge.id, request) ? 'x402' : 'mpp',
+    protocol: 'mpp',
     method: challenge.method,
     intent: challenge.intent,
     network,
@@ -78,6 +88,22 @@ export function normalizeMppxChallenge(
     ...(decimals !== undefined ? { decimals } : {}),
     ...(currency ? { currency } : {}),
     metadata: { challengeMeta: challenge.meta, request },
+  }
+}
+
+function normalizeX402Challenge(challenge: Challenge.Challenge): PaymentRequirement {
+  const request = X402.PaymentRequirementsSchema.parse(challenge.request)
+  const resource = recordField(challenge.request, 'resource')
+  return {
+    protocol: 'x402',
+    method: request.scheme,
+    intent: X402.exactIntent,
+    network: request.network,
+    asset: request.asset,
+    amount: BigInt(request.amount),
+    recipient: request.payTo,
+    resource: stringField(resource ?? {}, 'url') ?? challenge.realm,
+    metadata: { challengeMeta: challenge.meta, request: challenge.request },
   }
 }
 
@@ -107,11 +133,4 @@ function networkFromChainId(value: unknown): string | undefined {
 
 function networkFromId(method: string, value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? `${method}:${value}` : undefined
-}
-
-function isX402Request(
-  id: string | undefined,
-  request: Readonly<Record<string, unknown>>,
-): boolean {
-  return id?.startsWith('x402:') === true || 'payTo' in request || 'maxAmountRequired' in request
 }
