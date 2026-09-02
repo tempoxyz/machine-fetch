@@ -7,8 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/machine-fetch"><img src="https://img.shields.io/npm/v/machine-fetch?style=flat" alt="npm version"></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/npm/l/machine-fetch?style=flat" alt="MIT license"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
 </p>
 
 ---
@@ -18,6 +17,8 @@ still negotiates the protocol and creates credentials. `machineFetch` adds one p
 policy, currency metadata, balance checks, asset acquisition, and observability.
 
 ## Install
+
+Requires Node.js 18 or newer and an ES module project.
 
 ```bash
 npm install machine-fetch
