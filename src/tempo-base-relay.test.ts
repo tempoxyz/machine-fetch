@@ -7,6 +7,8 @@ import type { PaymentRequirement, PaymentSourceContext } from './types.js'
 
 const account = '0x0000000000000000000000000000000000000001' as Address
 const ousd = '0x0000000000000000000000000000000000000002' as Address
+const operationId =
+  '00000000-0000-4000-8000-000000000001' as `${string}-${string}-${string}-${string}-${string}`
 const baseUsdc = usdc.addresses[base.id]
 if (!baseUsdc) throw new Error('Base USDC is not defined')
 
@@ -28,7 +30,10 @@ const context = {
   },
 } satisfies PaymentSourceContext
 
-afterEach(() => vi.useRealTimers())
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+})
 
 function source(
   fundExactOutput: TempoBaseRelay['fundExactOutput'],
@@ -44,16 +49,25 @@ function source(
 }
 
 describe('Tempo OUSD to Base USDC example source', () => {
-  test('matches only x402 Base USDC and adds trusted currency metadata', async () => {
+  test('matches only exact x402 Base USDC and preserves the selected payment', () => {
     const paymentSource = source(vi.fn(), async () => 100n)
+    const selected = {
+      ...requirement,
+      asset: baseUsdc.toLowerCase(),
+      recipient: '0x0000000000000000000000000000000000000004',
+      resource: 'https://api.example.com/data',
+      metadata: { server: 'untrusted' },
+    }
 
-    expect(paymentSource.resolve(requirement)).toMatchObject({
+    expect(paymentSource.resolve(selected)).toEqual({
+      ...selected,
       currency: 'USD',
       decimals: 6,
     })
     for (const other of [
       { ...requirement, network: 'eip155:4217' },
       { ...requirement, protocol: 'mpp' },
+      { ...requirement, method: 'upto' },
       { ...requirement, asset: '0x0000000000000000000000000000000000000003' },
     ])
       expect(paymentSource.resolve(other)).toBeUndefined()
@@ -61,13 +75,73 @@ describe('Tempo OUSD to Base USDC example source', () => {
 
   test('does not call the relay when Base already has enough USDC', async () => {
     const fund = vi.fn<TempoBaseRelay['fundExactOutput']>()
+    const readBalance = vi.fn(async () => 100n)
 
-    await expect(
-      source(fund, async () => 100n).prepare(requirement, context),
-    ).resolves.toMatchObject({
-      funding: { status: 'available', network: `eip155:${base.id}`, assetOut: baseUsdc },
+    await expect(source(fund, readBalance).prepare(requirement, context)).resolves.toEqual({
+      funding: {
+        source: 'tempo-base-relay',
+        status: 'available',
+        network: `eip155:${base.id}`,
+        assetOut: baseUsdc,
+        amountOut: 100n,
+      },
     })
     expect(fund).not.toHaveBeenCalled()
+    expect(readBalance).toHaveBeenCalledOnce()
+    expect(readBalance).toHaveBeenCalledWith(account)
+  })
+
+  test('relays only the Base shortfall with bounded, deterministic inputs', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-09-02T18:00:00Z'))
+    vi.spyOn(crypto, 'randomUUID').mockReturnValue(operationId)
+    const balances = [40n, 100n]
+    const readBalance = vi.fn(async () => balances.shift() ?? 100n)
+    const fund = vi.fn<TempoBaseRelay['fundExactOutput']>(async () => ({
+      amountIn: 61n,
+      reference: 'base-fill-1',
+    }))
+
+    await expect(source(fund, readBalance).prepare(requirement, context)).resolves.toEqual({
+      funding: {
+        source: 'tempo-base-relay',
+        status: 'acquired',
+        network: `eip155:${base.id}`,
+        assetIn: ousd,
+        amountIn: 61n,
+        assetOut: baseUsdc,
+        amountOut: 60n,
+        reference: 'base-fill-1',
+      },
+    })
+    expect(fund).toHaveBeenCalledOnce()
+    expect(fund).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operationId,
+        source: { network: 'eip155:4217', asset: ousd, account },
+        destination: { network: `eip155:${base.id}`, asset: baseUsdc, account },
+        amountOut: 60n,
+        maxSlippageBps: 50,
+        deadline: 1_788_372_001,
+      }),
+    )
+    expect(fund.mock.calls[0]?.[0].signal.aborted).toBe(false)
+    expect(readBalance).toHaveBeenCalledTimes(2)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  test('propagates relay rejection without checking the destination again', async () => {
+    vi.useFakeTimers()
+    const readBalance = vi.fn(async () => 0n)
+    const fund = vi.fn<TempoBaseRelay['fundExactOutput']>(async () => {
+      throw new Error('relay unavailable')
+    })
+
+    await expect(source(fund, readBalance).prepare(requirement, context)).rejects.toThrow(
+      'relay unavailable',
+    )
+    expect(readBalance).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   test.each([
@@ -85,22 +159,25 @@ describe('Tempo OUSD to Base USDC example source', () => {
 
   test('aborts timed-out relay work and exposes the operation ID for reconciliation', async () => {
     vi.useFakeTimers()
-    let signal: AbortSignal | undefined
-    const paymentSource = source(
-      (request) => {
-        signal = request.signal
-        return new Promise(() => undefined)
-      },
-      async () => 0n,
-    )
+    vi.setSystemTime(new Date('2026-09-02T18:00:00Z'))
+    vi.spyOn(crypto, 'randomUUID').mockReturnValue(operationId)
+    let request: Parameters<TempoBaseRelay['fundExactOutput']>[0] | undefined
+    const readBalance = vi.fn(async () => 0n)
+    const paymentSource = source((value) => {
+      request = value
+      return new Promise(() => undefined)
+    }, readBalance)
 
     const preparation = paymentSource.prepare(requirement, context)
     const rejection = expect(preparation).rejects.toThrow(
-      /^Relay funding timed out; reconcile operation .+ before retrying$/,
+      `Relay funding timed out; reconcile operation ${operationId} before retrying`,
     )
     await vi.advanceTimersByTimeAsync(1_000)
 
     await rejection
-    expect(signal?.aborted).toBe(true)
+    expect(request).toMatchObject({ operationId, deadline: 1_788_372_001 })
+    expect(request?.signal.aborted).toBe(true)
+    expect(readBalance).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

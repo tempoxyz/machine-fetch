@@ -2,8 +2,7 @@ import type { Address } from 'viem'
 import { base, tempo } from 'viem/chains'
 import { usdc } from 'viem/tokens'
 
-const baseUsdc = usdc.addresses[base.id]
-if (!baseUsdc) throw new Error('Base USDC is not defined')
+const baseUsdc = usdc.addresses[base.id] as Address
 
 export type TempoBaseRelay = Readonly<{
   name: string
@@ -54,6 +53,7 @@ export function tempoOusdToBaseUsdc(options: TempoBaseRelaySourceOptions) {
     resolve(requirement: Requirement) {
       if (
         requirement.protocol !== 'x402' ||
+        requirement.method !== 'exact' ||
         requirement.network !== destinationNetwork ||
         requirement.asset.toLowerCase() !== baseUsdc.toLowerCase()
       )
@@ -130,18 +130,19 @@ async function beforeDeadline<result>(
   operationId: string,
 ): Promise<result> {
   const controller = new AbortController()
-  let timeout: ReturnType<typeof setTimeout> | undefined
+  let rejectExpired!: (error: Error) => void
   const expired = new Promise<never>((_resolve, reject) => {
-    timeout = setTimeout(() => {
-      reject(
-        new Error(`Relay funding timed out; reconcile operation ${operationId} before retrying`),
-      )
-      controller.abort()
-    }, timeoutMs)
+    rejectExpired = reject
   })
+  const timeout = setTimeout(() => {
+    rejectExpired(
+      new Error(`Relay funding timed out; reconcile operation ${operationId} before retrying`),
+    )
+    controller.abort()
+  }, timeoutMs)
   try {
     return await Promise.race([run(controller.signal), expired])
   } finally {
-    if (timeout) clearTimeout(timeout)
+    clearTimeout(timeout)
   }
 }

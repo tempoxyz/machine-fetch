@@ -371,7 +371,7 @@ and payment remain separate operations unless the upstream payment client provid
 
 ### Custom cross-network relay funding
 
-A custom `PaymentSource` may prepare an x402 payment across networks. For example, an
+A custom `PaymentSource` may prepare an exact x402 payment across networks. For example, an
 application-configured relay can auto-swap OUSD held on Tempo into Base USDC for the payment
 account:
 
