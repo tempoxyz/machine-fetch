@@ -170,6 +170,10 @@ retry configuration on the returned client. Pass any of those settings again in 
 handlers registered on the original instance are not transferred; use `machineFetch.onEvent` on
 the wrapper or register handlers on a client created specifically for the wrapper.
 
+For an OUSD-funded Tempo account, configure Mppx with
+`tempo({ account, autoSwap: { tokenIn: [ousd] } })`. Mppx owns that atomic DEX swap; `fromMppx`
+preserves the selected challenge and exposes it to machine-fetch policy before Mppx signs.
+
 Also exported: `MppxClient`, `FromMppxOptions`, and `normalizeMppxChallenge`.
 
 ## `machine-fetch/x402`

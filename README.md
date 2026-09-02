@@ -37,9 +37,21 @@ npm install machine-fetch @x402/core @x402/fetch @x402/evm viem
 import { machineFetch } from 'machine-fetch'
 import { fromMppx } from 'machine-fetch/mppx'
 import { Mppx, tempo } from 'mppx/client'
+import { getAddress } from 'viem'
+import { privateKeyToAccount } from 'viem/accounts'
+
+const account = privateKeyToAccount(process.env.TEMPO_PRIVATE_KEY as `0x${string}`)
+const ousdAddress = process.env.OUSD_ADDRESS
+if (!ousdAddress) throw new Error('OUSD_ADDRESS is required')
+const ousd = getAddress(ousdAddress)
 
 const mppx = Mppx.create({
-  methods: [tempo({ account })],
+  methods: [
+    tempo({
+      account,
+      autoSwap: { tokenIn: [ousd], slippage: 0.5 },
+    }),
+  ],
   polyfill: false,
 })
 
@@ -55,7 +67,9 @@ const response = await fetchPaid('https://api.example.com/data')
 ```
 
 The call is ordinary Fetch: initial request, payment challenge, local policy/funding, credential,
-retry. Free endpoints remain ordinary requests.
+retry. If the account holds OUSD but the service requests another USD-denominated TIP-20, Mppx
+prepends an exact-output Tempo DEX swap and submits the swap plus payment atomically. Free endpoints
+remain ordinary requests.
 
 ## Existing Clients
 
@@ -85,9 +99,17 @@ remain active.
 import { Mppx, evm, tempo } from 'mppx/client'
 import { machineFetch } from 'machine-fetch'
 import { fromMppx } from 'machine-fetch/mppx'
+import { getAddress } from 'viem'
+
+const ousdAddress = process.env.OUSD_ADDRESS
+if (!ousdAddress) throw new Error('OUSD_ADDRESS is required')
+const ousd = getAddress(ousdAddress)
 
 const mppx = Mppx.create({
-  methods: [tempo({ account, autoSwap: true }), evm({ account })],
+  methods: [
+    tempo({ account, autoSwap: { tokenIn: [ousd], slippage: 0.5 } }),
+    evm({ account }),
+  ],
   polyfill: false,
 })
 
@@ -97,12 +119,41 @@ const fetchPaid = machineFetch({
 })
 ```
 
-Mppx handles both wire protocols. It prefers native MPP when both are offered and can pay x402
-exact EVM requirements through its EVM method.
+Mppx handles both wire protocols. It prefers native MPP when both are offered, atomically swaps
+OUSD for the requested Tempo payment token when needed, and pays x402 exact EVM requirements
+through its EVM method.
 
 ## Funding
 
 Payment sources run after a challenge is selected and before its credential is created.
+
+For OUSD-funded Tempo agents, keep the swap inside Mppx:
+
+```ts
+const fetchPaid = machineFetch({
+  payment: fromMppx(
+    Mppx.create({
+      methods: [
+        tempo({
+          account,
+          autoSwap: {
+            tokenIn: [ousd],
+            slippage: 0.5,
+          },
+        }),
+      ],
+      polyfill: false,
+    }),
+  ),
+  policy: { maxPayment: { amount: '0.25', currency: 'USD' } },
+})
+```
+
+`tokenIn` makes OUSD the preferred funding asset. Mppx checks the requested TIP-20 balance first;
+when it is short, it quotes the exact output on Tempo's stablecoin DEX and batches approval, swap,
+and payment in one transaction. Use the deployed OUSD address for the selected Tempo network.
+
+For non-Tempo EVM clients, acquisition can instead be a separate pre-funding transaction:
 
 ```ts
 const fetchPaid = machineFetch({
@@ -126,17 +177,15 @@ const fetchPaid = machineFetch({
 balance first, then asks only caller-configured routes for exact-output quotes. It never trusts
 server-provided routers or calldata.
 
-Tempo Mppx clients should normally use `tempo({ autoSwap: true })`: Mppx can compose the swap and
-payment atomically. `evmPayWith` is for EVM clients where acquisition is a separate pre-funding
-transaction.
+`evmPayWith` is for EVM clients where acquisition is a separate pre-funding transaction.
 
 ## Examples
 
 | Example | Purpose |
 | --- | --- |
+| [`tempo-autoswap.ts`](./examples/tempo-autoswap.ts) | Atomic OUSD-to-payment-token swap on Tempo |
+| [`mppx-x402.ts`](./examples/mppx-x402.ts) | OUSD-funded Tempo MPP plus x402 in one Mppx client |
 | [`existing-x402.ts`](./examples/existing-x402.ts) | Wrap an official x402 client |
-| [`mppx-x402.ts`](./examples/mppx-x402.ts) | One Mppx client for native MPP and x402 |
-| [`tempo-autoswap.ts`](./examples/tempo-autoswap.ts) | Atomic Tempo auto-swap through Mppx |
 | [`evm-pay-with.ts`](./examples/evm-pay-with.ts) | Viem currencies and a trusted exact-output route |
 | [`custom-source.ts`](./examples/custom-source.ts) | Bring a treasury, exchange, or custom wallet |
 
