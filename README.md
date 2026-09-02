@@ -157,6 +157,17 @@ server-provided routers or calldata.
 
 `evmPayWith` is for EVM clients where acquisition is a separate pre-funding transaction.
 
+### Cross-chain auto-swap: Tempo OUSD to Base USDC
+
+A custom `PaymentSource` can fund a Base USDC x402 challenge from OUSD held on Tempo through an
+application-configured relay. The source must match the exact Base USDC requirement, give the relay
+a bounded exact-output operation, and independently verify the destination balance before x402
+creates its credential. A timeout is ambiguous after relay submission; reconcile its operation ID
+before retrying.
+
+See the complete flows for an [existing x402 client](./examples/cross-chain-x402.ts) and an
+[Mppx client speaking x402](./examples/cross-chain-mppx.ts).
+
 ## Examples
 
 | Example | Purpose |
@@ -165,6 +176,8 @@ server-provided routers or calldata.
 | [`mppx-x402.ts`](./examples/mppx-x402.ts) | OUSD-funded Tempo MPP plus x402 in one Mppx client |
 | [`existing-x402.ts`](./examples/existing-x402.ts) | Wrap an official x402 client |
 | [`evm-pay-with.ts`](./examples/evm-pay-with.ts) | Viem currencies and a trusted exact-output route |
+| [`cross-chain-x402.ts`](./examples/cross-chain-x402.ts) | Pay Base USDC x402 from OUSD on Tempo through a relay |
+| [`cross-chain-mppx.ts`](./examples/cross-chain-mppx.ts) | Same Tempo-to-Base flow through Mppx's x402 client |
 | [`custom-source.ts`](./examples/custom-source.ts) | Bring a treasury, exchange, or custom wallet |
 
 ## Design
