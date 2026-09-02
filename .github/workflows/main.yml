@@ -21,9 +21,8 @@ jobs:
   changesets:
     name: Create version pull request
     if: github.repository == 'tempoxyz/machine-fetch'
-    needs: verify
     outputs:
-      hasChangesets: ${{ steps.changesets.outputs.has-changesets }}
+      hasChangesets: ${{ steps.status.outputs.has-changesets }}
     permissions:
       contents: read
       id-token: write
@@ -37,16 +36,31 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Detect changesets
+        id: detect
+        shell: bash
+        run: |
+          if find .changeset -maxdepth 1 -type f -name '*.md' ! -name README.md -print -quit | grep -q .; then
+            echo "has-changesets=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has-changesets=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Install dependencies
+        if: steps.detect.outputs.has-changesets == 'true'
         uses: ./.github/actions/install-dependencies
+        with:
+          skip-cache: true
 
       - name: Fetch GitHub token via STS
+        if: steps.detect.outputs.has-changesets == 'true'
         id: sts
         uses: tempoxyz/gh-actions/actions/github-sts@8819cf80bdcb39c36c34700e3f2ecc08bde54f23 # main
         with:
           policy: changesets
 
       - name: Open version pull request
+        if: steps.detect.outputs.has-changesets == 'true'
         id: changesets
         uses: changesets/action@8488615a623b1b9c987934bb89eae8af6a946ac1 # v2.1.1
         with:
@@ -54,6 +68,19 @@ jobs:
           pr-title: "chore: version packages"
           commit-message: "chore: version packages"
           version-script: pnpm changeset:version
+
+      - name: Resolve changeset status
+        id: status
+        shell: bash
+        env:
+          DETECTED: ${{ steps.detect.outputs.has-changesets }}
+          GENERATED: ${{ steps.changesets.outputs.has-changesets }}
+        run: |
+          if [[ "$DETECTED" == "false" ]]; then
+            echo "has-changesets=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "has-changesets=$GENERATED" >> "$GITHUB_OUTPUT"
+          fi
 
   release:
     name: Release
@@ -74,9 +101,13 @@ jobs:
 
       - name: Install dependencies
         uses: ./.github/actions/install-dependencies
+        with:
+          skip-cache: true
 
       - name: Publish to npm
         uses: changesets/action@8488615a623b1b9c987934bb89eae8af6a946ac1 # v2.1.1
+        env:
+          NPM_CONFIG_IGNORE_SCRIPTS: "true"
         with:
           create-github-releases: true
           publish-script: pnpm changeset:publish
