@@ -1,5 +1,11 @@
 # machine-fetch
 
+## 0.2.0
+
+### Minor Changes
+
+- d95ca44: Add direct Mppx and x402 Fetch wrappers and simplify payment policy, funding, and raw-fetch options.
+
 ## 0.1.1
 
 ### Patch Changes
