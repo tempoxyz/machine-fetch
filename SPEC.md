@@ -369,6 +369,30 @@ The source performs this algorithm:
 Acquisitions are serialized per chain and payer address to reduce concurrent balance races. Funding
 and payment remain separate operations unless the upstream payment client provides atomic batching.
 
+### Custom cross-network relay funding
+
+A custom `PaymentSource` may prepare an x402 payment across networks. For example, an
+application-configured relay can auto-swap OUSD held on Tempo into Base USDC for the payment
+account:
+
+```text
+Base USDC x402 challenge
+    -> check payer's Base USDC balance
+    -> relay exact OUSD shortfall from Tempo to Base
+    -> verify payer's Base USDC balance
+    -> create x402 credential
+```
+
+This behavior is opt-in and implemented by the application, not discovered by `machine-fetch`.
+The source must preserve the selected Base network, USDC asset, amount, recipient, and resource. It
+must bound the relay operation by local policy and return only after independently confirming the
+destination balance. A submitted operation that times out is ambiguous; the application must
+reconcile its stable relay operation ID before retrying.
+
+The repository includes complete examples for an existing official x402 client and for Mppx
+speaking x402. Both target `eip155:8453` and Base USDC while using OUSD on `eip155:4217` as the
+source balance.
+
 ### EVM route contract
 
 ```ts
@@ -434,6 +458,8 @@ Non-Error preparation failures are replaced with a bounded generic error.
 - The protocol client retains ownership of challenge selection, signing, and request retry.
 - Funding never changes the challenged network or requested output asset.
 - Included EVM funding keeps input, output, route, client, and account on one chain.
+- A custom cross-network source preserves the challenged destination and confirms its balance
+  before credential creation.
 - Exact output is fixed by the payment; input is bounded by quote and slippage policy.
 - Only application-configured sources and routes may execute.
 - Paid-server metadata cannot introduce executable contracts, programs, spenders, or calldata.
