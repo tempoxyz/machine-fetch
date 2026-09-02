@@ -168,6 +168,29 @@ before retrying.
 See the complete flows for an [existing x402 client](./examples/cross-chain-x402.ts) and an
 [Mppx client speaking x402](./examples/cross-chain-mppx.ts).
 
+The same source can extend Mppx's existing curl-like CLI; `machine-fetch` does not add another
+executable:
+
+```ts
+// mppx.config.ts
+import { defineConfig } from 'mppx/cli'
+import * as Mppx from 'machine-fetch/mppx'
+
+export default defineConfig({
+  extensions: [Mppx.extension({ sources: [tempoToBaseRelay], policy })],
+})
+```
+
+```bash
+mppx --config ./mppx.config.ts https://api.example.com/base-usdc-resource
+```
+
+Mppx keeps challenge selection, accounts, signing, sessions, output, and exit behavior. The
+extension applies machine-fetch policy and prepares Base USDC immediately before Mppx signs the
+x402 credential. Existing object credential context is preserved and merged with any context from
+the funding source. Use `composeCredentialContext` when a payment method needs custom composition.
+See the [complete Tempo OUSD configuration](./examples/mppx-cross-chain.config.ts).
+
 ## Examples
 
 | Example | Purpose |
@@ -178,6 +201,7 @@ See the complete flows for an [existing x402 client](./examples/cross-chain-x402
 | [`evm-pay-with.ts`](./examples/evm-pay-with.ts) | Viem currencies and a trusted exact-output route |
 | [`cross-chain-x402.ts`](./examples/cross-chain-x402.ts) | Pay Base USDC x402 from OUSD on Tempo through a relay |
 | [`cross-chain-mppx.ts`](./examples/cross-chain-mppx.ts) | Same Tempo-to-Base flow through Mppx's x402 client |
+| [`mppx-cross-chain.config.ts`](./examples/mppx-cross-chain.config.ts) | Add the same relay-backed source to the Mppx CLI |
 | [`custom-source.ts`](./examples/custom-source.ts) | Bring a treasury, exchange, or custom wallet |
 
 ## Design

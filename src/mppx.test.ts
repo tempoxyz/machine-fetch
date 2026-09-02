@@ -2,7 +2,7 @@ import { Challenge, Credential, Method, z } from 'mppx'
 import { Mppx } from 'mppx/client'
 import { Types as X402 } from 'mppx/x402'
 import { describe, expect, test, vi } from 'vitest'
-import { fromMppx, mppxFetch, normalizeMppxChallenge } from './mppx.js'
+import { extension, fromMppx, mppxFetch, normalizeMppxChallenge } from './mppx.js'
 
 const paymentMethod = Method.toClient(
   Method.from({
@@ -120,6 +120,139 @@ describe('fromMppx', () => {
     await expect(bound.fetch('https://api.example.com')).rejects.toThrow('blocked by policy')
     expect(createCredential).not.toHaveBeenCalled()
     expect(raw).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('extension', () => {
+  const paymentChallenge = challenge({
+    id: `${X402.syntheticChallengeIdPrefix}0`,
+    method: X402.paymentMethod,
+    request: {
+      amount: '100000',
+      asset: '0x0000000000000000000000000000000000000001',
+      maxTimeoutSeconds: 60,
+      network: 'eip155:8453',
+      payTo: '0x0000000000000000000000000000000000000002',
+      scheme: 'exact',
+    },
+  })
+
+  test('prepares the selected CLI payment through the shared pipeline', async () => {
+    const events: string[] = []
+    const prepare = vi.fn(() => ({
+      funding: {
+        source: 'tempo-base-relay',
+        status: 'acquired' as const,
+        network: 'eip155:8453',
+        assetOut: '0x0000000000000000000000000000000000000001',
+        amountOut: 100000n,
+      },
+    }))
+    const cliExtension = extension({
+      sources: [{ name: 'tempo-base-relay', prepare }],
+      policy: { maxPayment: 100000n },
+      onEvent(event) {
+        events.push(event.type)
+      },
+    })
+
+    await expect(
+      cliExtension.preparePayment({ challenge: paymentChallenge }),
+    ).resolves.toBeUndefined()
+    expect(prepare).toHaveBeenCalledWith(
+      expect.objectContaining({
+        amount: 100000n,
+        asset: '0x0000000000000000000000000000000000000001',
+        network: 'eip155:8453',
+        protocol: 'x402',
+      }),
+      expect.objectContaining({
+        policy: expect.objectContaining({ maxPayment: 100000n }),
+      }),
+    )
+    expect(events).toEqual(['payment.challenge', 'funding.complete', 'payment.ready'])
+  })
+
+  test.each([
+    [undefined, undefined],
+    [{ context: { source: 'relay' } }, { credentialContext: { source: 'relay' } }],
+  ])('maps preparation context to Mppx credential context', async (preparation, expected) => {
+    const cliExtension = extension({
+      sources: [{ name: 'source', prepare: () => preparation }],
+    })
+    await expect(cliExtension.preparePayment({ challenge: paymentChallenge })).resolves.toEqual(
+      expected,
+    )
+  })
+
+  test('preserves existing object credential context', async () => {
+    const cliExtension = extension({
+      sources: [{ name: 'source', prepare: () => ({ context: { source: 'relay' } }) }],
+    })
+
+    await expect(
+      cliExtension.preparePayment?.({
+        challenge: paymentChallenge,
+        credentialContext: { channelId: '0x1234' },
+      }),
+    ).resolves.toEqual({
+      credentialContext: { channelId: '0x1234', source: 'relay' },
+    })
+  })
+
+  test('preserves existing context when a source explicitly returns no context', async () => {
+    const cliExtension = extension({
+      sources: [{ name: 'source', prepare: () => ({ context: undefined }) }],
+    })
+
+    await expect(
+      cliExtension.preparePayment({
+        challenge: paymentChallenge,
+        credentialContext: 'method',
+      }),
+    ).resolves.toEqual({ credentialContext: 'method' })
+  })
+
+  test('supports explicit credential context composition', async () => {
+    const composeCredentialContext = vi.fn((current, prepared) => [current, prepared])
+    const cliExtension = extension({
+      composeCredentialContext,
+      sources: [{ name: 'source', prepare: () => ({ context: 'relay' }) }],
+    })
+
+    await expect(
+      cliExtension.preparePayment?.({
+        challenge: paymentChallenge,
+        credentialContext: 'method',
+      }),
+    ).resolves.toEqual({ credentialContext: ['method', 'relay'] })
+    expect(composeCredentialContext).toHaveBeenCalledWith('method', 'relay')
+  })
+
+  test('rejects ambiguous non-object context composition', async () => {
+    const cliExtension = extension({
+      sources: [{ name: 'source', prepare: () => ({ context: 'relay' }) }],
+    })
+
+    await expect(
+      cliExtension.preparePayment?.({
+        challenge: paymentChallenge,
+        credentialContext: 'method',
+      }),
+    ).rejects.toThrow('Provide composeCredentialContext')
+  })
+
+  test('rejects policy violations before a source runs', async () => {
+    const prepare = vi.fn()
+    const cliExtension = extension({
+      sources: [{ name: 'source', prepare }],
+      policy: { maxPayment: 99999n },
+    })
+
+    await expect(cliExtension.preparePayment({ challenge: paymentChallenge })).rejects.toThrow(
+      'Payment exceeds maxPayment',
+    )
+    expect(prepare).not.toHaveBeenCalled()
   })
 })
 

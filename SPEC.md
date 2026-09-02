@@ -75,7 +75,7 @@ uses its original challenge and its own registered implementation to create the 
 
 ```text
 machine-fetch        core contracts, policy pipeline, events, and errors
-machine-fetch/mppx   Mppx adapter and direct Fetch constructor
+machine-fetch/mppx   Mppx adapter, direct Fetch constructor, and CLI extension
 machine-fetch/x402   official x402 adapter and direct Fetch constructor
 machine-fetch/evm    Viem token resolution and trusted exact-output routes
 ```
@@ -282,6 +282,14 @@ client must be supplied again through `options` when they are required.
 Mppx selects native MPP or x402 challenges, creates their credentials, and retries requests.
 `machine-fetch` observes the selected challenge through Mppx's rejecting challenge hook, allowing
 policy or funding failures to stop credential creation.
+
+`extension(options?)` exposes the same policy and source pipeline as a method-agnostic Mppx CLI
+extension. Mppx selects and displays the challenge, obtains optional user confirmation, then calls
+the extension immediately before credential creation. Extensions run only when explicitly listed
+in `mppx.config.ts`; `machine-fetch` does not install a separate CLI. Rejection aborts signing.
+When both Mppx and a funding source provide object credential contexts, they are shallow-merged
+with source fields taking precedence. `composeCredentialContext(current, prepared)` defines the
+combination for non-object contexts or custom merge semantics.
 
 Native MPP request bodies are method-defined. The adapter normalizes their common amount, asset,
 network, recipient, currency, and decimal fields. Mppx x402 challenges are parsed through Mppx's

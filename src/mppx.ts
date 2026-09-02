@@ -1,13 +1,29 @@
 import type { Challenge } from 'mppx'
+import type { Extension as MppxCli } from 'mppx/cli'
 import { Mppx, type Transport } from 'mppx/client'
 import { Types as X402 } from 'mppx/x402'
 import { machineFetch } from './index.js'
+import { createBeforePayment } from './prepare.js'
 import type {
   MachineFetch,
   MachineFetchOptions,
   PaymentClient,
   PaymentRequirement,
 } from './types.js'
+
+/** Mppx CLI payment-extension contract. */
+export type MppxExtension = MppxCli.Extension &
+  Readonly<{
+    preparePayment: NonNullable<MppxCli.Extension['preparePayment']>
+  }>
+
+/** Machine-fetch options accepted by {@link extension}. */
+export type MppxExtensionOptions = Readonly<
+  Omit<MachineFetchOptions, 'payment'> & {
+    /** Combines existing method context with context returned by a funding source. */
+    composeCredentialContext?(current: unknown, prepared: unknown): unknown
+  }
+>
 
 /** Public Mppx client accepted by {@link fromMppx}. */
 export type MppxClient<
@@ -67,6 +83,29 @@ export function fromMppx<
     fetch: client.rawFetch,
     ...options,
   })
+}
+
+/** Creates an Mppx CLI extension backed by machine-fetch policy and payment sources. */
+export function extension(options: MppxExtensionOptions = {}): MppxExtension {
+  const { composeCredentialContext, ...machineFetchOptions } = options
+  const beforePayment = createBeforePayment(machineFetchOptions)
+  return {
+    async preparePayment({ challenge, credentialContext }) {
+      const prepared = await beforePayment(normalizeMppxChallenge(challenge))
+      if (!prepared || !Object.hasOwn(prepared, 'context')) return
+      if (credentialContext === undefined) return { credentialContext: prepared.context }
+      if (prepared.context === undefined) return { credentialContext }
+      if (composeCredentialContext)
+        return {
+          credentialContext: composeCredentialContext(credentialContext, prepared.context),
+        }
+      if (isRecord(credentialContext) && isRecord(prepared.context))
+        return { credentialContext: { ...credentialContext, ...prepared.context } }
+      throw new TypeError(
+        'Cannot combine non-object Mppx credential contexts. Provide composeCredentialContext.',
+      )
+    },
+  }
 }
 
 function createMppxPayment<
@@ -159,6 +198,10 @@ function recordField(
   return field !== null && typeof field === 'object' && !Array.isArray(field)
     ? (field as Readonly<Record<string, unknown>>)
     : undefined
+}
+
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
 function networkFromChainId(value: unknown): string | undefined {
