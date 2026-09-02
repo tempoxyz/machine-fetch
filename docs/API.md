@@ -190,6 +190,26 @@ preserves the selected challenge and exposes it to machine-fetch policy before M
 Also exported: `MppxClient`, `MppxFetchOptions`, `FromMppxOptions`, and
 `normalizeMppxChallenge`.
 
+### `extension(options?)`
+
+Creates a method-agnostic Mppx CLI payment extension from machine-fetch `sources`, `policy`, and
+`onEvent` options. Import the subpath as a namespace to keep configuration compact:
+
+```ts
+import { defineConfig } from 'mppx/cli'
+import * as Mppx from 'machine-fetch/mppx'
+
+export default defineConfig({
+  extensions: [Mppx.extension({ sources: [source], policy })],
+})
+```
+
+Mppx selects and displays the MPP or x402 challenge first. After optional user confirmation, the
+extension resolves metadata, enforces policy, prepares funds, and returns any source context to
+Mppx credential creation. Throwing aborts without signing. No separate executable is installed.
+
+Also exported: `MppxExtension` and `MppxExtensionOptions`.
+
 ## `machine-fetch/x402`
 
 ### `x402Fetch(client, options?)`

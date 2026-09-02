@@ -2,12 +2,26 @@ import type { Challenge } from 'mppx'
 import { Mppx, type Transport } from 'mppx/client'
 import { Types as X402 } from 'mppx/x402'
 import { machineFetch } from './index.js'
+import { createBeforePayment } from './prepare.js'
 import type {
   MachineFetch,
   MachineFetchOptions,
   PaymentClient,
   PaymentRequirement,
 } from './types.js'
+
+/** Mppx CLI payment-extension contract. */
+export type MppxExtension = Readonly<{
+  preparePayment(
+    context: Readonly<{
+      challenge: Challenge.Challenge
+      credentialContext?: unknown
+    }>,
+  ): Promise<Readonly<{ credentialContext?: unknown }> | undefined>
+}>
+
+/** Machine-fetch options accepted by {@link extension}. */
+export type MppxExtensionOptions = Readonly<Omit<MachineFetchOptions, 'payment'>>
 
 /** Public Mppx client accepted by {@link fromMppx}. */
 export type MppxClient<
@@ -67,6 +81,18 @@ export function fromMppx<
     fetch: client.rawFetch,
     ...options,
   })
+}
+
+/** Creates an Mppx CLI extension backed by machine-fetch policy and payment sources. */
+export function extension(options: MppxExtensionOptions = {}): MppxExtension {
+  const beforePayment = createBeforePayment(options)
+  return {
+    async preparePayment({ challenge }) {
+      const prepared = await beforePayment(normalizeMppxChallenge(challenge))
+      if (!prepared || !Object.hasOwn(prepared, 'context')) return
+      return { credentialContext: prepared.context }
+    },
+  }
 }
 
 function createMppxPayment<
