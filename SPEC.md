@@ -34,8 +34,11 @@ If the requested token is already available, no acquisition occurs.
 - Implementing a payment protocol or credential format.
 - Selecting between payment challenges inside the core package.
 - Changing the token, amount, network, recipient, or resource selected by the protocol client.
-- Cross-network routing, bridging, relays, or solver discovery.
-- Foreign exchange or general-purpose asset routing.
+- Discovering or selecting routes, bridges, relays, or solvers that the application did not
+  configure.
+- Providing a built-in cross-network or bridge implementation. Applications may implement these
+  behaviors as a custom `PaymentSource`.
+- General-purpose asset routing outside payment preparation.
 - Trusting routers, spenders, pools, programs, or calldata supplied by a paid server.
 - Guaranteeing atomic funding and payment on networks where the payment client cannot batch them.
 

@@ -3,7 +3,7 @@
 <p align="center"><b>A programmable Fetch wrapper for machine-paid APIs.</b></p>
 
 <p align="center">
-  <a href="#install">Install</a> · <a href="#quick-start">Quick Start</a> · <a href="#existing-clients">Existing Clients</a> · <a href="#funding">Funding</a> · <a href="./docs/API.md">API</a> · <a href="./DESIGN.md">Design</a> · <a href="./SPEC.md">Spec</a>
+  <a href="#install">Install</a> · <a href="#quick-start">Quick Start</a> · <a href="#existing-clients">Existing Clients</a> · <a href="#funding">Funding</a> · <a href="./docs/API.md">API</a> · <a href="./SPEC.md">Spec</a>
 </p>
 
 <p align="center">
@@ -175,8 +175,8 @@ server-provided routers or calldata.
 - Integrations are optional subpath imports; the core has no runtime dependency on Mppx, x402, or Viem.
 - `fetchPaid.raw(...)` explicitly bypasses payment handling.
 
-See the [complete public API](./docs/API.md), [runtime design](./DESIGN.md),
-[behavioral specification](./SPEC.md), and [security model](./SECURITY.md).
+See the [complete public API](./docs/API.md), [behavioral specification](./SPEC.md), and
+[security model](./SECURITY.md).
 
 ## License
 
