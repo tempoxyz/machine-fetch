@@ -287,6 +287,9 @@ policy or funding failures to stop credential creation.
 extension. Mppx selects and displays the challenge, obtains optional user confirmation, then calls
 the extension immediately before credential creation. Extensions run only when explicitly listed
 in `mppx.config.ts`; `machine-fetch` does not install a separate CLI. Rejection aborts signing.
+When both Mppx and a funding source provide object credential contexts, they are shallow-merged
+with source fields taking precedence. `composeCredentialContext(current, prepared)` defines the
+combination for non-object contexts or custom merge semantics.
 
 Native MPP request bodies are method-defined. The adapter normalizes their common amount, asset,
 network, recipient, currency, and decimal fields. Mppx x402 challenges are parsed through Mppx's

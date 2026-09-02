@@ -187,7 +187,9 @@ mppx --config ./mppx.config.ts https://api.example.com/base-usdc-resource
 
 Mppx keeps challenge selection, accounts, signing, sessions, output, and exit behavior. The
 extension applies machine-fetch policy and prepares Base USDC immediately before Mppx signs the
-x402 credential. See the [complete Tempo OUSD configuration](./examples/mppx-cross-chain.config.ts).
+x402 credential. Existing object credential context is preserved and merged with any context from
+the funding source. Use `composeCredentialContext` when a payment method needs custom composition.
+See the [complete Tempo OUSD configuration](./examples/mppx-cross-chain.config.ts).
 
 ## Examples
 

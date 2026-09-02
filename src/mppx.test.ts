@@ -185,6 +185,63 @@ describe('extension', () => {
     )
   })
 
+  test('preserves existing object credential context', async () => {
+    const cliExtension = extension({
+      sources: [{ name: 'source', prepare: () => ({ context: { source: 'relay' } }) }],
+    })
+
+    await expect(
+      cliExtension.preparePayment?.({
+        challenge: paymentChallenge,
+        credentialContext: { channelId: '0x1234' },
+      }),
+    ).resolves.toEqual({
+      credentialContext: { channelId: '0x1234', source: 'relay' },
+    })
+  })
+
+  test('preserves existing context when a source explicitly returns no context', async () => {
+    const cliExtension = extension({
+      sources: [{ name: 'source', prepare: () => ({ context: undefined }) }],
+    })
+
+    await expect(
+      cliExtension.preparePayment({
+        challenge: paymentChallenge,
+        credentialContext: 'method',
+      }),
+    ).resolves.toEqual({ credentialContext: 'method' })
+  })
+
+  test('supports explicit credential context composition', async () => {
+    const composeCredentialContext = vi.fn((current, prepared) => [current, prepared])
+    const cliExtension = extension({
+      composeCredentialContext,
+      sources: [{ name: 'source', prepare: () => ({ context: 'relay' }) }],
+    })
+
+    await expect(
+      cliExtension.preparePayment?.({
+        challenge: paymentChallenge,
+        credentialContext: 'method',
+      }),
+    ).resolves.toEqual({ credentialContext: ['method', 'relay'] })
+    expect(composeCredentialContext).toHaveBeenCalledWith('method', 'relay')
+  })
+
+  test('rejects ambiguous non-object context composition', async () => {
+    const cliExtension = extension({
+      sources: [{ name: 'source', prepare: () => ({ context: 'relay' }) }],
+    })
+
+    await expect(
+      cliExtension.preparePayment?.({
+        challenge: paymentChallenge,
+        credentialContext: 'method',
+      }),
+    ).rejects.toThrow('Provide composeCredentialContext')
+  })
+
   test('rejects policy violations before a source runs', async () => {
     const prepare = vi.fn()
     const cliExtension = extension({

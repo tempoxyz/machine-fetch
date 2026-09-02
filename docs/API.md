@@ -206,7 +206,9 @@ export default defineConfig({
 
 Mppx selects and displays the MPP or x402 challenge first. After optional user confirmation, the
 extension resolves metadata, enforces policy, prepares funds, and returns any source context to
-Mppx credential creation. Throwing aborts without signing. No separate executable is installed.
+Mppx credential creation. Existing object context is preserved through a shallow merge, with source
+fields taking precedence. Set `composeCredentialContext(current, prepared)` for custom semantics or
+non-object contexts. Throwing aborts without signing. No separate executable is installed.
 
 Also exported: `MppxExtension` and `MppxExtensionOptions`.
 
