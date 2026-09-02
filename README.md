@@ -176,7 +176,7 @@ server-provided routers or calldata.
 - `fetchPaid.raw(...)` explicitly bypasses payment handling.
 
 See the [complete public API](./docs/API.md), [runtime design](./DESIGN.md),
-[account and relay specification](./SPEC.md), and [security model](./SECURITY.md).
+[behavioral specification](./SPEC.md), and [security model](./SECURITY.md).
 
 ## License
 

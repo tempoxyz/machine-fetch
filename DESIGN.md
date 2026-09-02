@@ -1,7 +1,7 @@
 # machine-fetch Design
 
-Status: `machine-fetch@0.2.0` is implemented. The account and relay model in this document is the
-proposed next design.
+The first half documents the implemented runtime. The account and relay model in the second half is
+a proposed extension.
 
 ## Current request path
 
@@ -72,13 +72,13 @@ submitted atomically in one Tempo transaction.
 - A display-currency ceiling fails closed without trusted currency and decimal metadata.
 - Observer failures cannot alter payment control flow.
 - Existing MPPx and x402 configuration remains authoritative.
-- `raw()` is the explicit non-paying escape hatch.
+- `fetchPaid.raw(...)` is the explicit non-paying escape hatch.
 
 ## Current limitations
 
 - Funding begins only after the protocol client selects one challenge.
 - `PaymentSource.prepare` represents one opaque preparation step, not a durable operation.
-- `deadlineSeconds` constrains EVM route calldata but does not stop HTTP, RPC, or relay work.
+- `deadlineSeconds` constrains EVM route calldata but does not stop HTTP or RPC work.
 - The EVM lock does not reserve a source balance across different destination chains or processes.
 - A funding receipt describes one acquisition rather than a multi-step operation.
 - There is no persistent operation identifier, status recovery, or ambiguous-settlement state.
