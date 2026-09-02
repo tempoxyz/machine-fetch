@@ -26,9 +26,11 @@
     "dist",
     "docs",
     "examples",
+    "DESIGN.md",
     "LICENSE",
     "README.md",
-    "SECURITY.md"
+    "SECURITY.md",
+    "SPEC.md"
   ],
   "publishConfig": {
     "access": "public"
