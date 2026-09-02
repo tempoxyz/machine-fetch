@@ -7,6 +7,8 @@ updates:
       day: monday
     cooldown:
       default-days: 7
+      exclude:
+        - "@biomejs/biome"
     open-pull-requests-limit: 10
     groups:
       npm-production:
