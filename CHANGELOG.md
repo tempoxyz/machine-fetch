@@ -1,5 +1,11 @@
 # machine-fetch
 
+## 0.2.2
+
+### Patch Changes
+
+- 398514a: Rewrite the specification around the implemented payment and funding model.
+
 ## 0.2.1
 
 ### Patch Changes
