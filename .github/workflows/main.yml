@@ -50,11 +50,10 @@ jobs:
         id: changesets
         uses: changesets/action@8488615a623b1b9c987934bb89eae8af6a946ac1 # v2.1.1
         with:
+          github-token: ${{ steps.sts.outputs.token }}
           pr-title: "chore: version packages"
           commit-message: "chore: version packages"
           version-script: pnpm changeset:version
-        env:
-          GITHUB_TOKEN: ${{ steps.sts.outputs.token }}
 
   release:
     name: Release
