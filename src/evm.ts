@@ -71,9 +71,6 @@ export type EvmPayWithOptions = Readonly<{
   routes: readonly EvmRoute[]
   getClient(chainId: number): MaybePromise<EvmClient | undefined>
   account?: Address
-  sameCurrencyOnly?: boolean
-  maxSlippageBps?: number
-  deadlineSeconds?: number
   readBalance?(
     parameters: Readonly<{
       client: EvmClient
@@ -153,15 +150,7 @@ async function prepare(
     }
   const amountOut = requirement.amount - targetBalance
 
-  const sameCurrencyOnly = options.sameCurrencyOnly ?? context.policy.sameCurrencyOnly
-  const slippageBps = Math.min(
-    options.maxSlippageBps ?? context.policy.maxSlippageBps,
-    context.policy.maxSlippageBps,
-  )
-  const deadlineSeconds = Math.min(
-    options.deadlineSeconds ?? context.policy.deadlineSeconds,
-    context.policy.deadlineSeconds,
-  )
+  const { sameCurrencyOnly, maxSlippageBps: slippageBps, deadlineSeconds } = context.policy
   const tokenInputs = resolveTokens(options.payWith, resolved.chainId).filter(
     (token) => token.address.toLowerCase() !== resolved.token.address.toLowerCase(),
   )
@@ -314,16 +303,4 @@ function validateOptions(options: EvmPayWithOptions): void {
   if (options.tokens.length === 0) throw new FundingError('At least one payment token is required')
   if (options.payWith.length === 0) throw new FundingError('At least one source token is required')
   if (options.routes.length === 0) throw new FundingError('At least one trusted route is required')
-  if (
-    options.maxSlippageBps !== undefined &&
-    (!Number.isInteger(options.maxSlippageBps) ||
-      options.maxSlippageBps < 0 ||
-      options.maxSlippageBps > 10_000)
-  )
-    throw new FundingError('maxSlippageBps must be an integer from 0 to 10000')
-  if (
-    options.deadlineSeconds !== undefined &&
-    (!Number.isInteger(options.deadlineSeconds) || options.deadlineSeconds <= 0)
-  )
-    throw new FundingError('deadlineSeconds must be a positive integer')
 }

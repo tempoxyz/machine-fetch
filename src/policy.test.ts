@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { PaymentPolicyError } from './errors.js'
-import { assertOrigin, assertRequirement, parseUnits, resolvePolicy } from './policy.js'
+import { assertRequirement, parseUnits, resolvePolicy } from './policy.js'
 
 const requirement = {
   protocol: 'mpp',
@@ -24,14 +24,11 @@ describe('policy', () => {
     expect(() => parseUnits(value, 6)).toThrow(PaymentPolicyError)
   })
 
-  test('applies protocol, network, and atomic limits', () => {
-    expect(() =>
-      assertRequirement(requirement, resolvePolicy({ allowedProtocols: ['x402'] })),
-    ).toThrow()
-    expect(() =>
-      assertRequirement(requirement, resolvePolicy({ allowedNetworks: ['eip155:8453'] })),
-    ).toThrow()
-    expect(() => assertRequirement(requirement, resolvePolicy({ maxAtomicAmount: 0n }))).toThrow()
+  test('applies an atomic payment limit', () => {
+    expect(() => assertRequirement(requirement, resolvePolicy({ maxPayment: 0n }))).toThrow(
+      'maxPayment',
+    )
+    expect(() => assertRequirement(requirement, resolvePolicy({ maxPayment: 1n }))).not.toThrow()
   })
 
   test.each([-1, 10_001, 0.5])('rejects invalid slippage %s', (maxSlippageBps) => {
@@ -40,11 +37,7 @@ describe('policy', () => {
 
   test('validates construction and comparison edge cases', () => {
     expect(() => resolvePolicy({ deadlineSeconds: 0 })).toThrow(PaymentPolicyError)
-    expect(() => resolvePolicy({ maxAtomicAmount: -1n })).toThrow(PaymentPolicyError)
-    expect(() => resolvePolicy({ allowedOrigins: ['not a URL'] })).toThrow()
-    expect(() => resolvePolicy({ allowedOrigins: ['https://example.com/path'] })).toThrow(
-      PaymentPolicyError,
-    )
+    expect(() => resolvePolicy({ maxPayment: -1n })).toThrow(PaymentPolicyError)
     expect(() => assertRequirement({ ...requirement, amount: -1n }, resolvePolicy())).toThrow()
     expect(() =>
       assertRequirement(
@@ -59,19 +52,5 @@ describe('policy', () => {
       ),
     ).toThrow('decimals')
     expect(() => parseUnits('1', -1)).toThrow(PaymentPolicyError)
-  })
-
-  test('accepts Request inputs and relative URLs in browser-like environments', () => {
-    const policy = resolvePolicy({ allowedOrigins: ['https://example.com'] })
-    expect(() => assertOrigin(new Request('https://example.com/data'), policy)).not.toThrow()
-    Object.defineProperty(globalThis, 'location', {
-      configurable: true,
-      value: { href: 'https://example.com/base' },
-    })
-    try {
-      expect(() => assertOrigin('/data', policy)).not.toThrow()
-    } finally {
-      Reflect.deleteProperty(globalThis, 'location')
-    }
   })
 })

@@ -58,6 +58,9 @@ const requirement: PaymentRequirement = {
 const context: PaymentSourceContext = {
   policy: { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineSeconds: 30 },
 }
+const crossCurrencyContext: PaymentSourceContext = {
+  policy: { ...context.policy, sameCurrencyOnly: false },
+}
 
 vi.mock('viem/actions', () => ({ readContract: vi.fn() }))
 
@@ -294,7 +297,6 @@ describe('evmPayWith', () => {
   test('allows cross-currency acquisition when configured', async () => {
     let funded = false
     const source = evmPayWith({
-      sameCurrencyOnly: false,
       tokens: [target],
       payWith: [target, eurc],
       routes: [
@@ -309,7 +311,7 @@ describe('evmPayWith', () => {
       readBalance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
     })
 
-    await expect(source.prepare(requirement, context)).resolves.toMatchObject({
+    await expect(source.prepare(requirement, crossCurrencyContext)).resolves.toMatchObject({
       funding: { assetIn: eurcAddress, status: 'acquired' },
     })
   })
@@ -331,7 +333,7 @@ describe('evmPayWith', () => {
     await expect(source.prepare(requirement, context)).rejects.toThrow(message)
   })
 
-  test('caps quote deadline and source safety settings by policy', async () => {
+  test('applies route safety settings from policy', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
     let funded = false
@@ -340,8 +342,6 @@ describe('evmPayWith', () => {
       return undefined
     })
     const source = evmPayWith({
-      deadlineSeconds: 60,
-      maxSlippageBps: 500,
       tokens: [target],
       payWith: [usdc],
       routes: [
@@ -354,10 +354,12 @@ describe('evmPayWith', () => {
       readBalance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
     })
 
-    await source.prepare(requirement, context)
+    await source.prepare(requirement, {
+      policy: { ...context.policy, deadlineSeconds: 60, maxSlippageBps: 500 },
+    })
 
     expect(execute).toHaveBeenCalledWith(
-      expect.objectContaining({ deadline: 1_767_225_610, maxAmountIn: 51n }),
+      expect.objectContaining({ deadline: 1_767_225_610, maxAmountIn: 53n }),
     )
     vi.useRealTimers()
   })
@@ -376,7 +378,6 @@ describe('evmPayWith', () => {
         return undefined
       })
       const source = evmPayWith({
-        sameCurrencyOnly: false,
         tokens: [target],
         payWith,
         routes: [
@@ -392,7 +393,7 @@ describe('evmPayWith', () => {
           token.address === targetAddress ? (funded ? 100n : 0n) : 10n ** 30n,
       })
 
-      const result = await source.prepare(requirement, context)
+      const result = await source.prepare(requirement, crossCurrencyContext)
 
       expect(result?.funding?.assetIn).toBe(selectedAddress)
     },
@@ -402,12 +403,6 @@ describe('evmPayWith', () => {
     [{ tokens: [] }, 'At least one payment token'],
     [{ payWith: [] }, 'At least one source token'],
     [{ routes: [] }, 'At least one trusted route'],
-    [{ maxSlippageBps: -1 }, 'maxSlippageBps'],
-    [{ maxSlippageBps: 10_001 }, 'maxSlippageBps'],
-    [{ maxSlippageBps: 0.5 }, 'maxSlippageBps'],
-    [{ deadlineSeconds: 0 }, 'deadlineSeconds'],
-    [{ deadlineSeconds: -1 }, 'deadlineSeconds'],
-    [{ deadlineSeconds: 0.5 }, 'deadlineSeconds'],
   ])('validates option %#', (overrides, message) => {
     expect(() =>
       evmPayWith({

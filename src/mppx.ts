@@ -1,7 +1,13 @@
 import type { Challenge } from 'mppx'
 import { Mppx, type Transport } from 'mppx/client'
 import { Types as X402 } from 'mppx/x402'
-import type { PaymentClient, PaymentRequirement } from './types.js'
+import { machineFetch } from './index.js'
+import type {
+  MachineFetch,
+  MachineFetchOptions,
+  PaymentClient,
+  PaymentRequirement,
+} from './types.js'
 
 /** Public Mppx client accepted by {@link fromMppx}. */
 export type MppxClient<
@@ -24,6 +30,29 @@ export type FromMppxOptions<
   >
 >
 
+/** Mppx and machine-fetch options for the direct Fetch wrapper. */
+export type MppxFetchOptions<
+  methods extends Mppx.Methods = Mppx.Methods,
+  transport extends Transport.AnyTransport = Transport.Transport,
+> = Readonly<
+  Omit<Mppx.create.Config<methods, transport>, 'onChallenge' | 'polyfill'> &
+    Omit<MachineFetchOptions, 'payment'>
+>
+
+/** Creates a paid Fetch function from Mppx methods and machine-fetch policy. */
+export function mppxFetch<
+  const methods extends Mppx.Methods,
+  const transport extends Transport.AnyTransport = Transport.Transport,
+>(options: MppxFetchOptions<methods, transport>): MachineFetch {
+  const { onEvent, policy, sources, ...mppx } = options
+  return machineFetch({
+    payment: createMppxPayment(mppx),
+    ...(onEvent ? { onEvent } : {}),
+    ...(policy ? { policy } : {}),
+    ...(sources ? { sources } : {}),
+  })
+}
+
 /** Adapts an existing Mppx client without replacing its methods, transport, or raw fetch. */
 export function fromMppx<
   const methods extends Mppx.Methods,
@@ -32,24 +61,31 @@ export function fromMppx<
   client: MppxClient<methods, transport>,
   options: FromMppxOptions<methods, transport> = {},
 ): PaymentClient {
+  return createMppxPayment({
+    methods: client.methods,
+    transport: client.transport,
+    fetch: client.rawFetch,
+    ...options,
+  })
+}
+
+function createMppxPayment<
+  const methods extends Mppx.Methods,
+  const transport extends Transport.AnyTransport,
+>(config: Omit<Mppx.create.Config<methods, transport>, 'onChallenge' | 'polyfill'>): PaymentClient {
   return {
-    name: 'mppx',
-    protocols: ['mpp', 'x402'],
     bind({ beforePayment }) {
       // Mppx event listeners are observational and intentionally swallow listener errors. A new
       // wrapper with onChallenge keeps policy rejection fail-closed before credential creation.
       const wrapped = Mppx.create({
-        methods: client.methods,
-        transport: client.transport,
-        fetch: client.rawFetch,
+        ...config,
         polyfill: false,
-        ...options,
         async onChallenge(challenge, { createCredential }) {
           const prepared = await beforePayment(normalizeMppxChallenge(challenge))
           return createCredential(prepared?.context as never)
         },
       })
-      return { fetch: wrapped.fetch, raw: client.rawFetch }
+      return { fetch: wrapped.fetch, raw: wrapped.rawFetch }
     },
   }
 }

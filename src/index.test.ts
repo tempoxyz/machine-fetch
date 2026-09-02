@@ -1,10 +1,5 @@
 import { describe, expect, test, vi } from 'vitest'
-import {
-  machineFetch,
-  type PaymentClient,
-  PaymentPolicyError,
-  type PaymentRequirement,
-} from './index.js'
+import { machineFetch, type PaymentClient, type PaymentRequirement } from './index.js'
 
 const requirement: PaymentRequirement = {
   protocol: 'x402',
@@ -20,8 +15,6 @@ function paymentClient(
   raw: typeof globalThis.fetch = vi.fn(async () => new Response('ok')),
 ): PaymentClient {
   return {
-    name: 'test',
-    protocols: ['x402'],
     bind({ beforePayment }) {
       return {
         raw,
@@ -60,16 +53,6 @@ describe('machineFetch', () => {
     expect(order).toEqual(['prepare', 'fetch'])
   })
 
-  test('rejects disallowed origins before network I/O', async () => {
-    const raw = vi.fn(async () => new Response())
-    const fetcher = machineFetch({
-      payment: paymentClient(raw),
-      policy: { allowedOrigins: ['https://allowed.example'] },
-    })
-    await expect(fetcher('https://blocked.example/data')).rejects.toThrow(PaymentPolicyError)
-    expect(raw).not.toHaveBeenCalled()
-  })
-
   test('rejects a payment over its human-readable cap', async () => {
     const fetcher = machineFetch({
       payment: paymentClient(),
@@ -85,16 +68,14 @@ describe('machineFetch', () => {
     await expect(fetcher('https://api.example.com/data')).rejects.toThrow('maxPayment')
   })
 
-  test('bypasses payment handling per request', async () => {
+  test('bypasses payment handling through raw fetch', async () => {
     const prepare = vi.fn(() => undefined)
     const raw = vi.fn(async () => new Response('raw'))
     const fetcher = machineFetch({
       payment: paymentClient(raw),
       sources: [{ name: 'source', prepare }],
     })
-    expect(await (await fetcher('https://api.example.com/data', { payment: false })).text()).toBe(
-      'raw',
-    )
+    expect(await (await fetcher.raw('https://api.example.com/data')).text()).toBe('raw')
     expect(prepare).not.toHaveBeenCalled()
   })
 
@@ -184,8 +165,6 @@ describe('machineFetch', () => {
     const raw = vi.fn(async () => new Response())
     const dispose = vi.fn()
     const payment: PaymentClient = {
-      name: 'test',
-      protocols: ['x402'],
       bind: () => ({ fetch: raw, raw, dispose }),
     }
     const fetcher = machineFetch({ payment })

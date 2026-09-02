@@ -1,6 +1,6 @@
 import type { PaymentCreationContext, x402Client } from '@x402/core/client'
 import { describe, expect, test } from 'vitest'
-import { fromX402, normalizeX402Payment } from './x402.js'
+import { fromX402, normalizeX402Payment, x402Fetch } from './x402.js'
 
 const context = {
   paymentRequired: {
@@ -47,6 +47,16 @@ describe('normalizeX402Payment', () => {
 })
 
 describe('fromX402', () => {
+  test('creates a paid Fetch wrapper directly from an x402 client', async () => {
+    const fake = fakeClient()
+
+    const fetch = x402Fetch(fake.client, { policy: { maxPayment: 1_000n } })
+
+    expect(fetch.raw).toBe(globalThis.fetch)
+    await expect(fake.hook()?.(context)).resolves.toBeUndefined()
+    fetch.dispose()
+  })
+
   test('aborts credential creation when preparation fails', async () => {
     const fake = fakeClient()
     fromX402(fake.client, { fetch: async () => new Response() }).bind({

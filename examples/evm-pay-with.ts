@@ -1,8 +1,7 @@
 import { x402Client } from '@x402/core/client'
 import { ExactEvmScheme } from '@x402/evm/exact/client'
-import { machineFetch } from 'machine-fetch'
 import { defineEvmRoute, type EvmRouteExecutionParameters, evmPayWith } from 'machine-fetch/evm'
-import { fromX402 } from 'machine-fetch/x402'
+import { x402Fetch } from 'machine-fetch/x402'
 import { createWalletClient, type Hash, http } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { base } from 'viem/chains'
@@ -39,8 +38,7 @@ const aggregator = defineEvmRoute({
 })
 
 const x402 = new x402Client().register('eip155:8453', new ExactEvmScheme(account))
-const fetchPaid = machineFetch({
-  payment: fromX402(x402),
+const fetchPaid = x402Fetch(x402, {
   sources: [
     evmPayWith({
       tokens: [cash],
@@ -50,7 +48,6 @@ const fetchPaid = machineFetch({
     }),
   ],
   policy: {
-    allowedNetworks: ['eip155:8453'],
     maxPayment: { amount: '0.25', currency: 'USD' },
     maxSlippageBps: 50,
   },
