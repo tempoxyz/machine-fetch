@@ -4,8 +4,7 @@ import { x402Client } from '@x402/core/client'
 import { decodePaymentSignatureHeader, encodePaymentRequiredHeader } from '@x402/core/http'
 import type { PaymentRequired, SchemeNetworkClient } from '@x402/core/types'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { machineFetch } from './index.js'
-import { fromX402 } from './x402.js'
+import { x402Fetch } from './x402.js'
 
 const servers: Server[] = []
 
@@ -68,9 +67,8 @@ describe('official x402 live HTTP integration', () => {
       spendControls: false,
     })
     const prepare = vi.fn(() => undefined)
-    const fetch = machineFetch({
-      payment: fromX402(client),
-      policy: { allowedOrigins: [origin], maxAtomicAmount: 100n },
+    const fetch = x402Fetch(client, {
+      policy: { maxPayment: 100n },
       sources: [{ name: 'tempo-ousd', prepare }],
     })
 

@@ -1,9 +1,8 @@
-import { assertOrigin, assertRequirement, resolvePolicy } from './policy.js'
+import { assertRequirement, resolvePolicy } from './policy.js'
 import type {
   MachineFetch,
   MachineFetchEvent,
   MachineFetchOptions,
-  MachineFetchRequestInit,
   PaymentRequirement,
   PaymentSource,
 } from './types.js'
@@ -52,12 +51,8 @@ export function machineFetch(options: MachineFetchOptions): MachineFetch {
     },
   })
 
-  const fetcher = (async (input: RequestInfo | URL, init?: MachineFetchRequestInit) => {
-    const { payment = true, ...requestInit } = init ?? {}
-    if (!payment) return bound.raw(input, requestInit)
-    assertOrigin(input, policy)
-    return bound.fetch(input, requestInit)
-  }) as MachineFetch
+  const fetcher = ((input: RequestInfo | URL, init?: RequestInit) =>
+    bound.fetch(input, init)) as MachineFetch
   Object.defineProperties(fetcher, {
     raw: { value: bound.raw, enumerable: true },
     dispose: { value: () => bound.dispose?.(), enumerable: true },

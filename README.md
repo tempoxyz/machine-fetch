@@ -35,9 +35,8 @@ npm install machine-fetch @x402/core @x402/fetch @x402/evm viem
 ## Quick Start
 
 ```ts
-import { machineFetch } from 'machine-fetch'
-import { fromMppx } from 'machine-fetch/mppx'
-import { Mppx, tempo } from 'mppx/client'
+import { mppxFetch } from 'machine-fetch/mppx'
+import { tempo } from 'mppx/client'
 import { getAddress } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 
@@ -46,20 +45,14 @@ const ousdAddress = process.env.OUSD_ADDRESS
 if (!ousdAddress) throw new Error('OUSD_ADDRESS is required')
 const ousd = getAddress(ousdAddress)
 
-const mppx = Mppx.create({
+const fetchPaid = mppxFetch({
   methods: [
     tempo({
       account,
       autoSwap: { tokenIn: [ousd], slippage: 0.5 },
     }),
   ],
-  polyfill: false,
-})
-
-const fetchPaid = machineFetch({
-  payment: fromMppx(mppx),
   policy: {
-    allowedOrigins: ['https://api.example.com'],
     maxPayment: { amount: '0.25', currency: 'USD' },
   },
 })
@@ -79,16 +72,12 @@ remain ordinary requests.
 ```ts
 import { x402Client } from '@x402/core/client'
 import { ExactEvmScheme } from '@x402/evm/exact/client'
-import { machineFetch } from 'machine-fetch'
-import { fromX402 } from 'machine-fetch/x402'
+import { x402Fetch } from 'machine-fetch/x402'
 
 const x402 = new x402Client()
   .register('eip155:8453', new ExactEvmScheme(account))
 
-const fetchPaid = machineFetch({
-  payment: fromX402(x402),
-  policy: { maxAtomicAmount: 100_000n },
-})
+const fetchPaid = x402Fetch(x402, { policy: { maxPayment: 100_000n } })
 ```
 
 All registrations, extensions, selection policy, spend controls, and lifecycle hooks on `x402`
@@ -97,26 +86,20 @@ remain active.
 ### Mppx client that speaks MPP and x402
 
 ```ts
-import { Mppx, evm, tempo } from 'mppx/client'
-import { machineFetch } from 'machine-fetch'
-import { fromMppx } from 'machine-fetch/mppx'
+import { evm, tempo } from 'mppx/client'
+import { mppxFetch } from 'machine-fetch/mppx'
 import { getAddress } from 'viem'
 
 const ousdAddress = process.env.OUSD_ADDRESS
 if (!ousdAddress) throw new Error('OUSD_ADDRESS is required')
 const ousd = getAddress(ousdAddress)
 
-const mppx = Mppx.create({
+const fetchPaid = mppxFetch({
   methods: [
     tempo({ account, autoSwap: { tokenIn: [ousd], slippage: 0.5 } }),
     evm({ account }),
   ],
-  polyfill: false,
-})
-
-const fetchPaid = machineFetch({
-  payment: fromMppx(mppx),
-  policy: { allowedProtocols: ['mpp', 'x402'] },
+  policy: { maxPayment: 1_000_000n },
 })
 ```
 
@@ -131,21 +114,16 @@ Payment sources run after a challenge is selected and before its credential is c
 For OUSD-funded Tempo agents, keep the swap inside Mppx:
 
 ```ts
-const fetchPaid = machineFetch({
-  payment: fromMppx(
-    Mppx.create({
-      methods: [
-        tempo({
-          account,
-          autoSwap: {
-            tokenIn: [ousd],
-            slippage: 0.5,
-          },
-        }),
-      ],
-      polyfill: false,
+const fetchPaid = mppxFetch({
+  methods: [
+    tempo({
+      account,
+      autoSwap: {
+        tokenIn: [ousd],
+        slippage: 0.5,
+      },
     }),
-  ),
+  ],
   policy: { maxPayment: { amount: '0.25', currency: 'USD' } },
 })
 ```
@@ -157,8 +135,7 @@ and payment in one transaction. Use the deployed OUSD address for the selected T
 For non-Tempo EVM clients, acquisition can instead be a separate pre-funding transaction:
 
 ```ts
-const fetchPaid = machineFetch({
-  payment: fromX402(x402),
+const fetchPaid = x402Fetch(x402, {
   sources: [
     evmPayWith({
       tokens: [requestedToken],
@@ -196,7 +173,7 @@ server-provided routers or calldata.
 - Sources own balances and asset acquisition.
 - Policy runs before signing and fails closed when a display-value limit cannot be evaluated.
 - Integrations are optional subpath imports; the core has no runtime dependency on Mppx, x402, or Viem.
-- `fetchPaid(url, { payment: false })` and `fetchPaid.raw(...)` provide explicit bypasses.
+- `fetchPaid.raw(...)` explicitly bypasses payment handling.
 
 See the [complete public API](./docs/API.md) and [security model](./SECURITY.md).
 

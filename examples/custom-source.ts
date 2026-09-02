@@ -1,6 +1,6 @@
-import { machineFetch, type PaymentSource } from 'machine-fetch'
-import { fromMppx } from 'machine-fetch/mppx'
-import { Mppx, tempo } from 'mppx/client'
+import type { PaymentSource } from 'machine-fetch'
+import { mppxFetch } from 'machine-fetch/mppx'
+import { tempo } from 'mppx/client'
 import { privateKeyToAccount } from 'viem/accounts'
 
 const source: PaymentSource = {
@@ -14,7 +14,6 @@ const source: PaymentSource = {
 
 declare const treasury: { ensureBalance(input: { asset: string; amount: bigint }): Promise<void> }
 const account = privateKeyToAccount(process.env.TEMPO_PRIVATE_KEY as `0x${string}`)
-const mppx = Mppx.create({ methods: [tempo({ account })], polyfill: false })
-const fetchPaid = machineFetch({ payment: fromMppx(mppx), sources: [source] })
+const fetchPaid = mppxFetch({ methods: [tempo({ account })], sources: [source] })
 
 await fetchPaid('https://api.example.com/paid')

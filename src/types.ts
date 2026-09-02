@@ -24,11 +24,7 @@ export type Money = Readonly<{
 
 /** Safety policy applied before any payment credential is created. */
 export type PaymentPolicy = Readonly<{
-  allowedOrigins?: readonly string[]
-  allowedNetworks?: readonly string[]
-  allowedProtocols?: readonly string[]
-  maxAtomicAmount?: bigint
-  maxPayment?: Money
+  maxPayment?: bigint | Money
   sameCurrencyOnly?: boolean
   maxSlippageBps?: number
   deadlineSeconds?: number
@@ -36,11 +32,7 @@ export type PaymentPolicy = Readonly<{
 
 /** Fully resolved policy passed to payment sources. */
 export type ResolvedPaymentPolicy = Readonly<{
-  allowedOrigins?: readonly string[]
-  allowedNetworks?: readonly string[]
-  allowedProtocols?: readonly string[]
-  maxAtomicAmount?: bigint
-  maxPayment?: Money
+  maxPayment?: bigint | Money
   sameCurrencyOnly: boolean
   maxSlippageBps: number
   deadlineSeconds: number
@@ -93,8 +85,6 @@ export type BoundPaymentClient = Readonly<{
 
 /** Adapter implemented by an MPP, x402, or future payment client. */
 export type PaymentClient = Readonly<{
-  name: string
-  protocols: readonly string[]
   bind(options: Readonly<{ beforePayment: BeforePayment }>): BoundPaymentClient
 }>
 
@@ -113,12 +103,9 @@ export type MachineFetchOptions = Readonly<{
   onEvent?(event: MachineFetchEvent): MaybePromise<void>
 }>
 
-/** Per-request machine-fetch options. */
-export type MachineFetchRequestInit = RequestInit & Readonly<{ payment?: boolean }>
-
 /** A Fetch-compatible function with an unwrapped escape hatch. */
 export type MachineFetch = {
-  (input: RequestInfo | URL, init?: MachineFetchRequestInit): Promise<Response>
+  (input: RequestInfo | URL, init?: RequestInit): Promise<Response>
   readonly raw: typeof globalThis.fetch
   dispose(): void
 }

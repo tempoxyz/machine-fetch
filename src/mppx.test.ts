@@ -2,7 +2,7 @@ import { Challenge, Credential, Method, z } from 'mppx'
 import { Mppx } from 'mppx/client'
 import { Types as X402 } from 'mppx/x402'
 import { describe, expect, test, vi } from 'vitest'
-import { fromMppx, normalizeMppxChallenge } from './mppx.js'
+import { fromMppx, mppxFetch, normalizeMppxChallenge } from './mppx.js'
 
 const paymentMethod = Method.toClient(
   Method.from({
@@ -39,6 +39,28 @@ function challenge(overrides: Partial<Challenge.Challenge> = {}) {
 }
 
 describe('fromMppx', () => {
+  test('creates a paid Fetch wrapper directly from Mppx methods', async () => {
+    const raw = vi.fn(async () => new Response('ok'))
+
+    const fetch = mppxFetch({
+      methods: [paymentMethod],
+      fetch: raw,
+      policy: { maxPayment: 100n },
+    })
+
+    expect(fetch.raw).toBe(raw)
+    expect(await (await fetch('https://api.example.com')).text()).toBe('ok')
+
+    expect(
+      mppxFetch({
+        methods: [paymentMethod],
+        fetch: raw,
+        sources: [],
+        onEvent: () => undefined,
+      }).raw,
+    ).toBe(raw)
+  })
+
   test('reuses the public Mppx methods, transport, and raw fetch', async () => {
     const raw = vi.fn(async () => new Response('ok'))
     const client = Mppx.create({ methods: [paymentMethod], fetch: raw, polyfill: false })

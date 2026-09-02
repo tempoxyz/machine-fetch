@@ -1,6 +1,13 @@
 import type { PaymentCreationContext, x402Client } from '@x402/core/client'
 import { wrapFetchWithPayment } from '@x402/fetch'
-import type { BeforePayment, PaymentClient, PaymentRequirement } from './types.js'
+import { machineFetch } from './index.js'
+import type {
+  BeforePayment,
+  MachineFetch,
+  MachineFetchOptions,
+  PaymentClient,
+  PaymentRequirement,
+} from './types.js'
 
 type ClientState = {
   handler: BeforePayment | undefined
@@ -13,13 +20,19 @@ export type FromX402Options = Readonly<{
   fetch?: typeof globalThis.fetch
 }>
 
+/** Core machine-fetch options for the x402 convenience wrapper. */
+export type X402FetchOptions = Omit<MachineFetchOptions, 'payment'>
+
+/** Wraps an existing official x402 client as a paid Fetch function. */
+export function x402Fetch(client: x402Client, options: X402FetchOptions = {}): MachineFetch {
+  return machineFetch({ ...options, payment: fromX402(client) })
+}
+
 /** Adapts an existing official x402 client and preserves all registered schemes and policies. */
 export function fromX402(client: x402Client, options: FromX402Options = {}): PaymentClient {
   const raw = options.fetch ?? globalThis.fetch
   const state = getState(client)
   return {
-    name: 'x402',
-    protocols: ['x402'],
     bind({ beforePayment }) {
       if (state.handler) throw new TypeError('This x402 client is already bound to machine-fetch')
       state.handler = beforePayment

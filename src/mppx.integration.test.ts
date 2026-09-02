@@ -1,11 +1,9 @@
 import { createServer, type RequestListener, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { Challenge, Credential, Method, z } from 'mppx'
-import { Mppx } from 'mppx/client'
 import { Types as X402, Header as X402Header } from 'mppx/x402'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { machineFetch } from './index.js'
-import { fromMppx } from './mppx.js'
+import { mppxFetch } from './mppx.js'
 
 const servers: Server[] = []
 
@@ -65,11 +63,10 @@ describe('Mppx live HTTP integration', () => {
       }
       response.writeHead(402, { 'www-authenticate': Challenge.serialize(paymentChallenge) }).end()
     })
-    const mppx = Mppx.create({ methods: [clientMethod('test')], polyfill: false })
     const prepare = vi.fn(() => undefined)
-    const fetch = machineFetch({
-      payment: fromMppx(mppx),
-      policy: { allowedOrigins: [origin], maxAtomicAmount: 100n },
+    const fetch = mppxFetch({
+      methods: [clientMethod('test')],
+      policy: { maxPayment: 100n },
       sources: [{ name: 'tempo-ousd', prepare }],
     })
 
@@ -96,13 +93,12 @@ describe('Mppx live HTTP integration', () => {
       requests++
       response.writeHead(402, { 'www-authenticate': Challenge.serialize(paymentChallenge) }).end()
     })
-    const mppx = Mppx.create({ methods: [clientMethod('test')], polyfill: false })
-    const fetch = machineFetch({
-      payment: fromMppx(mppx),
-      policy: { maxAtomicAmount: 100n },
+    const fetch = mppxFetch({
+      methods: [clientMethod('test')],
+      policy: { maxPayment: 100n },
     })
 
-    await expect(fetch(`${origin}/weather`)).rejects.toThrow('maxAtomicAmount')
+    await expect(fetch(`${origin}/weather`)).rejects.toThrow('maxPayment')
     expect(requests).toBe(1)
   })
 
@@ -134,11 +130,10 @@ describe('Mppx live HTTP integration', () => {
         })
         .end()
     })
-    const mppx = Mppx.create({ methods: [clientMethod(X402.paymentMethod)], polyfill: false })
     const requirements: string[] = []
-    const fetch = machineFetch({
-      payment: fromMppx(mppx),
-      policy: { allowedProtocols: ['x402'], maxAtomicAmount: 100n },
+    const fetch = mppxFetch({
+      methods: [clientMethod(X402.paymentMethod)],
+      policy: { maxPayment: 100n },
       onEvent(event) {
         if (event.type === 'payment.challenge')
           requirements.push(`${event.requirement.protocol}:${event.requirement.method}`)

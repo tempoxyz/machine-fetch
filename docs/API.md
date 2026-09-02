@@ -17,40 +17,34 @@ type MachineFetchOptions = {
 }
 
 type MachineFetch = {
-  (input: RequestInfo | URL, init?: RequestInit & { payment?: boolean }): Promise<Response>
+  (input: RequestInfo | URL, init?: RequestInit): Promise<Response>
   readonly raw: typeof globalThis.fetch
   dispose(): void
 }
 ```
 
-`payment: false` bypasses payment handling for one request. `raw` is the underlying unwrapped
-Fetch function. Call `dispose()` when a long-lived x402 adapter is no longer needed.
+`raw` is the underlying unwrapped Fetch function. Call `dispose()` when a long-lived x402 adapter
+is no longer needed.
 
 ### `PaymentPolicy`
 
 ```ts
 type PaymentPolicy = {
-  allowedOrigins?: readonly string[]
-  allowedNetworks?: readonly string[]
-  allowedProtocols?: readonly string[]
-  maxAtomicAmount?: bigint
-  maxPayment?: { amount: string; currency: string }
+  maxPayment?: bigint | { amount: string; currency: string }
   sameCurrencyOnly?: boolean // default true
   maxSlippageBps?: number // default 100
   deadlineSeconds?: number // default 30
 }
 ```
 
-Origin policy runs before the first request. Payment policy runs after a payment is selected and
-metadata is resolved, but before funding or signing. `maxPayment` fails closed when currency or
-decimals are unavailable; use `maxAtomicAmount` for raw unit limits.
+Payment policy runs after a payment is selected and metadata is resolved, but before funding or
+signing. A `bigint` ceiling uses the payment asset's atomic units. A currency-denominated ceiling
+fails closed when currency or decimals are unavailable.
 
 ### `PaymentClient`
 
 ```ts
 type PaymentClient = {
-  name: string
-  protocols: readonly string[]
   bind(options: { beforePayment: BeforePayment }): {
     fetch: typeof globalThis.fetch
     raw: typeof globalThis.fetch
@@ -108,9 +102,9 @@ type BoundPaymentClient = {
 }
 ```
 
-`ResolvedPaymentPolicy` has the same optional allowlists and ceilings as `PaymentPolicy`; its
-`sameCurrencyOnly`, `maxSlippageBps`, and `deadlineSeconds` fields are required after defaults are
-applied. `BeforePayment` is the hook signature connecting a `PaymentClient` to this pipeline.
+`ResolvedPaymentPolicy` has the same optional ceiling as `PaymentPolicy`; its `sameCurrencyOnly`,
+`maxSlippageBps`, and `deadlineSeconds` fields are required after defaults are applied.
+`BeforePayment` is the hook signature connecting a `PaymentClient` to this pipeline.
 
 ### `PaymentSource`
 
@@ -152,6 +146,18 @@ type MachineFetchEvent =
 
 ## `machine-fetch/mppx`
 
+### `mppxFetch(options)`
+
+Creates a paid Fetch function directly from Mppx methods. It accepts Mppx's create-time options
+plus `policy`, `sources`, and `onEvent`; global Fetch polyfilling is always disabled.
+
+```ts
+const fetchPaid = mppxFetch({
+  methods: [tempo({ account, autoSwap: { tokenIn: [ousd] } })],
+  policy: { maxPayment: { amount: '0.25', currency: 'USD' } },
+})
+```
+
 ### `fromMppx(client, options?)`
 
 Adapts an existing `Mppx.create(...)` client. It reuses the client's methods, transport, and raw
@@ -181,9 +187,19 @@ For an OUSD-funded Tempo account, configure Mppx with
 `tempo({ account, autoSwap: { tokenIn: [ousd] } })`. Mppx owns that atomic DEX swap; `fromMppx`
 preserves the selected challenge and exposes it to machine-fetch policy before Mppx signs.
 
-Also exported: `MppxClient`, `FromMppxOptions`, and `normalizeMppxChallenge`.
+Also exported: `MppxClient`, `MppxFetchOptions`, `FromMppxOptions`, and
+`normalizeMppxChallenge`.
 
 ## `machine-fetch/x402`
+
+### `x402Fetch(client, options?)`
+
+Creates a paid Fetch function directly from an existing official x402 client. It accepts `policy`,
+`sources`, and `onEvent`.
+
+```ts
+const fetchPaid = x402Fetch(x402, { policy: { maxPayment: 100_000n } })
+```
 
 ### `fromX402(client, options?)`
 
@@ -191,7 +207,7 @@ Adapts an official `x402Client`. Existing scheme registrations, extensions, sele
 controls, and hooks remain active. `options.fetch` selects the raw Fetch implementation.
 
 One active machine-fetch binding is allowed per x402 client; call `dispose()` before rebinding.
-Also exported: `FromX402Options` and `normalizeX402Payment`.
+Also exported: `X402FetchOptions`, `FromX402Options`, and `normalizeX402Payment`.
 
 ## `machine-fetch/evm`
 
@@ -206,9 +222,6 @@ type EvmPayWithOptions = {
   routes: readonly EvmRoute[]
   getClient(chainId: number): EvmClient | undefined | Promise<EvmClient | undefined>
   account?: Address
-  sameCurrencyOnly?: boolean
-  maxSlippageBps?: number
-  deadlineSeconds?: number
   readBalance?(parameters: { client: EvmClient; account: Address; token: EvmToken }):
     bigint | Promise<bigint>
 }
@@ -216,9 +229,9 @@ type EvmPayWithOptions = {
 
 `tokens` defines assets a server may request. `payWith` defines assets the account may spend.
 Routes are trusted integrations, not server input. The source checks target balance first, obtains
-exact-output quotes for any shortfall, applies the stricter local/global slippage and deadline,
-verifies source and post-route target balances, chooses the cheapest decimal-normalized quote for
-same-currency assets, and serializes acquisitions per chain/account.
+exact-output quotes for any shortfall, applies the policy's slippage and deadline, verifies source
+and post-route target balances, chooses the cheapest decimal-normalized quote for same-currency
+assets, and serializes acquisitions per chain/account.
 
 ### `defineEvmRoute(route)`
 

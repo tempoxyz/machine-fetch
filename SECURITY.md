@@ -14,9 +14,9 @@ router address, calldata, approval target, or transaction supplied by the paid s
 implementations are trusted code and must independently validate their contracts, approvals,
 quotes, and chain.
 
-Use `allowedOrigins`, `allowedNetworks`, and a payment ceiling in production. Keep the default
-same-currency constraint unless explicit price-risk handling exists. Prefer narrowly scoped wallet
-accounts and allowances.
+Configure only trusted origins, networks, and methods on the upstream payment client, and set a
+`maxPayment` ceiling in production. Keep the default same-currency constraint unless explicit
+price-risk handling exists. Prefer narrowly scoped wallet accounts and allowances.
 
 ## Sensitive data
 
