@@ -5,13 +5,13 @@
   "type": "module",
   "license": "MIT",
   "author": "Brendan Ryan",
-  "homepage": "https://github.com/brendanjryan/machine-fetch#readme",
+  "homepage": "https://github.com/tempoxyz/machine-fetch#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/brendanjryan/machine-fetch.git"
+    "url": "git+https://github.com/tempoxyz/machine-fetch.git"
   },
   "bugs": {
-    "url": "https://github.com/brendanjryan/machine-fetch/issues"
+    "url": "https://github.com/tempoxyz/machine-fetch/issues"
   },
   "keywords": [
     "fetch",
@@ -55,6 +55,9 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "changeset": "changeset",
+    "changeset:publish": "pnpm build && changeset publish",
+    "changeset:version": "changeset version && pnpm install --lockfile-only && pnpm format",
     "check": "biome check . && tsc --noEmit && pnpm check:examples",
     "check:examples": "tsc -p examples/tsconfig.json",
     "format": "biome check --write .",
@@ -87,6 +90,7 @@
     }
   },
   "devDependencies": {
+    "@changesets/cli": "^3.0.0",
     "@biomejs/biome": "2.5.11",
     "@modelcontextprotocol/sdk": "1.30.0",
     "@types/node": "^24.0.0",
@@ -95,6 +99,7 @@
     "@x402/evm": "2.24.0",
     "@x402/fetch": "2.24.0",
     "mppx": "0.9.2",
+    "pkg-pr-new": "0.0.88",
     "typescript": "7.0.2",
     "viem": "2.56.3",
     "vitest": "4.1.11"

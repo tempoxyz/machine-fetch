@@ -1,0 +1,8 @@
+# Allow main's release workflow to mint a short-lived token that opens and
+# updates the Changesets version pull request.
+subject: repo:tempoxyz@211589300/machine-fetch@1354859756:ref:refs/heads/main
+claim_pattern:
+  job_workflow_ref: tempoxyz/machine-fetch/\.github/workflows/main\.yml@refs/heads/main
+permissions:
+  contents: write
+  pull_requests: write
