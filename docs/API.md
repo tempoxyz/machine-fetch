@@ -170,6 +170,13 @@ retry configuration on the returned client. Pass any of those settings again in 
 handlers registered on the original instance are not transferred; use `machineFetch.onEvent` on
 the wrapper or register handlers on a client created specifically for the wrapper.
 
+The adapter uses Mppx's public client and transport types plus its public x402 constants and
+schemas. It creates a second Mppx wrapper only to install `onChallenge`: Mppx event listeners are
+observational and swallow listener errors, so they cannot safely enforce a spend policy. The
+`onChallenge` path propagates rejection and guarantees no credential is created. Native MPP
+request bodies remain method-defined, so their common amount, asset, network, and decimal fields
+are normalized at the adapter boundary.
+
 For an OUSD-funded Tempo account, configure Mppx with
 `tempo({ account, autoSwap: { tokenIn: [ousd] } })`. Mppx owns that atomic DEX swap; `fromMppx`
 preserves the selected challenge and exposes it to machine-fetch policy before Mppx signs.
