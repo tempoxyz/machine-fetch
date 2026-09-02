@@ -58,12 +58,13 @@ jobs:
 
   release:
     name: Release
-    if: needs.changesets.outputs.hasChangesets == 'false'
+    if: needs.changesets.outputs.hasChangesets == 'false' && vars.NPM_PUBLISH_ENABLED == 'true'
     needs: [verify, changesets]
     permissions:
       contents: write
       id-token: write
     runs-on: ubuntu-latest
+    environment: npm
     timeout-minutes: 10
 
     steps:

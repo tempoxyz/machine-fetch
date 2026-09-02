@@ -16,7 +16,7 @@ concurrency:
 jobs:
   publish:
     name: Package preview
-    if: github.repository == 'tempoxyz/machine-fetch' && (github.event_name == 'push' || !github.event.pull_request.draft)
+    if: vars.PKG_PR_NEW_ENABLED == 'true' && github.repository == 'tempoxyz/machine-fetch' && (github.event_name == 'push' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
