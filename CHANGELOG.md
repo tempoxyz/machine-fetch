@@ -1,5 +1,11 @@
 # machine-fetch
 
+## 0.2.1
+
+### Patch Changes
+
+- 8d90ed2: Document the current architecture and proposed relay-backed payment account API.
+
 ## 0.2.0
 
 ### Minor Changes
