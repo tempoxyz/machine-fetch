@@ -2,9 +2,14 @@
 
 ## Before changing code
 
-- Read `README.md`, `docs/API.md`, and `SECURITY.md`.
+- Read `README.md`, `SPEC.md`, `docs/API.md`, and `SECURITY.md`.
 - Preserve existing public APIs unless the change is explicitly breaking.
 - Check installed dependencies and upstream types; do not guess APIs.
+
+## Documentation
+
+- Keep `SPEC.md` aligned with current behavior. When public APIs, payment flows, policy, funding,
+  routing, or protocol adapters change, update `SPEC.md` in the same change.
 
 ## Code
 
