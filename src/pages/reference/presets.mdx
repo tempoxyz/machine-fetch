@@ -1,0 +1,58 @@
+---
+description: "Use frozen canonical account and token metadata without implicitly trusting a route or provider."
+showSearch: false
+---
+
+# `machine-fetch/presets` [Start with canonical chain and token metadata]
+
+Presets return frozen data. They do not enable a route, provider, wallet, or signing implementation.
+
+## `tempoOusd`
+
+Creates the Tempo source side of a relay operation. The application supplies the deployed OUSD address because machine-fetch does not guess application token deployments.
+
+```ts
+import { tempoOusd } from 'machine-fetch/presets'
+
+const source = tempoOusd({ // [!code hl:start]
+  account: tempoAccount.address,
+  asset: ousd,
+}) // [!code hl:end]
+```
+
+Sets Tempo chain ID `4217`, network `eip155:4217`, currency `USD`, and `6` decimals.
+
+## `baseUsd`
+
+Creates the canonical Base USDC destination for an account.
+
+```ts
+import { baseUsd } from 'machine-fetch/presets'
+
+const destination = baseUsd(baseAccount.address) // [!code hl]
+```
+
+Sets Base chain ID `8453`, network `eip155:8453`, canonical Base USDC, currency `USD`, and `6` decimals.
+
+## `baseUsdcToken`
+
+Returns a frozen Viem `Token` definition for canonical Base USDC. Use it in `evmPayWith` token arrays.
+
+```ts
+import { baseUsdcToken } from 'machine-fetch/presets'
+
+const usdc = baseUsdcToken() // [!code hl]
+```
+
+## `FundingAccount`
+
+```ts
+type FundingAccount = Readonly<{
+  account: Address
+  asset: Address
+  chainId: number
+  currency: string
+  decimals: number
+  network: `eip155:${number}`
+}>
+```

@@ -75,10 +75,14 @@
     "changeset": "changeset",
     "changeset:publish": "pnpm build && changeset publish",
     "changeset:version": "changeset version && pnpm install --lockfile-only && pnpm format",
-    "check": "pnpm run \"/^(check:examples|check:format|check:types)$/\"",
+    "check": "pnpm run \"/^(check:docs|check:examples|check:format|check:types)$/\"",
+    "check:docs": "vocs build",
     "check:examples": "tsc -p examples/tsconfig.json",
     "check:format": "biome check .",
     "check:types": "tsc --noEmit",
+    "docs:build": "vocs build",
+    "docs:dev": "vocs dev",
+    "docs:preview": "vocs preview",
     "format": "biome check --write .",
     "test": "pnpm test:unit && pnpm test:integration",
     "test:unit": "vitest run --coverage",
@@ -111,18 +115,32 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.11",
-    "@changesets/cli": "^3.0.0",
+    "@changesets/cli": "3.0.1",
     "@modelcontextprotocol/sdk": "1.30.0",
     "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
     "@vitest/coverage-v8": "4.1.11",
     "@x402/core": "2.24.0",
     "@x402/evm": "2.24.0",
     "@x402/fetch": "2.24.0",
     "mppx": "0.9.1",
     "pkg-pr-new": "0.0.88",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
     "typescript": "7.0.2",
     "viem": "2.56.3",
-    "vitest": "4.1.11"
+    "vite": "^8.0.0",
+    "vitest": "4.1.11",
+    "vocs": "^2.8.5",
+    "waku": "1.0.0-beta.6"
   },
-  "packageManager": "pnpm@10.22.0"
+  "packageManager": "pnpm@10.22.0",
+  "pnpm": {
+    "overrides": {
+      "image-size": "file:./vendor/image-size",
+      "qs": "6.16.0",
+      "toml": "4.3.0"
+    }
+  }
 }

@@ -1,0 +1,68 @@
+---
+description: "Fund exact cross-chain payment shortfalls through explicit providers with isolated quotes and safe reconciliation."
+showSearch: false
+---
+
+# `machine-fetch/relay` [Fund cross-chain payments through trusted providers]
+
+## `relayPayWith`
+
+Creates a source that obtains an exact destination shortfall through explicitly configured relay providers.
+
+```ts
+import { relayPayWith } from 'machine-fetch/relay'
+import { baseUsd, tempoOusd } from 'machine-fetch/presets'
+
+const source = relayPayWith({
+  source: tempoOusd({ account: tempoAccount.address, asset: ousd }),
+  destination: baseUsd(baseAccount.address),
+  providers: [provider], // [!code hl:start]
+  readDestinationBalance,
+  // [!code hl:end]
+})
+```
+
+### Options
+
+```ts
+type RelayPayWithOptions = Readonly<{
+  source: FundingAccount
+  destination: FundingAccount
+  providers: readonly RelayProvider[]
+  readDestinationBalance(account: FundingAccount): MaybePromise<bigint>
+  createOperationId?(requirementKey: string): string
+  quoteConcurrency?: number       // default 4
+  quoteTimeoutSeconds?: number    // default 10
+}>
+```
+
+The source reads destination balance first and quotes only the shortfall. Every configured provider gets an independent, frozen exact-output request. Quote errors, invalid results, expiry, and timeouts are isolated. At most `quoteConcurrency` calls run at once. The cheapest live quote executes once.
+
+After provider confirmation, machine-fetch independently verifies destination balance. Execution never falls through to another provider.
+
+## `RelayProvider`
+
+```ts
+type RelayProvider = Readonly<{
+  name: string
+  quoteExactOutput(request: RelayQuoteRequest): MaybePromise<RelayQuote>
+  execute(request: RelayExecutionRequest): MaybePromise<RelayExecutionResult>
+}>
+```
+
+`RelayQuoteRequest` includes frozen source and destination accounts, exact `amountOut`, policy slippage, deadline, abort signal, and stable operation ID. A quote must bind its provider and operation ID and contain a positive `amountIn`, non-empty reference, and live expiry.
+
+```ts
+type RelayExecutionResult = Readonly<{
+  reference: string
+  status: 'confirmed'
+}>
+```
+
+## Reconciliation
+
+If execution throws, confirmation is invalid, or the final balance read fails, machine-fetch throws `RelayReconciliationError`. Persist and reconcile its `operationId` before retrying. Use `createOperationId` to connect operations to durable application state.
+
+## Exports
+
+The subpath exports `RelayQuoteRequest`, `RelayQuote`, `RelayExecutionRequest`, `RelayExecutionResult`, `RelayProvider`, `RelayPayWithOptions`, `relayQuoteConcurrency`, and `relayQuoteTimeoutSeconds`.
