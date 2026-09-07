@@ -1,0 +1,87 @@
+---
+description: "Acquire exact EVM payment assets through explicitly configured and independently quoted routes."
+---
+
+# `machine-fetch/evm` [Fund EVM payments through trusted routes]
+
+## `evmPayWith`
+
+Creates a `PaymentSource` backed by Viem token definitions and caller-trusted exact-output routes.
+
+```ts
+import { evmPayWith } from 'machine-fetch/evm'
+
+const source = evmPayWith({
+  tokens: [requestedToken],
+  payWith: [fundingToken],
+  routes: [trustedRoute],
+  getClient,
+  quoteConcurrency: 4,
+  quoteTimeoutSeconds: 10,
+})
+```
+
+### Options
+
+```ts
+type EvmPayWithOptions = Readonly<{
+  tokens: readonly Token[]
+  payWith: readonly Token[]
+  routes: readonly EvmRoute[]
+  getClient(chainId: number): MaybePromise<EvmClient | undefined>
+  account?: Address
+  quoteConcurrency?: number       // default 4
+  quoteTimeoutSeconds?: number    // default 10
+  readBalance?(parameters: {
+    client: EvmClient
+    account: Address
+    token: EvmToken
+  }): MaybePromise<bigint>
+}>
+```
+
+`tokens` allowlists assets a service may request. `payWith` lists assets the account may spend. Each funded-input and route pair is quoted independently with bounded concurrency and an isolated timeout. Support or quote failures do not suppress other candidates.
+
+The source checks target balance, acquires only the shortfall, filters same-currency assets by default, applies policy slippage, selects the cheapest decimal-normalized live quote, executes once, and verifies the final balance. Acquisitions are serialized per chain and account.
+
+## `defineEvmRoute`
+
+Creates a frozen snapshot of a trusted route.
+
+```ts
+import { defineEvmRoute } from 'machine-fetch/evm'
+
+const route = defineEvmRoute({
+  name: 'canonical-dex',
+  async supports(parameters) {
+    return parameters.chainId === 8453
+  },
+  async quoteExactOutput(parameters) {
+    return { amountIn, expiresAt, data }
+  },
+  async execute(parameters) {
+    return { reference: transactionHash }
+  },
+})
+```
+
+The route owns router allowlisting, allowance strategy, simulation, and transaction submission. Quote `data` remains route-private.
+
+## `EvmRoute`
+
+```ts
+type EvmRoute = Readonly<{
+  name: string
+  supports(parameters: EvmRouteSupportParameters): MaybePromise<boolean>
+  quoteExactOutput(parameters: EvmRouteQuoteParameters): MaybePromise<EvmRouteQuote>
+  execute(parameters: EvmRouteExecutionParameters): MaybePromise<
+    Readonly<{ reference?: string }> | undefined
+  >
+}>
+```
+
+`EvmRouteQuoteParameters` adds `amountOut` to support parameters. Execution receives the account, frozen quote, policy-bounded `maxAmountIn`, and effective deadline.
+
+## Exports
+
+The subpath exports `EvmClient`, `EvmToken`, `EvmRouteQuote`, `EvmRouteSupportParameters`, `EvmRouteQuoteParameters`, `EvmRouteExecutionParameters`, `EvmRoute`, `EvmPayWithOptions`, `evmQuoteConcurrency`, and `evmQuoteTimeoutSeconds`.

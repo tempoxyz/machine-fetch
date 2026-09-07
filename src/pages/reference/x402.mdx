@@ -1,0 +1,47 @@
+---
+description: "Wrap an official x402 client while preserving its schemes, selectors, controls, and hooks."
+---
+
+# `machine-fetch/x402` [Add preparation without replacing your x402 client]
+
+## `x402Fetch`
+
+Creates a paid Fetch function from an existing official `x402Client`.
+
+```ts
+import { x402Fetch } from 'machine-fetch/x402'
+
+const fetchPaid = x402Fetch(x402, {
+  sources,
+  policy: { maxPayment: 100_000n },
+})
+```
+
+`X402FetchOptions` contains machine-fetch `sources`, `policy`, and `onEvent`.
+
+## `fromX402`
+
+Creates a `PaymentClient` adapter and preserves all schemes, extensions, selectors, spend controls, and lifecycle hooks already registered on the x402 client.
+
+```ts
+import { machineFetch } from 'machine-fetch'
+import { fromX402 } from 'machine-fetch/x402'
+
+const fetchPaid = machineFetch({
+  payment: fromX402(x402, { fetch: customFetch }),
+  policy: { maxPayment: 100_000n },
+})
+```
+
+Only one active machine-fetch binding is allowed per x402 client. Call `fetchPaid.dispose()` before rebinding it.
+
+## `normalizeX402Payment`
+
+Converts x402's selected `PaymentCreationContext` to the common `PaymentRequirement`. The adapter calls it immediately before payment creation.
+
+An x402 source may acquire funds, but it cannot provide credential context. Returning credential context aborts payment creation.
+
+## Types
+
+- `FromX402Options` accepts an optional raw Fetch implementation.
+- `X402FetchOptions` contains core machine-fetch options except `payment`.

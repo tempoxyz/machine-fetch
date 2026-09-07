@@ -1,0 +1,182 @@
+---
+description: "Reference the protocol-neutral machine-fetch constructor, policy, sources, plans, events, and errors."
+---
+
+# `machine-fetch` [Build protocol-neutral payment preparation]
+
+## `machineFetch`
+
+Creates a Fetch-compatible client. The payment adapter selects a challenge; machine-fetch resolves metadata, enforces policy, prepares funds, and returns control before signing.
+
+```ts
+import { machineFetch } from 'machine-fetch'
+
+const fetchPaid = machineFetch({
+  payment,
+  sources,
+  policy: { maxPayment: 100_000n },
+  onEvent(event) {
+    console.log(event.type)
+  },
+})
+```
+
+### Options
+
+```ts
+type MachineFetchOptions = Readonly<{
+  payment: PaymentClient
+  sources?: readonly PaymentSource[]
+  policy?: PaymentPolicy
+  onEvent?(event: MachineFetchEvent): void | Promise<void>
+}>
+```
+
+### Return type
+
+```ts
+type MachineFetch = {
+  (input: RequestInfo | URL, init?: RequestInit): Promise<Response>
+  readonly raw: typeof globalThis.fetch
+  dispose(): void
+}
+```
+
+`raw` bypasses payment handling. `dispose` releases adapter state when supported.
+
+## `PaymentPolicy`
+
+```ts
+type PaymentPolicy = Readonly<{
+  maxPayment?: bigint | Money
+  sameCurrencyOnly?: boolean       // default true
+  maxSlippageBps?: number          // default 100
+  deadlineSeconds?: number         // default 30
+}>
+
+type Money = Readonly<{
+  amount: string
+  currency: string
+}>
+```
+
+`ResolvedPaymentPolicy` makes the three defaulted fields required. Machine-fetch validates and freezes those defaults during construction, then enforces the ceiling before funding or signing.
+
+## `PaymentRequirement`
+
+```ts
+type PaymentRequirement = Readonly<{
+  protocol: string
+  method: string
+  intent: string
+  network: string
+  asset: string
+  amount: bigint
+  recipient?: string
+  resource?: string
+  currency?: string
+  decimals?: number
+  metadata?: Readonly<Record<string, unknown>>
+}>
+```
+
+Adapters create this normalized model only after their payment client selects a challenge.
+
+## `PaymentClient`
+
+```ts
+type PaymentClient = Readonly<{
+  bind(options: Readonly<{ beforePayment: BeforePayment }>): BoundPaymentClient
+}>
+
+type BeforePayment = (
+  requirement: PaymentRequirement,
+) => PaymentPreparation | undefined | Promise<PaymentPreparation | undefined>
+
+type BoundPaymentClient = Readonly<{
+  fetch: typeof globalThis.fetch
+  raw: typeof globalThis.fetch
+  dispose?(): void
+}>
+```
+
+Call `beforePayment` after challenge selection and immediately before credential creation. Propagate rejection so policy failures stop signing.
+
+## `PaymentSource`
+
+```ts
+type PaymentSource = Readonly<{
+  name: string
+  resolve?(
+    requirement: PaymentRequirement,
+  ): PaymentRequirement | undefined | Promise<PaymentRequirement | undefined>
+  prepare(
+    requirement: PaymentRequirement,
+    context: PaymentSourceContext,
+  ): PaymentPreparation | undefined | Promise<PaymentPreparation | undefined>
+}>
+```
+
+`resolve` may add missing currency, decimals, or metadata but cannot change the selected payment. `prepare` may acquire funds or return protocol-specific credential context.
+
+```ts
+type PaymentPreparation = Readonly<{
+  context?: unknown
+  funding?: FundingReceipt
+}>
+
+type PaymentSourceContext = Readonly<{
+  policy: ResolvedPaymentPolicy
+}>
+```
+
+## Payment plans
+
+`createPaymentPlan` performs immutable source selection and policy validation without moving funds. `executePaymentPlan` executes the selected source. Direct plans do nothing.
+
+```ts
+type PaymentPlan =
+  | Readonly<{
+      kind: 'direct'
+      requirement: PaymentRequirement
+      policy: ResolvedPaymentPolicy
+    }>
+  | Readonly<{
+      kind: 'source'
+      requirement: PaymentRequirement
+      policy: ResolvedPaymentPolicy
+      source: PaymentSource
+    }>
+```
+
+## Funding receipts
+
+```ts
+type FundingReceipt = Readonly<{
+  source: string
+  status: 'available' | 'acquired'
+  network: string
+  assetIn?: string
+  amountIn?: bigint
+  assetOut: string
+  amountOut: bigint
+  reference?: string
+}>
+```
+
+## Events
+
+`MachineFetchEvent` is a frozen discriminated union of `payment.challenge`, `funding.complete`, `payment.ready`, and `payment.failed`. Event observers are best-effort; their errors never alter payment behavior.
+
+## Errors
+
+| Error | Meaning |
+| --- | --- |
+| `MachineFetchError` | Base machine-fetch error |
+| `PaymentPolicyError` | Local policy rejected the payment |
+| `FundingError` | A source could not prepare the asset |
+| `NoRouteError` | No trusted route produced an executable quote |
+| `InsufficientFundsError` | Configured funding assets have no usable balance |
+| `RelayReconciliationError` | Relay execution may have moved funds; reconcile `operationId` before retrying |
+
+The subpath also exports the `MaybePromise<T>` utility type.

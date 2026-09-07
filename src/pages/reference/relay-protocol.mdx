@@ -1,0 +1,56 @@
+---
+description: "Use the named Relay Protocol quote adapter while retaining explicit wallet and execution trust."
+---
+
+# `machine-fetch/relay/relay-protocol` [Fetch validated Relay Protocol quotes]
+
+## `relayProtocol`
+
+Creates the included named Relay Protocol provider. It requests exact-output quotes from Relay's v2 API and validates source and destination chains, assets, accounts, and amounts.
+
+```ts
+import { relayPayWith } from 'machine-fetch/relay'
+import { relayProtocol } from 'machine-fetch/relay/relay-protocol'
+
+const provider = relayProtocol({
+  async executeQuoteAndWait(quote, { request, signal }) {
+    const reference = await executeRelaySteps({ quote, request, signal })
+    await waitForRelaySuccess(reference, { signal })
+    return { reference, status: 'confirmed' }
+  },
+})
+
+const source = relayPayWith({
+  source,
+  destination,
+  providers: [provider],
+  readDestinationBalance,
+})
+```
+
+### Options
+
+```ts
+type RelayProtocolOptions = Readonly<{
+  executeQuoteAndWait(
+    quote: RelayProtocolQuote,
+    context: Readonly<{
+      request: RelayQuoteRequest
+      signal: AbortSignal
+    }>,
+  ): MaybePromise<Readonly<{
+    reference?: string
+    status: 'confirmed'
+  }>>
+  apiUrl?: string               // default https://api.relay.link
+  fetch?: typeof globalThis.fetch // default globalThis.fetch
+}>
+```
+
+`executeQuoteAndWait` is required. It is the application's trust boundary for wallet selection, signing, step submission, and terminal success confirmation. The adapter never executes provider-returned calldata by itself.
+
+Quotes are provider-bound in memory: this adapter executes only quote objects it created and validated. Returned quote, step, transaction, and currency data are immutable snapshots.
+
+## Exports
+
+The subpath exports `RelayProtocolTransactionData`, `RelayProtocolStepItem`, `RelayProtocolStep`, `RelayProtocolQuote`, `RelayProtocolOptions`, and `relayProtocol`.

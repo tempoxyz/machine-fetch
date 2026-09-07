@@ -1,0 +1,85 @@
+---
+description: "Install machine-fetch and add explicit payment policy and funding to an MPP or x402 client."
+---
+
+# Getting started [Create a policy-bound paid Fetch client]
+
+## Install
+
+Requires Node.js 18 or newer and an ES module project.
+
+Install the package and only the integrations you use:
+
+```bash
+npm install machine-fetch mppx viem
+```
+
+For an official x402 client instead:
+
+```bash
+npm install machine-fetch @x402/core @x402/fetch @x402/evm viem
+```
+
+## Create an Mppx client
+
+This recommended Tempo setup uses Mppx's atomic stablecoin swap. The requested payment, optional swap, and credential submission stay in one transaction.
+
+```ts
+import { mppxFetch } from 'machine-fetch/mppx'
+import { tempoStablecoinDex } from 'machine-fetch/routes/tempo-stablecoin-dex'
+import { tempo } from 'mppx/client'
+import { getAddress } from 'viem'
+import { privateKeyToAccount } from 'viem/accounts'
+
+const account = privateKeyToAccount(process.env.TEMPO_PRIVATE_KEY as `0x${string}`)
+const ousd = getAddress(process.env.OUSD_ADDRESS as `0x${string}`)
+
+const fetchPaid = mppxFetch({
+  methods: [tempo({ account })],
+  sources: [tempoStablecoinDex({ payWith: [ousd] })],
+  policy: {
+    maxPayment: { amount: '0.25', currency: 'USD' },
+    maxSlippageBps: 50,
+  },
+})
+
+const response = await fetchPaid('https://api.example.com/data')
+```
+
+The defaults are `sameCurrencyOnly: true`, `maxSlippageBps: 100`, and `deadlineSeconds: 30`. Set `maxPayment` explicitly for unattended clients.
+
+## Wrap an x402 client
+
+Registrations, extensions, selection policy, spend controls, and lifecycle hooks remain owned by the x402 client.
+
+```ts
+import { x402Client } from '@x402/core/client'
+import { ExactEvmScheme } from '@x402/evm/exact/client'
+import { x402Fetch } from 'machine-fetch/x402'
+
+const x402 = new x402Client().register(
+  'eip155:8453',
+  new ExactEvmScheme(account),
+)
+
+const fetchPaid = x402Fetch(x402, {
+  policy: { maxPayment: 100_000n },
+})
+```
+
+## Use the Fetch interface
+
+Call the result like ordinary Fetch. Use `raw` to bypass all payment handling. Dispose a long-lived x402 binding before binding the same client again.
+
+```ts
+await fetchPaid('/paid')
+await fetchPaid.raw('/free')
+fetchPaid.dispose()
+```
+
+## Next steps
+
+- Add a [Tempo stablecoin DEX route](/reference/tempo-stablecoin-dex) for atomic same-chain funding.
+- Add [trusted EVM routes](/reference/evm) for separate same-chain acquisition.
+- Add a [relay source](/reference/relay) for exact-output cross-chain funding.
+- Review the [control flow](/concepts/control-flow) before implementing a custom adapter.

@@ -1,0 +1,36 @@
+---
+description: "Use Mppx's canonical Tempo stablecoin DEX path with one machine-fetch slippage policy."
+---
+
+# `machine-fetch/routes/tempo-stablecoin-dex` [Fund Tempo payments atomically]
+
+## `tempoStablecoinDex`
+
+Returns a frozen `PaymentSource` for Mppx's canonical Tempo stablecoin DEX path.
+
+```ts
+import { mppxFetch } from 'machine-fetch/mppx'
+import { tempoStablecoinDex } from 'machine-fetch/routes/tempo-stablecoin-dex'
+import { tempo } from 'mppx/client'
+
+const fetchPaid = mppxFetch({
+  methods: [tempo({ account })],
+  sources: [tempoStablecoinDex({ payWith: [ousd] })],
+  policy: { maxSlippageBps: 50 },
+})
+```
+
+The source supports Tempo mainnet MPP payments in canonical pathUSD and Tempo USDC. It checks the requested TIP-20 balance first. When short, Mppx batches approval, exact-output swap, and payment into one transaction.
+
+Slippage comes only from machine-fetch `maxSlippageBps`; the source converts basis points to Mppx's percentage context immediately before signing.
+
+### Options
+
+```ts
+type TempoStablecoinDexOptions = Readonly<{
+  payWith?: readonly Address[]
+  tokens?: readonly Address[]
+}>
+```
+
+`payWith` prepends source tokens to the canonical pathUSD and Tempo USDC defaults. `tokens` replaces the requested-token allowlist. With no options, both canonical assets are accepted and considered for funding.
