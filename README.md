@@ -202,7 +202,7 @@ export default defineConfig({
 mppx --config ./mppx.config.ts https://api.example.com/base-usdc-resource
 ```
 
-The direct Mppx integration supports `mppx@0.9.2`; CLI lifecycle extensions require an Mppx release
+The direct Mppx integration supports `mppx@0.9.1`; CLI lifecycle extensions require an Mppx release
 whose `defineConfig` supports `extensions`.
 
 Mppx keeps challenge selection, accounts, signing, sessions, output, and exit behavior. The

@@ -92,7 +92,7 @@
   "peerDependencies": {
     "@x402/core": ">=2.22.0",
     "@x402/fetch": ">=2.22.0",
-    "mppx": ">=0.9.2",
+    "mppx": ">=0.9.1",
     "viem": ">=2.54.0"
   },
   "peerDependenciesMeta": {
@@ -118,7 +118,7 @@
     "@x402/core": "2.24.0",
     "@x402/evm": "2.24.0",
     "@x402/fetch": "2.24.0",
-    "mppx": "0.9.2",
+    "mppx": "0.9.1",
     "pkg-pr-new": "0.0.88",
     "typescript": "7.0.2",
     "viem": "2.56.3",
