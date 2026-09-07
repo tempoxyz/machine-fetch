@@ -1,3 +1,20 @@
+@font-face {
+  font-family: "Chicago Kare";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/ChicagoKare-Regular.woff2") format("woff2");
+}
+
 :root {
   --vocs-font-family: "Geist", ui-sans-serif, system-ui, sans-serif;
+}
+
+[data-v-logo-text],
+[data-v-content] h1,
+[data-v-content] h1 code {
+  font-family: "Chicago Kare", "Geist", ui-sans-serif, system-ui, sans-serif;
+  font-synthesis: none;
+  font-weight: 400;
+  letter-spacing: 0;
 }

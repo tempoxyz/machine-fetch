@@ -1,4 +1,4 @@
-<h1 align="center">machine-fetch</h1>
+<h1 align="center">Machine Fetch</h1>
 
 <p align="center"><b>A programmable Fetch wrapper for machine-paid APIs.</b></p>
 
