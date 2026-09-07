@@ -1,0 +1,8 @@
+[data-v-content] mark {
+  border-radius: 0.25rem;
+  background: light-dark(#fff1a8, #574900);
+  box-decoration-break: clone;
+  color: inherit;
+  padding: 0.08em 0.25em;
+  -webkit-box-decoration-break: clone;
+}

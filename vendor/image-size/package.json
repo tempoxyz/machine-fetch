@@ -1,0 +1,14 @@
+{
+  "name": "image-size",
+  "version": "2.0.3-security.0",
+  "description": "Bounded image metadata reader for machine-fetch documentation builds.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  },
+  "main": "./index.js",
+  "types": "./index.d.ts"
+}

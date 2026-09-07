@@ -138,6 +138,7 @@
   "packageManager": "pnpm@10.22.0",
   "pnpm": {
     "overrides": {
+      "image-size": "file:./vendor/image-size",
       "toml": "4.3.0"
     }
   }

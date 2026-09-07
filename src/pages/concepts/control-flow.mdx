@@ -1,8 +1,11 @@
 ---
 description: "Trace challenge selection, immutable planning, policy validation, funding, and credential creation."
+showSearch: false
 ---
 
 # Control flow [Keep payment decisions explicit and inspectable]
+
+<mark>Planning moves no funds. Execution may.</mark>
 
 `machine-fetch` sits between a payment client's challenge selection and credential creation. It does not parse HTTP payment protocols in the core and does not sign credentials.
 
