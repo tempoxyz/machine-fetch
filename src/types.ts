@@ -71,6 +71,20 @@ export type PaymentSource = Readonly<{
   ): MaybePromise<PaymentPreparation | undefined>
 }>
 
+/** A selected payment after metadata resolution and policy validation. */
+export type PaymentPlan =
+  | Readonly<{
+      kind: 'direct'
+      requirement: PaymentRequirement
+      policy: ResolvedPaymentPolicy
+    }>
+  | Readonly<{
+      kind: 'source'
+      requirement: PaymentRequirement
+      policy: ResolvedPaymentPolicy
+      source: PaymentSource
+    }>
+
 /** Hook called immediately before a protocol client creates a credential. */
 export type BeforePayment = (
   requirement: PaymentRequirement,

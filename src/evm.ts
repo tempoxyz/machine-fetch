@@ -71,6 +71,8 @@ export type EvmPayWithOptions = Readonly<{
   routes: readonly EvmRoute[]
   getClient(chainId: number): MaybePromise<EvmClient | undefined>
   account?: Address
+  /** Maximum simultaneous route support and quote calls. @default 4 */
+  quoteConcurrency?: number
   readBalance?(
     parameters: Readonly<{
       client: EvmClient
@@ -79,6 +81,9 @@ export type EvmPayWithOptions = Readonly<{
     }>,
   ): MaybePromise<bigint>
 }>
+
+/** Default maximum number of simultaneous EVM route quote operations. */
+export const evmQuoteConcurrency = 4
 
 type Resolved = Readonly<{
   chainId: number
@@ -162,26 +167,39 @@ async function prepare(
     : tokenInputs
   if (eligible.length === 0) throw new NoRouteError('No eligible payment asset is configured')
 
-  const candidates: Candidate[] = []
-  let hasBalance = false
-  for (const tokenIn of eligible) {
-    const balance = await balanceOf(options, client, account, tokenIn)
-    if (balance === 0n) continue
-    hasBalance = true
-    for (const route of options.routes) {
-      const base = { chainId: resolved.chainId, client, tokenIn, tokenOut: resolved.token }
-      if (!(await route.supports(base))) continue
-      const quote = await route.quoteExactOutput({ ...base, amountOut })
-      if (
-        quote.amountIn <= 0n ||
-        (quote.expiresAt !== undefined && quote.expiresAt <= nowSeconds())
-      )
-        continue
-      const maxAmountIn = addSlippage(quote.amountIn, slippageBps)
-      if (maxAmountIn <= balance) candidates.push({ route, tokenIn, quote, maxAmountIn })
-    }
-  }
-  if (!hasBalance) throw new InsufficientFundsError('No configured payment asset has a balance')
+  const fundedInputs = (
+    await Promise.all(
+      eligible.map(async (tokenIn) => ({
+        balance: await balanceOf(options, client, account, tokenIn),
+        tokenIn,
+      })),
+    )
+  ).filter(({ balance }) => balance > 0n)
+  if (fundedInputs.length === 0)
+    throw new InsufficientFundsError('No configured payment asset has a balance')
+
+  const quoteJobs = fundedInputs.flatMap(({ balance, tokenIn }) =>
+    options.routes.map((route) => ({ balance, route, tokenIn })),
+  )
+  const candidates = (
+    await mapConcurrent(quoteJobs, options.quoteConcurrency ?? evmQuoteConcurrency, async (job) => {
+      try {
+        const { balance, route, tokenIn } = job
+        const base = { chainId: resolved.chainId, client, tokenIn, tokenOut: resolved.token }
+        if (!(await route.supports(base))) return undefined
+        const quote = await route.quoteExactOutput({ ...base, amountOut })
+        if (
+          quote.amountIn <= 0n ||
+          (quote.expiresAt !== undefined && quote.expiresAt <= nowSeconds())
+        )
+          return undefined
+        const maxAmountIn = addSlippage(quote.amountIn, slippageBps)
+        return maxAmountIn <= balance ? { route, tokenIn, quote, maxAmountIn } : undefined
+      } catch {
+        return undefined
+      }
+    })
+  ).filter((candidate): candidate is Candidate => candidate !== undefined)
   const selected = candidates.sort(compareCandidates)[0]
   if (!selected) throw new NoRouteError('No trusted route can acquire the required payment asset')
 
@@ -295,6 +313,24 @@ async function withLock<value>(
   }
 }
 
+async function mapConcurrent<input, output>(
+  values: readonly input[],
+  concurrency: number,
+  map: (value: input) => Promise<output>,
+): Promise<output[]> {
+  const results = new Array<output>(values.length)
+  let next = 0
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, values.length) }, async () => {
+      while (next < values.length) {
+        const index = next++
+        results[index] = await map(values[index] as input)
+      }
+    }),
+  )
+  return results
+}
+
 function nowSeconds(): number {
   return Math.floor(Date.now() / 1_000)
 }
@@ -303,4 +339,9 @@ function validateOptions(options: EvmPayWithOptions): void {
   if (options.tokens.length === 0) throw new FundingError('At least one payment token is required')
   if (options.payWith.length === 0) throw new FundingError('At least one source token is required')
   if (options.routes.length === 0) throw new FundingError('At least one trusted route is required')
+  if (
+    options.quoteConcurrency !== undefined &&
+    (!Number.isInteger(options.quoteConcurrency) || options.quoteConcurrency <= 0)
+  )
+    throw new FundingError('quoteConcurrency must be a positive integer')
 }

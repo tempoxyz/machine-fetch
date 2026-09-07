@@ -100,6 +100,15 @@ type BoundPaymentClient = {
   raw: typeof globalThis.fetch
   dispose?(): void
 }
+
+type PaymentPlan =
+  | { kind: 'direct'; requirement: PaymentRequirement; policy: ResolvedPaymentPolicy }
+  | {
+      kind: 'source'
+      requirement: PaymentRequirement
+      policy: ResolvedPaymentPolicy
+      source: PaymentSource
+    }
 ```
 
 `ResolvedPaymentPolicy` has the same optional ceiling as `PaymentPolicy`; its `sameCurrencyOnly`,
@@ -125,6 +134,12 @@ type PaymentSource = {
 Sources are tried in order. `resolve` returns `undefined` when unsupported. A source without
 `resolve` is a catch-all. `prepare` may acquire funds and/or return protocol-specific credential
 context.
+
+### `createPaymentPlan(requirement, options)` / `executePaymentPlan(plan)`
+
+`createPaymentPlan` resolves metadata, chooses at most one source, and enforces policy without
+moving funds. `executePaymentPlan` performs the selected plan. `machineFetch` composes both; they
+are exported for adapters and callers that need an inspectable control-flow boundary.
 
 ### Events
 
@@ -153,8 +168,9 @@ plus `policy`, `sources`, and `onEvent`; global Fetch polyfilling is always disa
 
 ```ts
 const fetchPaid = mppxFetch({
-  methods: [tempo({ account, autoSwap: { tokenIn: [ousd] } })],
-  policy: { maxPayment: { amount: '0.25', currency: 'USD' } },
+  methods: [tempo({ account })],
+  sources: [tempoStablecoinDex({ payWith: [ousd] })],
+  policy: { maxPayment: { amount: '0.25', currency: 'USD' }, maxSlippageBps: 50 },
 })
 ```
 
@@ -183,9 +199,9 @@ observational and swallow listener errors, so they cannot safely enforce a spend
 request bodies remain method-defined, so their common amount, asset, network, and decimal fields
 are normalized at the adapter boundary.
 
-For an OUSD-funded Tempo account, configure Mppx with
-`tempo({ account, autoSwap: { tokenIn: [ousd] } })`. Mppx owns that atomic DEX swap; `fromMppx`
-preserves the selected challenge and exposes it to machine-fetch policy before Mppx signs.
+For an OUSD-funded Tempo account, add `tempoStablecoinDex({ payWith: [ousd] })` as a source. Mppx
+owns the atomic DEX swap; machine-fetch supplies the policy-derived slippage immediately before
+Mppx signs.
 
 Also exported: `MppxClient`, `MppxFetchOptions`, `FromMppxOptions`, and
 `normalizeMppxChallenge`.
@@ -244,6 +260,7 @@ type EvmPayWithOptions = {
   routes: readonly EvmRoute[]
   getClient(chainId: number): EvmClient | undefined | Promise<EvmClient | undefined>
   account?: Address
+  quoteConcurrency?: number // default 4
   readBalance?(parameters: { client: EvmClient; account: Address; token: EvmToken }):
     bigint | Promise<bigint>
 }
@@ -253,7 +270,8 @@ type EvmPayWithOptions = {
 Routes are trusted integrations, not server input. The source checks target balance first, obtains
 exact-output quotes for any shortfall, applies the policy's slippage and deadline, verifies source
 and post-route target balances, chooses the cheapest decimal-normalized quote for same-currency
-assets, and serializes acquisitions per chain/account.
+assets, and serializes acquisitions per chain/account. Every funded-input/route pair is tried;
+support and quote failures are isolated. At most `quoteConcurrency` calls run concurrently.
 
 ### `defineEvmRoute(route)`
 
@@ -278,3 +296,59 @@ type EvmRoute = {
 The subpath also exports `EvmClient`, `EvmToken`, `EvmRouteQuote`,
 `EvmRouteSupportParameters`, `EvmRouteQuoteParameters`, `EvmRouteExecutionParameters`,
 `EvmRoute`, and `EvmPayWithOptions`.
+
+## `machine-fetch/presets`
+
+### `tempoOusd({ account, asset })` / `baseUsd(account)`
+
+Return explicit `FundingAccount` records. Both set chain ID, CAIP-2 network, USD currency, and six
+decimals. `baseUsd` also selects canonical Base USDC. `tempoOusd` requires the deployed OUSD address
+because machine-fetch does not guess application token deployments. `baseUsdcToken()` returns the
+corresponding Viem token definition for `evmPayWith`.
+
+## `machine-fetch/routes/tempo-stablecoin-dex`
+
+### `tempoStablecoinDex(options?)`
+
+Returns a `PaymentSource` for Mppx's atomic canonical Tempo stablecoin DEX. It supports Tempo
+mainnet MPP payments in canonical pathUSD and Tempo USDC, uses those tokens as default funding
+inputs, and converts machine-fetch `maxSlippageBps` into Mppx auto-swap context. `payWith` prepends
+explicit source tokens such as OUSD; `tokens` replaces the requested-token allowlist.
+
+## `machine-fetch/relay`
+
+### `relayPayWith(options)`
+
+```ts
+type RelayPayWithOptions = {
+  source: FundingAccount
+  destination: FundingAccount
+  providers: readonly RelayProvider[]
+  readDestinationBalance(account: FundingAccount): MaybePromise<bigint>
+  createOperationId?(requirementKey: string): string
+  quoteConcurrency?: number // default 4
+}
+
+type RelayProvider = {
+  name: string
+  quoteExactOutput(request: RelayQuoteRequest): MaybePromise<RelayQuote>
+  execute(request: RelayExecutionRequest): MaybePromise<{ reference: string }>
+}
+```
+
+The source calculates only the destination shortfall, quotes all trusted providers independently,
+chooses the lowest valid `amountIn`, executes it once, and verifies the final destination balance.
+The request carries policy slippage, deadline, abort signal, and stable operation ID. Quote errors
+are isolated; execution errors do not fall through to another provider.
+
+Also exported: `relayQuoteConcurrency`, `RelayQuoteRequest`, `RelayQuote`,
+`RelayExecutionRequest`, `RelayProvider`, and `RelayPayWithOptions`.
+
+## `machine-fetch/relay/relay-protocol`
+
+### `relayProtocol({ executeQuote, fetch?, apiUrl? })`
+
+Returns the named Relay Protocol provider. It posts an exact-output quote to Relay's v2 API and
+validates source/destination chains, assets, accounts, and amounts. The required `executeQuote`
+callback submits the returned steps through an application-trusted wallet integration. `fetch` and
+`apiUrl` are optional test/private-endpoint overrides.

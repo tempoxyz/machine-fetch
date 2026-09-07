@@ -14,6 +14,13 @@ router address, calldata, approval target, or transaction supplied by the paid s
 implementations are trusted code and must independently validate their contracts, approvals,
 quotes, and chain.
 
+The relay source contacts and executes only providers supplied by the application. Named adapters
+are opt-in convenience integrations, not an endorsement or automatic trust grant. Relay quotes are
+untrusted: adapters must validate source and destination accounts, assets, chains, exact output,
+and operation identity. Execution callbacks own wallet signing and must validate every step they
+submit. Never retry through another provider after ambiguous submission; reconcile the stable
+operation ID first.
+
 Configure only trusted origins, networks, and methods on the upstream payment client, and set a
 `maxPayment` ceiling in production. Keep the default same-currency constraint unless explicit
 price-risk handling exists. Prefer narrowly scoped wallet accounts and allowances.

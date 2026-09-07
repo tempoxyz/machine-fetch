@@ -36,8 +36,7 @@ If the requested token is already available, no acquisition occurs.
 - Changing the token, amount, network, recipient, or resource selected by the protocol client.
 - Discovering or selecting routes, bridges, relays, or solvers that the application did not
   configure.
-- Providing a built-in cross-network or bridge implementation. Applications may implement these
-  behaviors as a custom `PaymentSource`.
+- Selecting or signing with a relay provider that the application did not explicitly configure.
 - General-purpose asset routing outside payment preparation.
 - Trusting routers, spenders, pools, programs, or calldata supplied by a paid server.
 - Guaranteeing atomic funding and payment on networks where the payment client cannot batch them.
@@ -78,6 +77,10 @@ machine-fetch        core contracts, policy pipeline, events, and errors
 machine-fetch/mppx   Mppx adapter, direct Fetch constructor, and CLI extension
 machine-fetch/x402   official x402 adapter and direct Fetch constructor
 machine-fetch/evm    Viem token resolution and trusted exact-output routes
+machine-fetch/presets canonical funding-account and token metadata
+machine-fetch/relay  exact-output relay orchestration and provider contracts
+machine-fetch/relay/<provider> explicitly selected named relay adapters
+machine-fetch/routes/<dex> explicitly selected named swap routes
 ```
 
 Importing the core entrypoint does not load Mppx, x402, or Viem at runtime.
@@ -191,6 +194,23 @@ shortfall, or provide context understood by the payment adapter.
 No source is required. Without a matching source, policy still runs and the payment client proceeds
 with its normal credential flow.
 
+### `PaymentPlan`
+
+```ts
+type PaymentPlan =
+  | { kind: 'direct'; requirement: PaymentRequirement; policy: ResolvedPaymentPolicy }
+  | {
+      kind: 'source'
+      requirement: PaymentRequirement
+      policy: ResolvedPaymentPolicy
+      source: PaymentSource
+    }
+```
+
+`createPaymentPlan` resolves sources, selects exactly one, validates the normalized requirement,
+and applies policy without moving funds. `executePaymentPlan` performs the selected plan's funding
+work. The explicit union prevents direct payments from carrying an executable source.
+
 ### `FundingReceipt`
 
 ```ts
@@ -214,13 +234,13 @@ asset was already present. `acquired` means the source obtained the reported out
 For each selected payment, `machineFetch` performs these steps:
 
 1. Emit `payment.challenge` with the adapter-normalized requirement.
-2. Evaluate sources in order and accept the first match.
-3. Replace the working requirement with the matched source's resolved requirement.
-4. Validate the requirement and enforce `maxPayment`.
-5. Call the selected source's `prepare`, if any.
-6. Emit `funding.complete` when preparation returns a funding receipt.
-7. Emit `payment.ready`.
-8. Return preparation data to the adapter so its payment client may create the credential.
+2. Create a `PaymentPlan`: evaluate sources in order, accept the first match, and replace the
+   working requirement with its resolved requirement.
+3. Validate the planned requirement and enforce `maxPayment`.
+4. Execute the plan by calling the selected source's `prepare`, if any.
+5. Emit `funding.complete` when preparation returns a funding receipt.
+6. Emit `payment.ready`.
+7. Return preparation data to the adapter so its payment client may create the credential.
 
 If resolution, policy, or preparation fails, `machine-fetch` emits `payment.failed` and rejects the
 payment hook. It does not create a fallback credential or silently skip policy.
@@ -317,23 +337,22 @@ fully owned by the registered x402 scheme.
 
 ### Tempo atomic auto-swap
 
-Tempo auto-swap is configured on the Mppx Tempo method. Mppx checks the requested TIP-20 balance and
-may batch an exact-output stablecoin swap with payment in one transaction.
+`tempoStablecoinDex()` is the named adapter for Mppx's canonical Tempo stablecoin DEX. Mppx checks
+the requested TIP-20 balance and may batch an exact-output stablecoin swap with payment in one
+transaction.
 
 ```ts
 const fetchPaid = mppxFetch({
-  methods: [
-    tempo({
-      account,
-      autoSwap: { tokenIn: [ousd], slippage: 0.5 },
-    }),
-  ],
-  policy: { maxPayment: { amount: '0.25', currency: 'USD' } },
+  methods: [tempo({ account })],
+  sources: [tempoStablecoinDex({ payWith: [ousd] })],
+  policy: { maxPayment: { amount: '0.25', currency: 'USD' }, maxSlippageBps: 50 },
 })
 ```
 
-This swap belongs to Mppx's Tempo method. `machine-fetch` does not rebuild its transaction or route
-it through `PaymentSource`.
+The source supplies Mppx credential context immediately before signing. `maxSlippageBps` is
+converted to Mppx's percent unit, so machine-fetch policy is authoritative even when the method has
+its own auto-swap configuration. The default input and output allowlist is canonical pathUSD and
+Tempo USDC. Applications add OUSD or another trusted TIP-20 through `payWith`.
 
 ### Viem-backed EVM funding
 
@@ -367,9 +386,10 @@ The source performs this algorithm:
 4. Compute only the requested-token shortfall.
 5. Filter configured input tokens by chain, different token address, and reference currency when
    `sameCurrencyOnly` is enabled.
-6. Read source balances and request exact-output quotes from supporting trusted routes.
+6. Read source balances concurrently, then try every funded-input/configured-route pair with at
+   most `quoteConcurrency` calls active (default four).
 7. Reject non-positive or expired quotes and quotes whose slippage-adjusted maximum exceeds the
-   available input balance.
+   available input balance. A failed `supports` or quote call invalidates only that candidate.
 8. Choose the lowest decimal-normalized input amount among comparable same-currency candidates.
 9. Execute the selected route with bounded input and deadline.
 10. Verify that the post-route requested-token balance covers the payment.
@@ -377,11 +397,10 @@ The source performs this algorithm:
 Acquisitions are serialized per chain and payer address to reduce concurrent balance races. Funding
 and payment remain separate operations unless the upstream payment client provides atomic batching.
 
-### Custom cross-network relay funding
+### Cross-network relay funding
 
-A custom `PaymentSource` may prepare an exact x402 payment across networks. For example, an
-application-configured relay can auto-swap OUSD held on Tempo into Base USDC for the payment
-account:
+`relayPayWith()` prepares an exact payment across networks through explicitly configured
+`RelayProvider` values. For example, it can acquire Base USDC from OUSD held on Tempo:
 
 ```text
 Base USDC x402 challenge
@@ -391,15 +410,19 @@ Base USDC x402 challenge
     -> create x402 credential
 ```
 
-This behavior is opt-in and implemented by the application, not discovered by `machine-fetch`.
-The source must preserve the selected Base network, USDC asset, amount, recipient, and resource. It
-must bound the relay operation by local policy and return only after independently confirming the
-destination balance. A submitted operation that times out is ambiguous; the application must
-reconcile its stable relay operation ID before retrying.
+`tempoOusd({ account, asset })` and `baseUsd(account)` construct the source and destination account
+records. OUSD's deployed Tempo address remains explicit; Base USDC is taken from Viem's canonical
+token registry. Relay providers receive exact output, slippage, deadline, destination, source,
+abort signal, and stable operation ID in `RelayQuoteRequest`.
 
-The repository includes complete examples for an existing official x402 client and for Mppx
-speaking x402. Both target `eip155:8453` and Base USDC while using OUSD on `eip155:4217` as the
-source balance.
+All providers are quoted independently with at most `quoteConcurrency` active calls (default four).
+A provider rejection or malformed quote affects only that provider. The cheapest valid quote is
+executed once; execution never falls through to another provider because submission can be
+ambiguous. The destination balance is then independently verified.
+
+`relayProtocol({ executeQuote })` is the named Relay Protocol adapter. It requests `EXACT_OUTPUT`
+from Relay's v2 API and validates accounts, assets, chains, and amounts. The application-supplied
+`executeQuote` owns wallet signing and step submission, preserving explicit provider trust.
 
 ### EVM route contract
 
@@ -466,10 +489,10 @@ Non-Error preparation failures are replaced with a bounded generic error.
 - The protocol client retains ownership of challenge selection, signing, and request retry.
 - Funding never changes the challenged network or requested output asset.
 - Included EVM funding keeps input, output, route, client, and account on one chain.
-- A custom cross-network source preserves the challenged destination and confirms its balance
-  before credential creation.
+- Relay funding preserves the configured challenged destination and confirms its balance before
+  credential creation.
 - Exact output is fixed by the payment; input is bounded by quote and slippage policy.
-- Only application-configured sources and routes may execute.
+- Only application-configured sources, routes, and relay providers may execute.
 - Paid-server metadata cannot introduce executable contracts, programs, spenders, or calldata.
 - A route is successful only when a post-execution balance check covers the payment.
 - Direct payment remains available when no source is configured or funding is unnecessary.
@@ -483,6 +506,8 @@ Non-Error preparation failures are replaced with a bounded generic error.
 - Failure after a non-atomic EVM acquisition may leave the requested token in the payer's wallet.
   A retry rechecks that balance before quoting another acquisition.
 - An expired quote is not executed.
+- Route and relay quote failures are isolated; execution failures are not retried through another
+  provider.
 - A completed route that fails the post-balance check is a funding failure.
 - Payment failure after funding does not reverse the funding operation.
 - `deadlineSeconds` bounds route execution data; it is not a general HTTP or RPC timeout.
@@ -490,7 +515,8 @@ Non-Error preparation failures are replaced with a bounded generic error.
 ## Security model
 
 Payment challenges, protocol metadata, RPC responses, quotes, and HTTP responses are untrusted.
-Applications configure the payment clients, accounts, tokens, sources, and routes they trust.
+Applications configure the payment clients, accounts, tokens, sources, routes, and relay providers
+they trust. Importing a named adapter does not make server-supplied execution data trusted.
 
 - Set `maxPayment` for production use.
 - Keep same-currency funding enabled unless explicit price-risk handling exists.
@@ -515,4 +541,5 @@ An implementation conforms to this specification when:
   `dispose()`.
 - EVM acquisition uses exact output, bounded input, a bounded deadline, and post-balance
   verification.
-- Route and observer failures cannot bypass policy.
+- EVM and relay quote failures cannot suppress valid independent candidates.
+- Route, relay, and observer failures cannot bypass policy.

@@ -1,0 +1,53 @@
+import { type Address, getAddress } from 'viem'
+import { base } from 'viem/chains'
+import { defineToken, type Token, usdc } from 'viem/tokens'
+
+const baseUsdc = usdc.addresses[base.id] as Address
+
+/** Returns Base USDC metadata without enabling any route or provider. */
+export function baseUsdcToken(): Token {
+  return defineToken({
+    addresses: { [base.id]: getAddress(baseUsdc) },
+    currency: 'USD',
+    decimals: 6,
+    name: 'USD Coin',
+    symbol: 'USDC',
+  })
+}
+
+/** Canonical metadata for one account-held asset used by a relay provider. */
+export type FundingAccount = Readonly<{
+  account: Address
+  asset: Address
+  chainId: number
+  currency: string
+  decimals: number
+  network: `eip155:${number}`
+}>
+
+/** Creates the explicit Tempo OUSD side of a relay operation. */
+export function tempoOusd(options: Readonly<{ account: Address; asset: Address }>): FundingAccount {
+  const chainId = 4217
+  return {
+    account: getAddress(options.account),
+    asset: getAddress(options.asset),
+    chainId,
+    currency: 'USD',
+    decimals: 6,
+    network: `eip155:${chainId}`,
+  }
+}
+
+/** Creates the canonical Base USDC side of a relay operation. */
+export function baseUsd(account: Address): FundingAccount {
+  const token = baseUsdcToken()
+  const asset = token.addresses[base.id] as Address
+  return {
+    account: getAddress(account),
+    asset: getAddress(asset),
+    chainId: base.id,
+    currency: 'USD',
+    decimals: token.decimals,
+    network: `eip155:${base.id}`,
+  }
+}
