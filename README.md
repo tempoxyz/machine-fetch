@@ -1,4 +1,9 @@
-<h1 align="center">Machine Fetch</h1>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/machine-fetch-wordmark-dark.png">
+    <img src="./docs/assets/machine-fetch-wordmark-light.png" alt="Machine Fetch" width="408">
+  </picture>
+</h1>
 
 <p align="center"><b>A programmable Fetch wrapper for machine-paid APIs.</b></p>
 
