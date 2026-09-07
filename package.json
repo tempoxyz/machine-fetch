@@ -115,7 +115,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.11",
-    "@changesets/cli": "^3.0.0",
+    "@changesets/cli": "3.0.1",
     "@modelcontextprotocol/sdk": "1.30.0",
     "@types/node": "^24.0.0",
     "@types/react": "^19.0.0",
@@ -139,6 +139,7 @@
   "pnpm": {
     "overrides": {
       "image-size": "file:./vendor/image-size",
+      "qs": "6.16.0",
       "toml": "4.3.0"
     }
   }
