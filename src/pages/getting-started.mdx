@@ -5,8 +5,6 @@ showSearch: false
 
 # Getting started [Create a policy-bound paid Fetch client]
 
-<mark>Set a payment ceiling explicitly before making unattended requests.</mark>
-
 ## Install
 
 Requires Node.js 18 or newer and an ES module project.
@@ -39,11 +37,11 @@ const ousd = getAddress(process.env.OUSD_ADDRESS as `0x${string}`)
 
 const fetchPaid = mppxFetch({
   methods: [tempo({ account })],
-  sources: [tempoStablecoinDex({ payWith: [ousd] })],
-  policy: {
+  sources: [tempoStablecoinDex({ payWith: [ousd] })], // [!code hl]
+  policy: { // [!code hl:start]
     maxPayment: { amount: '0.25', currency: 'USD' },
     maxSlippageBps: 50,
-  },
+  }, // [!code hl:end]
 })
 
 const response = await fetchPaid('https://api.example.com/data')
@@ -77,7 +75,7 @@ Call the result like ordinary Fetch. Use `raw` to bypass all payment handling. D
 ```ts
 await fetchPaid('/paid')
 await fetchPaid.raw('/free')
-fetchPaid.dispose()
+fetchPaid.dispose() // [!code hl]
 ```
 
 ## Next steps

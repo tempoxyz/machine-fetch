@@ -5,8 +5,6 @@ showSearch: false
 
 # Control flow [Keep payment decisions explicit and inspectable]
 
-<mark>Planning moves no funds. Execution may.</mark>
-
 `machine-fetch` sits between a payment client's challenge selection and credential creation. It does not parse HTTP payment protocols in the core and does not sign credentials.
 
 ## Request lifecycle
@@ -38,7 +36,7 @@ Use the planning functions when you need to inspect or authorize a decision befo
 ```ts
 import { createPaymentPlan, executePaymentPlan } from 'machine-fetch'
 
-const plan = await createPaymentPlan(requirement, {
+const plan = await createPaymentPlan(requirement, { // [!code hl]
   policy: resolvedPolicy,
   sources,
 })
@@ -47,7 +45,7 @@ if (plan.kind === 'source') {
   console.log(plan.source.name)
 }
 
-const preparation = await executePaymentPlan(plan)
+const preparation = await executePaymentPlan(plan) // [!code hl]
 ```
 
 The plan, requirement, resolved policy, source adapters, receipts, and built-in configuration snapshots are frozen. Caller-owned nested metadata is copied into immutable snapshots before it crosses a control-flow boundary.

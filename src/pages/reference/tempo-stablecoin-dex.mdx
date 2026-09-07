@@ -5,8 +5,6 @@ showSearch: false
 
 # `machine-fetch/routes/tempo-stablecoin-dex` [Fund Tempo payments atomically]
 
-<mark>Slippage comes from machine-fetch policy alone.</mark>
-
 ## `tempoStablecoinDex`
 
 Returns a frozen `PaymentSource` for Mppx's canonical Tempo stablecoin DEX path.
@@ -18,8 +16,8 @@ import { tempo } from 'mppx/client'
 
 const fetchPaid = mppxFetch({
   methods: [tempo({ account })],
-  sources: [tempoStablecoinDex({ payWith: [ousd] })],
-  policy: { maxSlippageBps: 50 },
+  sources: [tempoStablecoinDex({ payWith: [ousd] })], // [!code hl]
+  policy: { maxSlippageBps: 50 }, // [!code hl]
 })
 ```
 

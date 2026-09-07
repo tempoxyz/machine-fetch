@@ -5,19 +5,17 @@ showSearch: false
 
 # Security [Keep signing authority and provider trust explicit]
 
-<mark>Never retry an ambiguous relay execution until its operation ID has been reconciled.</mark>
-
 ## Set a payment ceiling
 
 Always set `maxPayment` for unattended clients. A `bigint` ceiling uses atomic asset units. A display-value ceiling requires matching currency and known decimals; missing metadata fails closed.
 
 ```ts
-policy: {
+policy: { // [!code hl:start]
   maxPayment: { amount: '0.25', currency: 'USD' },
   sameCurrencyOnly: true,
   maxSlippageBps: 50,
   deadlineSeconds: 30,
-}
+} // [!code hl:end]
 ```
 
 ## Trust adapters explicitly

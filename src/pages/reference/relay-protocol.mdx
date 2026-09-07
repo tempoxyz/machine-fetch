@@ -5,8 +5,6 @@ showSearch: false
 
 # `machine-fetch/relay/relay-protocol` [Fetch validated Relay Protocol quotes]
 
-<mark>`executeQuoteAndWait` is the required wallet and execution trust boundary.</mark>
-
 ## `relayProtocol`
 
 Creates the included named Relay Protocol provider. It requests exact-output quotes from Relay's v2 API and validates source and destination chains, assets, accounts, and amounts.
@@ -16,11 +14,13 @@ import { relayPayWith } from 'machine-fetch/relay'
 import { relayProtocol } from 'machine-fetch/relay/relay-protocol'
 
 const provider = relayProtocol({
+  // [!code hl:start]
   async executeQuoteAndWait(quote, { request, signal }) {
     const reference = await executeRelaySteps({ quote, request, signal })
     await waitForRelaySuccess(reference, { signal })
     return { reference, status: 'confirmed' }
   },
+  // [!code hl:end]
 })
 
 const source = relayPayWith({

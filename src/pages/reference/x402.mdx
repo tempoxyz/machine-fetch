@@ -5,8 +5,6 @@ showSearch: false
 
 # `machine-fetch/x402` [Add preparation without replacing your x402 client]
 
-<mark>Keep one active binding per x402 client and dispose it before rebinding.</mark>
-
 ## `x402Fetch`
 
 Creates a paid Fetch function from an existing official `x402Client`.
@@ -15,8 +13,8 @@ Creates a paid Fetch function from an existing official `x402Client`.
 import { x402Fetch } from 'machine-fetch/x402'
 
 const fetchPaid = x402Fetch(x402, {
-  sources,
-  policy: { maxPayment: 100_000n },
+  sources, // [!code hl]
+  policy: { maxPayment: 100_000n }, // [!code hl]
 })
 ```
 
@@ -31,9 +29,11 @@ import { machineFetch } from 'machine-fetch'
 import { fromX402 } from 'machine-fetch/x402'
 
 const fetchPaid = machineFetch({
-  payment: fromX402(x402, { fetch: customFetch }),
+  payment: fromX402(x402, { fetch: customFetch }), // [!code hl]
   policy: { maxPayment: 100_000n },
 })
+
+fetchPaid.dispose() // [!code hl]
 ```
 
 Only one active machine-fetch binding is allowed per x402 client. Call `fetchPaid.dispose()` before rebinding it.

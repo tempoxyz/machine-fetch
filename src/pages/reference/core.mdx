@@ -5,8 +5,6 @@ showSearch: false
 
 # `machine-fetch` [Build protocol-neutral payment preparation]
 
-<mark>Policy rejection propagates before credential creation.</mark>
-
 ## `machineFetch`
 
 Creates a Fetch-compatible client. The payment adapter selects a challenge; machine-fetch resolves metadata, enforces policy, prepares funds, and returns control before signing.
@@ -17,7 +15,7 @@ import { machineFetch } from 'machine-fetch'
 const fetchPaid = machineFetch({
   payment,
   sources,
-  policy: { maxPayment: 100_000n },
+  policy: { maxPayment: 100_000n }, // [!code hl]
   onEvent(event) {
     console.log(event.type)
   },

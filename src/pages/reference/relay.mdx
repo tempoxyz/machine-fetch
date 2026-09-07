@@ -5,8 +5,6 @@ showSearch: false
 
 # `machine-fetch/relay` [Fund cross-chain payments through trusted providers]
 
-<mark>Execution failures never fall through to another provider; reconcile them by operation ID.</mark>
-
 ## `relayPayWith`
 
 Creates a source that obtains an exact destination shortfall through explicitly configured relay providers.
@@ -18,8 +16,9 @@ import { baseUsd, tempoOusd } from 'machine-fetch/presets'
 const source = relayPayWith({
   source: tempoOusd({ account: tempoAccount.address, asset: ousd }),
   destination: baseUsd(baseAccount.address),
-  providers: [provider],
+  providers: [provider], // [!code hl:start]
   readDestinationBalance,
+  // [!code hl:end]
 })
 ```
 

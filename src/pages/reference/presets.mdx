@@ -5,8 +5,6 @@ showSearch: false
 
 # `machine-fetch/presets` [Start with canonical chain and token metadata]
 
-<mark>Presets enable no route, provider, wallet, or signing implementation.</mark>
-
 Presets return frozen data. They do not enable a route, provider, wallet, or signing implementation.
 
 ## `tempoOusd`
@@ -16,10 +14,10 @@ Creates the Tempo source side of a relay operation. The application supplies the
 ```ts
 import { tempoOusd } from 'machine-fetch/presets'
 
-const source = tempoOusd({
+const source = tempoOusd({ // [!code hl:start]
   account: tempoAccount.address,
   asset: ousd,
-})
+}) // [!code hl:end]
 ```
 
 Sets Tempo chain ID `4217`, network `eip155:4217`, currency `USD`, and `6` decimals.
@@ -31,7 +29,7 @@ Creates the canonical Base USDC destination for an account.
 ```ts
 import { baseUsd } from 'machine-fetch/presets'
 
-const destination = baseUsd(baseAccount.address)
+const destination = baseUsd(baseAccount.address) // [!code hl]
 ```
 
 Sets Base chain ID `8453`, network `eip155:8453`, canonical Base USDC, currency `USD`, and `6` decimals.
@@ -43,7 +41,7 @@ Returns a frozen Viem `Token` definition for canonical Base USDC. Use it in `evm
 ```ts
 import { baseUsdcToken } from 'machine-fetch/presets'
 
-const usdc = baseUsdcToken()
+const usdc = baseUsdcToken() // [!code hl]
 ```
 
 ## `FundingAccount`
