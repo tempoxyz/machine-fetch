@@ -1,21 +1,26 @@
 import type { Challenge } from 'mppx'
-import type { Extension as MppxCli } from 'mppx/cli'
 import { Mppx, type Transport } from 'mppx/client'
 import { Types as X402 } from 'mppx/x402'
+import { immutableSnapshot } from './immutable.js'
 import { machineFetch } from './index.js'
 import { createBeforePayment } from './prepare.js'
 import type {
   MachineFetch,
   MachineFetchOptions,
+  MaybePromise,
   PaymentClient,
   PaymentRequirement,
 } from './types.js'
 
 /** Mppx CLI payment-extension contract. */
-export type MppxExtension = MppxCli.Extension &
-  Readonly<{
-    preparePayment: NonNullable<MppxCli.Extension['preparePayment']>
-  }>
+export type MppxExtension = Readonly<{
+  preparePayment(
+    context: Readonly<{
+      challenge: Challenge.Challenge
+      credentialContext?: unknown
+    }>,
+  ): MaybePromise<Readonly<{ credentialContext?: unknown }> | undefined>
+}>
 
 /** Machine-fetch options accepted by {@link extension}. */
 export type MppxExtensionOptions = Readonly<
@@ -89,30 +94,33 @@ export function fromMppx<
 export function extension(options: MppxExtensionOptions = {}): MppxExtension {
   const { composeCredentialContext, ...machineFetchOptions } = options
   const beforePayment = createBeforePayment(machineFetchOptions)
-  return {
+  return Object.freeze({
     async preparePayment({ challenge, credentialContext }) {
       const prepared = await beforePayment(normalizeMppxChallenge(challenge))
       if (!prepared || !Object.hasOwn(prepared, 'context')) return
-      if (credentialContext === undefined) return { credentialContext: prepared.context }
-      if (prepared.context === undefined) return { credentialContext }
+      if (credentialContext === undefined)
+        return Object.freeze({ credentialContext: prepared.context })
+      if (prepared.context === undefined) return Object.freeze({ credentialContext })
       if (composeCredentialContext)
-        return {
+        return Object.freeze({
           credentialContext: composeCredentialContext(credentialContext, prepared.context),
-        }
+        })
       if (isRecord(credentialContext) && isRecord(prepared.context))
-        return { credentialContext: { ...credentialContext, ...prepared.context } }
+        return Object.freeze({
+          credentialContext: Object.freeze({ ...credentialContext, ...prepared.context }),
+        })
       throw new TypeError(
         'Cannot combine non-object Mppx credential contexts. Provide composeCredentialContext.',
       )
     },
-  }
+  })
 }
 
 function createMppxPayment<
   const methods extends Mppx.Methods,
   const transport extends Transport.AnyTransport,
 >(config: Omit<Mppx.create.Config<methods, transport>, 'onChallenge' | 'polyfill'>): PaymentClient {
-  return {
+  return Object.freeze({
     bind({ beforePayment }) {
       // Mppx event listeners are observational and intentionally swallow listener errors. A new
       // wrapper with onChallenge keeps policy rejection fail-closed before credential creation.
@@ -124,9 +132,9 @@ function createMppxPayment<
           return createCredential(prepared?.context as never)
         },
       })
-      return { fetch: wrapped.fetch, raw: wrapped.rawFetch }
+      return Object.freeze({ fetch: wrapped.fetch, raw: wrapped.rawFetch })
     },
-  }
+  })
 }
 
 /** Converts an MPP or Mppx-translated x402 challenge to the common model. */
@@ -151,7 +159,7 @@ export function normalizeMppxChallenge(challenge: Challenge.Challenge): PaymentR
   const currency =
     stringField(request, 'currencyCode') ??
     (challenge.method === 'stripe' ? stringField(request, 'currency')?.toUpperCase() : undefined)
-  return {
+  return immutableSnapshot({
     protocol: 'mpp',
     method: challenge.method,
     intent: challenge.intent,
@@ -163,13 +171,13 @@ export function normalizeMppxChallenge(challenge: Challenge.Challenge): PaymentR
     ...(decimals !== undefined ? { decimals } : {}),
     ...(currency ? { currency } : {}),
     metadata: { challengeMeta: challenge.meta, request },
-  }
+  })
 }
 
 function normalizeX402Challenge(challenge: Challenge.Challenge): PaymentRequirement {
   const request = X402.PaymentRequirementsSchema.parse(challenge.request)
   const resource = recordField(challenge.request, 'resource')
-  return {
+  return immutableSnapshot({
     protocol: 'x402',
     method: request.scheme,
     intent: X402.exactIntent,
@@ -179,7 +187,7 @@ function normalizeX402Challenge(challenge: Challenge.Challenge): PaymentRequirem
     recipient: request.payTo,
     resource: stringField(resource ?? {}, 'url') ?? challenge.realm,
     metadata: { challengeMeta: challenge.meta, request: challenge.request },
-  }
+  })
 }
 
 function stringField(value: Readonly<Record<string, unknown>>, key: string): string | undefined {

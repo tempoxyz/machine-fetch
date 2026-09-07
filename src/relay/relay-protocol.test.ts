@@ -3,7 +3,11 @@ import { describe, expect, test, vi } from 'vitest'
 import { FundingError } from '../errors.js'
 import { baseUsd, tempoOusd } from '../presets.js'
 import type { RelayQuoteRequest } from '../relay.js'
-import { type RelayProtocolQuote, relayProtocol } from './relay-protocol.js'
+import {
+  type RelayProtocolOptions,
+  type RelayProtocolQuote,
+  relayProtocol,
+} from './relay-protocol.js'
 
 const account = '0x0000000000000000000000000000000000000001' as Address
 const ousd = '0x0000000000000000000000000000000000000002' as Address
@@ -44,8 +48,11 @@ function response(quote: RelayProtocolQuote, status = 200): Response {
 describe('relayProtocol', () => {
   test('requests and validates exact output before explicit execution', async () => {
     const fetchQuote = vi.fn<typeof fetch>(() => Promise.resolve(response(providerQuote())))
-    const executeQuote = vi.fn(() => ({ reference: 'submitted' }))
-    const provider = relayProtocol({ executeQuote, fetch: fetchQuote })
+    const executeQuoteAndWait = vi.fn<RelayProtocolOptions['executeQuoteAndWait']>(() => ({
+      reference: 'confirmed',
+      status: 'confirmed',
+    }))
+    const provider = relayProtocol({ executeQuoteAndWait, fetch: fetchQuote })
 
     const quoted = await provider.quoteExactOutput(request)
     expect(fetchQuote).toHaveBeenCalledWith(
@@ -70,12 +77,15 @@ describe('relayProtocol', () => {
       reference: 'relay-request',
     })
     await expect(provider.execute({ quote: quoted, request })).resolves.toEqual({
-      reference: 'submitted',
+      reference: 'confirmed',
+      status: 'confirmed',
     })
-    expect(executeQuote).toHaveBeenCalledWith(providerQuote(), {
+    expect(executeQuoteAndWait).toHaveBeenCalledWith(providerQuote(), {
       request,
       signal: request.signal,
     })
+    expect(Object.isFrozen(executeQuoteAndWait.mock.calls[0]?.[0])).toBe(true)
+    expect(Object.isFrozen(executeQuoteAndWait.mock.calls[0]?.[0].details)).toBe(true)
   })
 
   test.each([
@@ -133,7 +143,7 @@ describe('relayProtocol', () => {
     'rejects changed or missing %s',
     async (_name, mutate) => {
       const provider = relayProtocol({
-        executeQuote: () => undefined,
+        executeQuoteAndWait: () => ({ status: 'confirmed' }),
         fetch: () => Promise.resolve(response(mutate(providerQuote()))),
       })
       await expect(provider.quoteExactOutput(request)).rejects.toThrow(FundingError)
@@ -142,13 +152,13 @@ describe('relayProtocol', () => {
 
   test('rejects HTTP failures, foreign quotes, and aborted execution', async () => {
     const failed = relayProtocol({
-      executeQuote: () => undefined,
+      executeQuoteAndWait: () => ({ status: 'confirmed' }),
       fetch: () => Promise.resolve(response({}, 429)),
     })
     await expect(failed.quoteExactOutput(request)).rejects.toThrow('HTTP 429')
 
     const provider = relayProtocol({
-      executeQuote: () => undefined,
+      executeQuoteAndWait: () => ({ status: 'confirmed' }),
       fetch: () => Promise.resolve(response(providerQuote())),
     })
     const quoted = await provider.quoteExactOutput(request)
@@ -165,11 +175,27 @@ describe('relayProtocol', () => {
   test('uses global fetch and quote reference defaults', async () => {
     const fetchQuote = vi.fn<typeof fetch>(() => Promise.resolve(response(providerQuote())))
     vi.stubGlobal('fetch', fetchQuote)
-    const provider = relayProtocol({ executeQuote: () => undefined })
+    const provider = relayProtocol({ executeQuoteAndWait: () => ({ status: 'confirmed' }) })
     const quoted = await provider.quoteExactOutput(request)
     await expect(provider.execute({ quote: quoted, request })).resolves.toEqual({
       reference: 'relay-request',
+      status: 'confirmed',
     })
     vi.unstubAllGlobals()
+  })
+
+  test('rejects a callback result without terminal confirmation', async () => {
+    const provider = relayProtocol({
+      executeQuoteAndWait: (() => ({
+        status: 'pending',
+      })) as unknown as RelayProtocolOptions['executeQuoteAndWait'],
+      fetch: () => Promise.resolve(response(providerQuote())),
+    })
+    const quoted = await provider.quoteExactOutput(request)
+
+    await expect(provider.execute({ quote: quoted, request })).rejects.toThrow(
+      'did not reach terminal success',
+    )
+    expect(Object.isFrozen(provider)).toBe(true)
   })
 })

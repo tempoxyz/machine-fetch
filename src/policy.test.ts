@@ -52,5 +52,18 @@ describe('policy', () => {
       ),
     ).toThrow('decimals')
     expect(() => parseUnits('1', -1)).toThrow(PaymentPolicyError)
+    expect(() => parseUnits('1', 256)).toThrow(PaymentPolicyError)
+    expect(() => parseUnits('1'.repeat(1_025), 6)).toThrow('too long')
+    expect(() => parseUnits(1 as unknown as string, 6)).toThrow('Invalid decimal amount')
+  })
+
+  test('returns an immutable policy snapshot', () => {
+    const maxPayment = { amount: '1', currency: 'USD' }
+    const policy = resolvePolicy({ maxPayment })
+
+    maxPayment.amount = '100'
+    expect(policy.maxPayment).toEqual({ amount: '1', currency: 'USD' })
+    expect(Object.isFrozen(policy)).toBe(true)
+    expect(Object.isFrozen(policy.maxPayment)).toBe(true)
   })
 })

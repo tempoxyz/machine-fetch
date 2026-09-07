@@ -138,8 +138,12 @@ context.
 ### `createPaymentPlan(requirement, options)` / `executePaymentPlan(plan)`
 
 `createPaymentPlan` resolves metadata, chooses at most one source, and enforces policy without
-moving funds. `executePaymentPlan` performs the selected plan. `machineFetch` composes both; they
-are exported for adapters and callers that need an inspectable control-flow boundary.
+moving funds. Resolution may add missing currency and decimals or enrich metadata, but cannot change
+the selected protocol, method, intent, network, asset, amount, recipient, resource, or existing
+currency metadata. The returned requirement, policy, and plan are immutable snapshots.
+`executePaymentPlan` performs the selected plan.
+`machineFetch` composes both; they are exported for adapters and callers that need an inspectable
+control-flow boundary.
 
 ### Events
 
@@ -156,8 +160,8 @@ type MachineFetchEvent =
 
 ### Errors
 
-`MachineFetchError`, `PaymentPolicyError`, `FundingError`, `NoRouteError`, and
-`InsufficientFundsError`.
+`MachineFetchError`, `PaymentPolicyError`, `FundingError`, `NoRouteError`,
+`InsufficientFundsError`, and `RelayReconciliationError`.
 
 ## `machine-fetch/mppx`
 
@@ -261,6 +265,7 @@ type EvmPayWithOptions = {
   getClient(chainId: number): EvmClient | undefined | Promise<EvmClient | undefined>
   account?: Address
   quoteConcurrency?: number // default 4
+  quoteTimeoutSeconds?: number // default 10
   readBalance?(parameters: { client: EvmClient; account: Address; token: EvmToken }):
     bigint | Promise<bigint>
 }
@@ -271,7 +276,8 @@ Routes are trusted integrations, not server input. The source checks target bala
 exact-output quotes for any shortfall, applies the policy's slippage and deadline, verifies source
 and post-route target balances, chooses the cheapest decimal-normalized quote for same-currency
 assets, and serializes acquisitions per chain/account. Every funded-input/route pair is tried;
-support and quote failures are isolated. At most `quoteConcurrency` calls run concurrently.
+support and quote failures are isolated. At most `quoteConcurrency` calls run concurrently, and
+each support-and-quote operation has its own timeout.
 
 ### `defineEvmRoute(route)`
 
@@ -327,28 +333,35 @@ type RelayPayWithOptions = {
   readDestinationBalance(account: FundingAccount): MaybePromise<bigint>
   createOperationId?(requirementKey: string): string
   quoteConcurrency?: number // default 4
+  quoteTimeoutSeconds?: number // default 10
 }
 
 type RelayProvider = {
   name: string
   quoteExactOutput(request: RelayQuoteRequest): MaybePromise<RelayQuote>
-  execute(request: RelayExecutionRequest): MaybePromise<{ reference: string }>
+  execute(request: RelayExecutionRequest): MaybePromise<{
+    reference: string
+    status: 'confirmed'
+  }>
 }
 ```
 
 The source calculates only the destination shortfall, quotes all trusted providers independently,
 chooses the lowest valid `amountIn`, executes it once, and verifies the final destination balance.
 The request carries policy slippage, deadline, abort signal, and stable operation ID. Quote errors
-are isolated; execution errors do not fall through to another provider.
+are isolated; quotes are revalidated before execution. Execution errors do not fall through to
+another provider and require operation-ID reconciliation before retrying.
 
-Also exported: `relayQuoteConcurrency`, `RelayQuoteRequest`, `RelayQuote`,
-`RelayExecutionRequest`, `RelayProvider`, and `RelayPayWithOptions`.
+Also exported: `relayQuoteConcurrency`, `relayQuoteTimeoutSeconds`, `RelayQuoteRequest`,
+`RelayQuote`, `RelayExecutionRequest`, `RelayExecutionResult`, `RelayProvider`, and
+`RelayPayWithOptions`.
 
 ## `machine-fetch/relay/relay-protocol`
 
-### `relayProtocol({ executeQuote, fetch?, apiUrl? })`
+### `relayProtocol({ executeQuoteAndWait, fetch?, apiUrl? })`
 
 Returns the named Relay Protocol provider. It posts an exact-output quote to Relay's v2 API and
-validates source/destination chains, assets, accounts, and amounts. The required `executeQuote`
-callback submits the returned steps through an application-trusted wallet integration. `fetch` and
-`apiUrl` are optional test/private-endpoint overrides.
+validates source/destination chains, assets, accounts, and amounts. The required
+`executeQuoteAndWait` callback executes the returned steps through an application-trusted wallet
+integration and waits for terminal Relay success. It returns `{ status: 'confirmed' }` only after
+destination completion. `fetch` and `apiUrl` are optional test/private-endpoint overrides.

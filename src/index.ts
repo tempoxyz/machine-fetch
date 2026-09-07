@@ -17,5 +17,5 @@ export function machineFetch(options: MachineFetchOptions): MachineFetch {
     raw: { value: bound.raw, enumerable: true },
     dispose: { value: () => bound.dispose?.(), enumerable: true },
   })
-  return fetcher
+  return Object.freeze(fetcher)
 }

@@ -187,8 +187,10 @@ Sources are evaluated in configuration order. A source with `resolve` matches wh
 requirement and declines by returning `undefined`. A source without `resolve` is a catch-all. Only
 the first matching source prepares the payment.
 
-`resolve` may add trusted metadata such as token decimals and reference currency. It must preserve
-the selected payment's protocol meaning. `prepare` may confirm an existing balance, acquire a
+`resolve` may add missing trusted metadata such as token decimals and reference currency. It must
+preserve the selected payment's protocol, method, intent, network, asset, amount, recipient,
+resource, and any existing currency metadata; machine-fetch rejects any change. `prepare` may
+confirm an existing balance, acquire a
 shortfall, or provide context understood by the payment adapter.
 
 No source is required. Without a matching source, policy still runs and the payment client proceeds
@@ -234,8 +236,8 @@ asset was already present. `acquired` means the source obtained the reported out
 For each selected payment, `machineFetch` performs these steps:
 
 1. Emit `payment.challenge` with the adapter-normalized requirement.
-2. Create a `PaymentPlan`: evaluate sources in order, accept the first match, and replace the
-   working requirement with its resolved requirement.
+2. Create a `PaymentPlan`: evaluate sources in order, accept the first match, validate that
+   resolution only enriched metadata, and freeze the resolved requirement.
 3. Validate the planned requirement and enforce `maxPayment`.
 4. Execute the plan by calling the selected source's `prepare`, if any.
 5. Emit `funding.complete` when preparation returns a funding receipt.
@@ -388,6 +390,8 @@ The source performs this algorithm:
    `sameCurrencyOnly` is enabled.
 6. Read source balances concurrently, then try every funded-input/configured-route pair with at
    most `quoteConcurrency` calls active (default four).
+   Each support-and-quote operation has an independent timeout (default ten seconds), bounded by
+   the funding deadline, so a hung route cannot occupy a worker indefinitely.
 7. Reject non-positive or expired quotes and quotes whose slippage-adjusted maximum exceeds the
    available input balance. A failed `supports` or quote call invalidates only that candidate.
 8. Choose the lowest decimal-normalized input amount among comparable same-currency candidates.
@@ -415,14 +419,18 @@ records. OUSD's deployed Tempo address remains explicit; Base USDC is taken from
 token registry. Relay providers receive exact output, slippage, deadline, destination, source,
 abort signal, and stable operation ID in `RelayQuoteRequest`.
 
-All providers are quoted independently with at most `quoteConcurrency` active calls (default four).
-A provider rejection or malformed quote affects only that provider. The cheapest valid quote is
-executed once; execution never falls through to another provider because submission can be
-ambiguous. The destination balance is then independently verified.
+All providers are quoted independently with at most `quoteConcurrency` active calls (default four)
+and a per-provider timeout (default ten seconds). A provider rejection, timeout, or malformed quote
+affects only that provider. Quotes are revalidated after collection and immediately before
+execution. The cheapest live quote is executed once; execution never falls through to another
+provider because submission can be ambiguous. The destination balance is then independently
+verified.
 
-`relayProtocol({ executeQuote })` is the named Relay Protocol adapter. It requests `EXACT_OUTPUT`
-from Relay's v2 API and validates accounts, assets, chains, and amounts. The application-supplied
-`executeQuote` owns wallet signing and step submission, preserving explicit provider trust.
+`relayProtocol({ executeQuoteAndWait })` is the named Relay Protocol adapter. It requests
+`EXACT_OUTPUT` from Relay's v2 API and validates accounts, assets, chains, and amounts. The
+application-supplied callback owns wallet validation, signing, step submission, and terminal status
+confirmation, preserving explicit provider trust. Any execution error is ambiguous and exposes a
+stable operation ID that must be reconciled before retrying.
 
 ### EVM route contract
 
@@ -445,7 +453,7 @@ type EvmRouteQuote = {
 }
 ```
 
-`defineEvmRoute(route)` freezes a caller-owned route while preserving its concrete TypeScript type.
+`defineEvmRoute(route)` creates a frozen route snapshot while preserving its concrete TypeScript type.
 The route implementation owns router allowlisting, allowance strategy, quote validation,
 simulation, transaction construction, submission, and confirmation.
 
@@ -472,13 +480,15 @@ MachineFetchError
 ├── PaymentPolicyError
 └── FundingError
     ├── NoRouteError
-    └── InsufficientFundsError
+    ├── InsufficientFundsError
+    └── RelayReconciliationError
 ```
 
 - `PaymentPolicyError`: invalid policy or a selected payment rejected by policy.
 - `FundingError`: payment-asset preparation failed.
 - `NoRouteError`: no configured trusted route can acquire the required asset.
 - `InsufficientFundsError`: no configured source asset has spendable balance.
+- `RelayReconciliationError`: relay work may have moved funds and must be reconciled before retry.
 
 Protocol-client and route errors may propagate unchanged when they are already `Error` values.
 Non-Error preparation failures are replaced with a bounded generic error.
@@ -494,6 +504,8 @@ Non-Error preparation failures are replaced with a bounded generic error.
 - Exact output is fixed by the payment; input is bounded by quote and slippage policy.
 - Only application-configured sources, routes, and relay providers may execute.
 - Paid-server metadata cannot introduce executable contracts, programs, spenders, or calldata.
+- Plain payment data is copied and frozen at trust boundaries. Opaque clients and wallet contexts
+  retain their runtime identity.
 - A route is successful only when a post-execution balance check covers the payment.
 - Direct payment remains available when no source is configured or funding is unnecessary.
 - Observer failures cannot permit or deny a payment.
@@ -505,12 +517,14 @@ Non-Error preparation failures are replaced with a bounded generic error.
   source implementations.
 - Failure after a non-atomic EVM acquisition may leave the requested token in the payer's wallet.
   A retry rechecks that balance before quoting another acquisition.
-- An expired quote is not executed.
+- Quotes are revalidated after concurrent collection and immediately before execution; an expired
+  quote is not executed.
 - Route and relay quote failures are isolated; execution failures are not retried through another
   provider.
 - A completed route that fails the post-balance check is a funding failure.
 - Payment failure after funding does not reverse the funding operation.
-- `deadlineSeconds` bounds route execution data; it is not a general HTTP or RPC timeout.
+- `deadlineSeconds` bounds route execution data and quote timeouts. It is not a general HTTP or RPC
+  execution timeout.
 
 ## Security model
 

@@ -1,4 +1,5 @@
 import { PaymentPolicyError } from './errors.js'
+import { immutableSnapshot } from './immutable.js'
 import type { PaymentPolicy, PaymentRequirement, ResolvedPaymentPolicy } from './types.js'
 
 const defaults = {
@@ -7,9 +8,15 @@ const defaults = {
   deadlineSeconds: 30,
 } as const
 
+/** Largest ERC-20/TIP-20 decimal value representable by the uint8 convention. */
+const maxTokenDecimals = 255
+
+/** Bounds human-readable policy input before decimal expansion. */
+const maxDecimalAmountLength = 1_024
+
 /** Resolves defaults and validates a policy once at construction time. */
 export function resolvePolicy(policy: PaymentPolicy = {}): ResolvedPaymentPolicy {
-  const resolved = { ...defaults, ...policy }
+  const resolved = immutableSnapshot({ ...defaults, ...policy })
   if (
     !Number.isInteger(resolved.maxSlippageBps) ||
     resolved.maxSlippageBps < 0 ||
@@ -45,8 +52,11 @@ export function assertRequirement(
 
 /** Parses a non-negative base-10 decimal without floating-point arithmetic. */
 export function parseUnits(value: string, decimals: number): bigint {
-  if (!Number.isInteger(decimals) || decimals < 0)
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > maxTokenDecimals)
     throw new PaymentPolicyError('Invalid token decimals')
+  if (typeof value !== 'string') throw new PaymentPolicyError('Invalid decimal amount')
+  if (value.length > maxDecimalAmountLength)
+    throw new PaymentPolicyError('Decimal amount is too long')
   const match = /^(\d+)(?:\.(\d+))?$/.exec(value)
   if (!match) throw new PaymentPolicyError(`Invalid decimal amount: ${value}`)
   const fraction = match[2] ?? ''

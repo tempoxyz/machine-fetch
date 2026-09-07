@@ -35,6 +35,8 @@ export type EvmRouteQuote = Readonly<{
 export type EvmRouteSupportParameters = Readonly<{
   chainId: number
   client: EvmClient
+  deadline: number
+  signal: AbortSignal
   tokenIn: EvmToken
   tokenOut: EvmToken
 }>
@@ -46,7 +48,7 @@ export type EvmRouteQuoteParameters = EvmRouteSupportParameters &
   }>
 
 /** Parameters used to execute a previously returned quote. */
-export type EvmRouteExecutionParameters = EvmRouteQuoteParameters &
+export type EvmRouteExecutionParameters = Omit<EvmRouteQuoteParameters, 'signal'> &
   Readonly<{
     account: Address
     quote: EvmRouteQuote
@@ -73,6 +75,8 @@ export type EvmPayWithOptions = Readonly<{
   account?: Address
   /** Maximum simultaneous route support and quote calls. @default 4 */
   quoteConcurrency?: number
+  /** Maximum time allowed for one route support-and-quote operation. @default 10 */
+  quoteTimeoutSeconds?: number
   readBalance?(
     parameters: Readonly<{
       client: EvmClient
@@ -84,6 +88,9 @@ export type EvmPayWithOptions = Readonly<{
 
 /** Default maximum number of simultaneous EVM route quote operations. */
 export const evmQuoteConcurrency = 4
+
+/** Default timeout for one EVM route quote operation. */
+export const evmQuoteTimeoutSeconds = 10
 
 type Resolved = Readonly<{
   chainId: number
@@ -97,41 +104,46 @@ type Candidate = Readonly<{
   maxAmountIn: bigint
 }>
 
-/** Marks a caller-owned route as a stable, readonly machine-fetch route. */
+/** Creates a stable, frozen snapshot of a caller-owned route. */
 export function defineEvmRoute<const route extends EvmRoute>(route: route): route {
-  return Object.freeze(route)
+  return Object.freeze({ ...route }) as route
 }
 
 /** Creates a source that acquires exact EVM payment assets through caller-trusted routes. */
 export function evmPayWith(options: EvmPayWithOptions): PaymentSource {
-  validateOptions(options)
+  const configured = optionsSnapshot(options)
+  validateOptions(configured)
   const locks = new Map<string, Promise<void>>()
-  return {
+  return Object.freeze({
     name: 'evm-pay-with',
     resolve(requirement) {
-      const resolved = resolveRequirement(requirement, options.tokens)
+      const resolved = resolveRequirement(requirement, configured.tokens)
       if (!resolved) return undefined
-      return {
+      return Object.freeze({
         ...requirement,
         asset: resolved.token.address,
         decimals: resolved.token.decimals,
         ...(resolved.token.currency ? { currency: resolved.token.currency } : {}),
-        metadata: { ...requirement.metadata, chainId: resolved.chainId, token: resolved.token },
-      }
+        metadata: Object.freeze({
+          ...requirement.metadata,
+          chainId: resolved.chainId,
+          token: resolved.token,
+        }),
+      })
     },
     async prepare(requirement, context) {
-      const resolved = resolveRequirement(requirement, options.tokens)
+      const resolved = resolveRequirement(requirement, configured.tokens)
       if (!resolved) throw new FundingError('EVM payment token is not configured')
-      const client = await options.getClient(resolved.chainId)
+      const client = await configured.getClient(resolved.chainId)
       if (!client) throw new FundingError(`No Viem client configured for chain ${resolved.chainId}`)
-      const account = options.account ?? client.account?.address
+      const account = configured.account ?? client.account?.address
       if (!account) throw new FundingError('An EVM account address is required')
       const key = `${resolved.chainId}:${account.toLowerCase()}`
       return withLock(locks, key, () =>
-        prepare(options, context, client, account, requirement, resolved),
+        prepare(configured, context, client, account, requirement, resolved),
       )
     },
-  }
+  })
 }
 
 async function prepare(
@@ -142,20 +154,21 @@ async function prepare(
   requirement: PaymentRequirement,
   resolved: Resolved,
 ): Promise<PaymentPreparation> {
+  const operationDeadline = nowSeconds() + context.policy.deadlineSeconds
   const targetBalance = await balanceOf(options, client, account, resolved.token)
   if (targetBalance >= requirement.amount)
-    return {
-      funding: {
+    return Object.freeze({
+      funding: Object.freeze({
         source: 'evm-pay-with',
         status: 'available',
         network: requirement.network,
         assetOut: resolved.token.address,
         amountOut: requirement.amount,
-      },
-    }
+      }),
+    })
   const amountOut = requirement.amount - targetBalance
 
-  const { sameCurrencyOnly, maxSlippageBps: slippageBps, deadlineSeconds } = context.policy
+  const { sameCurrencyOnly, maxSlippageBps: slippageBps } = context.policy
   const tokenInputs = resolveTokens(options.payWith, resolved.chainId).filter(
     (token) => token.address.toLowerCase() !== resolved.token.address.toLowerCase(),
   )
@@ -185,9 +198,20 @@ async function prepare(
     await mapConcurrent(quoteJobs, options.quoteConcurrency ?? evmQuoteConcurrency, async (job) => {
       try {
         const { balance, route, tokenIn } = job
-        const base = { chainId: resolved.chainId, client, tokenIn, tokenOut: resolved.token }
-        if (!(await route.supports(base))) return undefined
-        const quote = await route.quoteExactOutput({ ...base, amountOut })
+        const quoted = await quoteRoute(
+          route,
+          {
+            amountOut,
+            chainId: resolved.chainId,
+            client,
+            deadline: operationDeadline,
+            tokenIn,
+            tokenOut: resolved.token,
+          },
+          options.quoteTimeoutSeconds ?? evmQuoteTimeoutSeconds,
+        )
+        if (!quoted) return undefined
+        const quote = Object.freeze(quoted)
         if (
           quote.amountIn <= 0n ||
           (quote.expiresAt !== undefined && quote.expiresAt <= nowSeconds())
@@ -200,29 +224,28 @@ async function prepare(
       }
     })
   ).filter((candidate): candidate is Candidate => candidate !== undefined)
-  const selected = candidates.sort(compareCandidates)[0]
+  const selected = candidates.filter(isLiveCandidate).sort(compareCandidates)[0]
   if (!selected) throw new NoRouteError('No trusted route can acquire the required payment asset')
 
-  const deadline = Math.min(
-    nowSeconds() + deadlineSeconds,
-    selected.quote.expiresAt ?? Number.POSITIVE_INFINITY,
+  const deadline = Math.min(operationDeadline, selected.quote.expiresAt ?? Number.POSITIVE_INFINITY)
+  const result = await selected.route.execute(
+    Object.freeze({
+      chainId: resolved.chainId,
+      client,
+      account,
+      tokenIn: selected.tokenIn,
+      tokenOut: resolved.token,
+      amountOut,
+      quote: selected.quote,
+      maxAmountIn: selected.maxAmountIn,
+      deadline,
+    }),
   )
-  const result = await selected.route.execute({
-    chainId: resolved.chainId,
-    client,
-    account,
-    tokenIn: selected.tokenIn,
-    tokenOut: resolved.token,
-    amountOut,
-    quote: selected.quote,
-    maxAmountIn: selected.maxAmountIn,
-    deadline,
-  })
   const fundedBalance = await balanceOf(options, client, account, resolved.token)
   if (fundedBalance < requirement.amount)
     throw new FundingError('Route completed without acquiring the required payment balance')
-  return {
-    funding: {
+  return Object.freeze({
+    funding: Object.freeze({
       source: selected.route.name,
       status: 'acquired',
       network: requirement.network,
@@ -231,8 +254,44 @@ async function prepare(
       assetOut: resolved.token.address,
       amountOut,
       ...(result?.reference ? { reference: result.reference } : {}),
-    },
+    }),
+  })
+}
+
+async function quoteRoute(
+  route: EvmRoute,
+  parameters: Omit<EvmRouteQuoteParameters, 'signal'>,
+  timeoutSeconds: number,
+): Promise<EvmRouteQuote | undefined> {
+  const controller = new AbortController()
+  const immutableParameters = Object.freeze({ ...parameters, signal: controller.signal })
+  const timeoutMilliseconds = Math.max(
+    0,
+    Math.min(timeoutSeconds * 1_000, parameters.deadline * 1_000 - Date.now()),
+  )
+  let rejectTimeout!: (error: Error) => void
+  const timedOut = new Promise<never>((_resolve, reject) => {
+    rejectTimeout = reject
+  })
+  const timeout = setTimeout(() => {
+    controller.abort()
+    rejectTimeout(new FundingError(`EVM route ${route.name} quote timed out`))
+  }, timeoutMilliseconds)
+  try {
+    return await Promise.race([
+      (async () => {
+        if (!(await route.supports(immutableParameters))) return undefined
+        return route.quoteExactOutput(immutableParameters)
+      })(),
+      timedOut,
+    ])
+  } finally {
+    clearTimeout(timeout)
   }
+}
+
+function isLiveCandidate(candidate: Candidate): boolean {
+  return candidate.quote.expiresAt === undefined || candidate.quote.expiresAt > nowSeconds()
 }
 
 async function balanceOf(
@@ -269,13 +328,13 @@ function resolveTokens(tokens: readonly Token[], chainId: number): EvmToken[] {
     const address = token.addresses[chainId]
     return address
       ? [
-          {
+          Object.freeze({
             address: getAddress(address),
             decimals: token.decimals,
             currency: token.currency,
             name: token.name,
             symbol: token.symbol,
-          },
+          }),
         ]
       : []
   })
@@ -344,4 +403,22 @@ function validateOptions(options: EvmPayWithOptions): void {
     (!Number.isInteger(options.quoteConcurrency) || options.quoteConcurrency <= 0)
   )
     throw new FundingError('quoteConcurrency must be a positive integer')
+  if (
+    options.quoteTimeoutSeconds !== undefined &&
+    (!Number.isFinite(options.quoteTimeoutSeconds) || options.quoteTimeoutSeconds <= 0)
+  )
+    throw new FundingError('quoteTimeoutSeconds must be a positive number')
+  for (const token of [...options.tokens, ...options.payWith]) {
+    if (!Number.isSafeInteger(token.decimals) || token.decimals < 0 || token.decimals > 255)
+      throw new FundingError('Token decimals must be an integer from 0 to 255')
+  }
+}
+
+function optionsSnapshot(options: EvmPayWithOptions): EvmPayWithOptions {
+  return Object.freeze({
+    ...options,
+    payWith: Object.freeze([...options.payWith]),
+    routes: Object.freeze(options.routes.map(defineEvmRoute)),
+    tokens: Object.freeze([...options.tokens]),
+  })
 }

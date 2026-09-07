@@ -182,6 +182,100 @@ describe('evmPayWith', () => {
     expect(maximum).toBe(2)
   })
 
+  test('drops a quote that expires while another route is still quoting', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+    let funded = false
+    const expiredExecute = vi.fn()
+    const liveExecute = vi.fn(() => {
+      funded = true
+      return undefined
+    })
+    const source = evmPayWith({
+      tokens: [target],
+      payWith: [usdc],
+      routes: [
+        route({
+          name: 'expiring',
+          execute: expiredExecute,
+          quoteExactOutput: () => ({ amountIn: 1n, expiresAt: 1_767_225_601 }),
+        }),
+        route({
+          name: 'slow-live',
+          execute: liveExecute,
+          quoteExactOutput: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 1_500))
+            return { amountIn: 2n }
+          },
+        }),
+      ],
+      getClient: () => client,
+      readBalance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
+    })
+
+    const preparation = source.prepare(requirement, context)
+    await vi.advanceTimersByTimeAsync(1_500)
+    await expect(preparation).resolves.toMatchObject({ funding: { source: 'slow-live' } })
+    expect(expiredExecute).not.toHaveBeenCalled()
+    expect(liveExecute).toHaveBeenCalledOnce()
+    vi.useRealTimers()
+  })
+
+  test('times out one hung route and still tries queued routes', async () => {
+    vi.useFakeTimers()
+    let funded = false
+    const healthyExecute = vi.fn(() => {
+      funded = true
+      return undefined
+    })
+    const source = evmPayWith({
+      tokens: [target],
+      payWith: [usdc],
+      routes: [
+        route({ name: 'hung', supports: () => new Promise(() => undefined) }),
+        route({ name: 'healthy', execute: healthyExecute }),
+      ],
+      quoteConcurrency: 1,
+      quoteTimeoutSeconds: 1,
+      getClient: () => client,
+      readBalance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
+    })
+
+    const preparation = source.prepare(requirement, context)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await expect(preparation).resolves.toMatchObject({ funding: { source: 'healthy' } })
+    expect(healthyExecute).toHaveBeenCalledOnce()
+    vi.useRealTimers()
+  })
+
+  test('passes immutable parameters and quotes across route boundaries', async () => {
+    let funded = false
+    const quote = { amountIn: 50n }
+    const trustedRoute = route({
+      supports: (parameters) => {
+        expect(Object.isFrozen(parameters)).toBe(true)
+        expect(Object.isFrozen(parameters.tokenIn)).toBe(true)
+        return true
+      },
+      quoteExactOutput: () => quote,
+      execute: ({ quote: selected }) => {
+        expect(Object.isFrozen(selected)).toBe(true)
+        funded = true
+        return undefined
+      },
+    })
+    const source = evmPayWith({
+      tokens: [target],
+      payWith: [usdc],
+      routes: [trustedRoute],
+      getClient: () => client,
+      readBalance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
+    })
+
+    await expect(source.prepare(requirement, context)).resolves.toBeDefined()
+    expect(Object.isFrozen(source)).toBe(true)
+  })
+
   test('acquires only the target balance shortfall', async () => {
     let funded = false
     const quoteExactOutput = vi.fn(({ amountOut }) => ({ amountIn: amountOut }))
@@ -463,6 +557,7 @@ describe('evmPayWith', () => {
     [{ routes: [] }, 'At least one trusted route'],
     [{ quoteConcurrency: 0 }, 'quoteConcurrency must be a positive integer'],
     [{ quoteConcurrency: 1.5 }, 'quoteConcurrency must be a positive integer'],
+    [{ quoteTimeoutSeconds: 0 }, 'quoteTimeoutSeconds must be a positive number'],
   ])('validates option %#', (overrides, message) => {
     expect(() =>
       evmPayWith({
@@ -482,5 +577,22 @@ describe('evmPayWith', () => {
         ...overrides,
       }),
     ).toThrow(message)
+  })
+
+  test('rejects token metadata with unsafe decimals', () => {
+    const invalid = defineToken({
+      addresses: { 8453: targetAddress },
+      currency: 'USD',
+      decimals: 256,
+      symbol: 'INVALID',
+    })
+    expect(() =>
+      evmPayWith({
+        tokens: [invalid],
+        payWith: [usdc],
+        routes: [route()],
+        getClient: () => client,
+      }),
+    ).toThrow('Token decimals must be an integer')
   })
 })
