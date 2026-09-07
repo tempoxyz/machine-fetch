@@ -1,5 +1,12 @@
 import { describe, expect, test, vi } from 'vitest'
-import { machineFetch, type PaymentClient, type PaymentRequirement } from './index.js'
+import {
+  createPaymentPlan,
+  executePaymentPlan,
+  machineFetch,
+  type PaymentClient,
+  type PaymentRequirement,
+} from './index.js'
+import { resolvePolicy } from './policy.js'
 
 const requirement: PaymentRequirement = {
   protocol: 'x402',
@@ -172,5 +179,23 @@ describe('machineFetch', () => {
     expect(fetcher.raw).toBe(raw)
     fetcher.dispose()
     expect(dispose).toHaveBeenCalledOnce()
+  })
+})
+
+describe('payment plans', () => {
+  test('makes direct and source control flow explicit before execution', async () => {
+    const policy = resolvePolicy({ maxPayment: 100_000n })
+    const direct = await createPaymentPlan(requirement, { policy })
+    expect(direct).toEqual({ kind: 'direct', requirement, policy })
+    await expect(executePaymentPlan(direct)).resolves.toBeUndefined()
+
+    const prepare = vi.fn(() => undefined)
+    const source = { name: 'wallet', prepare }
+    const planned = await createPaymentPlan(requirement, { policy, sources: [source] })
+    expect(planned).toEqual({ kind: 'source', requirement, policy, source })
+    expect(prepare).not.toHaveBeenCalled()
+
+    await executePaymentPlan(planned)
+    expect(prepare).toHaveBeenCalledWith(requirement, { policy })
   })
 })

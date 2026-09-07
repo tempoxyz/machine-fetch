@@ -124,6 +124,64 @@ describe('evmPayWith', () => {
     expect(result).toMatchObject({ funding: { status: 'acquired', reference: '0xtx' } })
   })
 
+  test('isolates route failures and uses another valid quote', async () => {
+    let funded = false
+    const execute = vi.fn(() => {
+      funded = true
+      return undefined
+    })
+    const source = evmPayWith({
+      tokens: [target],
+      payWith: [usdc],
+      routes: [
+        route({ name: 'offline', quoteExactOutput: () => Promise.reject(new Error('offline')) }),
+        route({ name: 'working', execute }),
+      ],
+      getClient: () => client,
+      readBalance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
+    })
+
+    await expect(source.prepare(requirement, context)).resolves.toMatchObject({
+      funding: { source: 'working' },
+    })
+    expect(execute).toHaveBeenCalledOnce()
+  })
+
+  test('bounds concurrent route quotes', async () => {
+    let active = 0
+    let maximum = 0
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const routes = Array.from({ length: 5 }, (_, index) =>
+      route({
+        name: `route-${index}`,
+        async quoteExactOutput() {
+          active++
+          maximum = Math.max(maximum, active)
+          await gate
+          active--
+          return { amountIn: 50n }
+        },
+      }),
+    )
+    const source = evmPayWith({
+      tokens: [target],
+      payWith: [usdc],
+      routes,
+      quoteConcurrency: 2,
+      getClient: () => client,
+      readBalance: ({ token }) => (token.address === targetAddress ? 0n : 1_000n),
+    })
+
+    const preparation = source.prepare(requirement, context)
+    await vi.waitFor(() => expect(maximum).toBe(2))
+    release()
+    await expect(preparation).rejects.toThrow('without acquiring')
+    expect(maximum).toBe(2)
+  })
+
   test('acquires only the target balance shortfall', async () => {
     let funded = false
     const quoteExactOutput = vi.fn(({ amountOut }) => ({ amountIn: amountOut }))
@@ -403,6 +461,8 @@ describe('evmPayWith', () => {
     [{ tokens: [] }, 'At least one payment token'],
     [{ payWith: [] }, 'At least one source token'],
     [{ routes: [] }, 'At least one trusted route'],
+    [{ quoteConcurrency: 0 }, 'quoteConcurrency must be a positive integer'],
+    [{ quoteConcurrency: 1.5 }, 'quoteConcurrency must be a positive integer'],
   ])('validates option %#', (overrides, message) => {
     expect(() =>
       evmPayWith({
