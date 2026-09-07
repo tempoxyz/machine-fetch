@@ -110,19 +110,19 @@
     }
   },
   "devDependencies": {
-    "@biomejs/biome": "2.5.11",
+    "@biomejs/biome": "2.5.12",
     "@changesets/cli": "^3.0.0",
     "@modelcontextprotocol/sdk": "1.30.0",
-    "@types/node": "^24.0.0",
-    "@vitest/coverage-v8": "4.1.11",
-    "@x402/core": "2.24.0",
-    "@x402/evm": "2.24.0",
-    "@x402/fetch": "2.24.0",
+    "@types/node": "^26.4.1",
+    "@vitest/coverage-v8": "5.0.0",
+    "@x402/core": "2.25.0",
+    "@x402/evm": "2.25.0",
+    "@x402/fetch": "2.25.0",
     "mppx": "https://pkg.pr.new/mppx@863",
     "pkg-pr-new": "0.0.88",
     "typescript": "7.0.2",
     "viem": "2.56.3",
-    "vitest": "4.1.11"
+    "vitest": "5.0.0"
   },
   "packageManager": "pnpm@10.22.0"
 }
