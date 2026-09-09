@@ -38,4 +38,24 @@ describe('immutableSnapshot', () => {
     expect(Object.hasOwn(snapshot, 'accessor')).toBe(false)
     expect(Object.isFrozen(snapshot)).toBe(true)
   })
+
+  test.each([
+    ['ordinary', JSON.parse('{"__proto__":{"inherited":true}}')],
+    [
+      'null-prototype',
+      Object.assign(
+        Object.create(null) as Record<string, unknown>,
+        JSON.parse('{"__proto__":{"inherited":true}}'),
+      ),
+    ],
+  ])('copies __proto__ as data on an %s record', (_name, input) => {
+    const snapshot = immutableSnapshot(input) as Record<string, unknown>
+
+    expect(Object.getPrototypeOf(snapshot)).toBe(Object.getPrototypeOf(input))
+    expect(Object.hasOwn(snapshot, '__proto__')).toBe(true)
+    expect(Object.getOwnPropertyDescriptor(snapshot, '__proto__')?.value).toEqual({
+      inherited: true,
+    })
+    expect(snapshot.inherited).toBeUndefined()
+  })
 })

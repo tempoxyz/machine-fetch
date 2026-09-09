@@ -373,8 +373,12 @@ describe('relayPayWith', () => {
   })
 
   test.each([
+    ['missing result', undefined],
+    ['null result', null],
+    ['primitive result', true],
     ['status', { reference: 'fill', status: 'pending' }],
     ['reference', { reference: '', status: 'confirmed' }],
+    ['blank reference', { reference: ' ', status: 'confirmed' }],
   ])('rejects execution without confirmed %s', async (_field, result) => {
     const relay = relayPayWith({
       source: sourceAccount,

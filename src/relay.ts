@@ -159,14 +159,14 @@ export function relayPayWith(options: RelayPayWithOptions): PaymentSource {
 
         let result: RelayExecutionResult
         try {
-          result = await selected.provider.execute(
+          const candidate: unknown = await selected.provider.execute(
             Object.freeze({ quote: selected.quote, request }),
           )
+          if (!validExecutionResult(candidate)) throw new Error('Invalid relay execution result')
+          result = candidate
         } catch {
           throw new RelayReconciliationError(operationId)
         }
-        if (result.status !== 'confirmed' || !result.reference)
-          throw new RelayReconciliationError(operationId)
         let fundedBalance: bigint
         try {
           fundedBalance = await readBalance(options.readDestinationBalance, destination)
@@ -193,6 +193,18 @@ export function relayPayWith(options: RelayPayWithOptions): PaymentSource {
       })
     },
   })
+}
+
+function validExecutionResult(result: unknown): result is RelayExecutionResult {
+  return (
+    typeof result === 'object' &&
+    result !== null &&
+    'status' in result &&
+    result.status === 'confirmed' &&
+    'reference' in result &&
+    typeof result.reference === 'string' &&
+    result.reference.trim().length > 0
+  )
 }
 
 function validQuote(

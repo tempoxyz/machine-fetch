@@ -1,7 +1,7 @@
 import type { Client } from 'viem'
 import { type Account, type Address, type Chain, erc20Abi, getAddress, type Transport } from 'viem'
 import { readContract } from 'viem/actions'
-import type { Token } from 'viem/tokens'
+import { defineToken, type Token } from 'viem/tokens'
 import { FundingError, InsufficientFundsError, NoRouteError } from './errors.js'
 import type {
   MaybePromise,
@@ -106,7 +106,13 @@ type Candidate = Readonly<{
 
 /** Creates a stable, frozen snapshot of a caller-owned route. */
 export function defineEvmRoute<const route extends EvmRoute>(route: route): route {
-  return Object.freeze({ ...route }) as route
+  return Object.freeze({
+    ...route,
+    name: route.name,
+    execute: route.execute.bind(route),
+    quoteExactOutput: route.quoteExactOutput.bind(route),
+    supports: route.supports.bind(route),
+  }) as route
 }
 
 /** Creates a source that acquires exact EVM payment assets through caller-trusted routes. */
@@ -225,7 +231,8 @@ async function prepare(
     })
   ).filter((candidate): candidate is Candidate => candidate !== undefined)
   const selected = candidates.filter(isLiveCandidate).sort(compareCandidates)[0]
-  if (!selected) throw new NoRouteError('No trusted route can acquire the required payment asset')
+  if (!selected || operationDeadline <= nowSeconds())
+    throw new NoRouteError('No trusted route can acquire the required payment asset')
 
   const deadline = Math.min(operationDeadline, selected.quote.expiresAt ?? Number.POSITIVE_INFINITY)
   const result = await selected.route.execute(
@@ -417,8 +424,21 @@ function validateOptions(options: EvmPayWithOptions): void {
 function optionsSnapshot(options: EvmPayWithOptions): EvmPayWithOptions {
   return Object.freeze({
     ...options,
-    payWith: Object.freeze([...options.payWith]),
+    payWith: Object.freeze(options.payWith.map(tokenSnapshot)),
     routes: Object.freeze(options.routes.map(defineEvmRoute)),
-    tokens: Object.freeze([...options.tokens]),
+    tokens: Object.freeze(options.tokens.map(tokenSnapshot)),
   })
+}
+
+function tokenSnapshot(token: Token): Token {
+  return Object.freeze(
+    defineToken({
+      addresses: Object.freeze({ ...token.addresses }),
+      currency: token.currency,
+      decimals: token.decimals,
+      name: token.name,
+      popular: token.popular,
+      symbol: token.symbol,
+    }),
+  ) as unknown as Token
 }

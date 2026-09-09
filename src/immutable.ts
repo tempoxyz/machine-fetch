@@ -15,7 +15,7 @@ function snapshot<value>(input: value, seen: WeakMap<object, unknown>): value {
     return Object.freeze(copy) as value
   }
 
-  const copy: Record<PropertyKey, unknown> = {}
+  const copy = Object.create(Object.getPrototypeOf(input)) as Record<PropertyKey, unknown>
   seen.set(input, copy)
   const descriptors = Object.getOwnPropertyDescriptors(input) as Record<
     PropertyKey,
@@ -23,7 +23,13 @@ function snapshot<value>(input: value, seen: WeakMap<object, unknown>): value {
   >
   for (const key of Reflect.ownKeys(descriptors)) {
     const descriptor = descriptors[key] as PropertyDescriptor
-    if (descriptor.enumerable && 'value' in descriptor) copy[key] = snapshot(descriptor.value, seen)
+    if (descriptor.enumerable && 'value' in descriptor)
+      Object.defineProperty(copy, key, {
+        configurable: true,
+        enumerable: true,
+        value: snapshot(descriptor.value, seen),
+        writable: true,
+      })
   }
   return Object.freeze(copy) as value
 }

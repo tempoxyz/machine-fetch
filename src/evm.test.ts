@@ -1,6 +1,6 @@
 import type { Address } from 'viem'
 import { readContract } from 'viem/actions'
-import { defineToken } from 'viem/tokens'
+import { defineToken, type Token } from 'viem/tokens'
 import { describe, expect, test, vi } from 'vitest'
 import { FundingError, InsufficientFundsError, NoRouteError } from './errors.js'
 import { defineEvmRoute, type EvmClient, type EvmRoute, evmPayWith } from './evm.js'
@@ -246,6 +246,112 @@ describe('evmPayWith', () => {
     await expect(preparation).resolves.toMatchObject({ funding: { source: 'healthy' } })
     expect(healthyExecute).toHaveBeenCalledOnce()
     vi.useRealTimers()
+  })
+
+  test('does not execute after quote collection exhausts the funding deadline', async () => {
+    vi.useFakeTimers()
+    const execute = vi.fn()
+    const source = evmPayWith({
+      tokens: [target],
+      payWith: [usdc],
+      routes: [
+        route({ execute }),
+        route({ name: 'hung', supports: () => new Promise(() => undefined) }),
+      ],
+      getClient: () => client,
+      readBalance: ({ token }) => (token.address === targetAddress ? 0n : 1_000n),
+    })
+
+    const preparation = source.prepare(requirement, {
+      policy: { ...context.policy, deadlineSeconds: 1 },
+    })
+    const rejection = expect(preparation).rejects.toThrow(NoRouteError)
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    await rejection
+    expect(execute).not.toHaveBeenCalled()
+    vi.useRealTimers()
+  })
+
+  test('supports routes implemented with prototype methods', async () => {
+    let funded = false
+    class PrototypeRoute implements EvmRoute {
+      readonly name = 'prototype-route'
+
+      supports() {
+        return true
+      }
+
+      quoteExactOutput() {
+        return { amountIn: 50n }
+      }
+
+      execute() {
+        funded = true
+        return undefined
+      }
+    }
+    const source = evmPayWith({
+      tokens: [target],
+      payWith: [usdc],
+      routes: [new PrototypeRoute()],
+      getClient: () => client,
+      readBalance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
+    })
+
+    await expect(source.prepare(requirement, context)).resolves.toMatchObject({
+      funding: { source: 'prototype-route' },
+    })
+  })
+
+  test('snapshots configured token metadata and addresses', async () => {
+    const mutableTarget = {
+      addresses: { 8453: targetAddress },
+      currency: 'USD',
+      decimals: 6,
+      name: undefined,
+      popular: undefined,
+      symbol: 'USDT',
+    } as unknown as Token
+    const mutableInput = {
+      addresses: { 8453: usdcAddress },
+      currency: 'USD',
+      decimals: 6,
+      name: undefined,
+      popular: undefined,
+      symbol: 'USDC',
+    } as unknown as Token
+    let funded = false
+    const source = evmPayWith({
+      tokens: [mutableTarget],
+      payWith: [mutableInput],
+      routes: [
+        route({
+          execute: () => {
+            funded = true
+            return undefined
+          },
+        }),
+      ],
+      getClient: () => client,
+      readBalance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
+    })
+
+    mutableTarget.addresses[8453] = eurcAddress
+    mutableTarget.currency = 'EUR'
+    mutableTarget.decimals = 18
+    mutableInput.addresses[8453] = daiAddress
+    mutableInput.currency = 'EUR'
+    mutableInput.decimals = 18
+
+    expect(source.resolve?.(requirement)).toMatchObject({
+      asset: targetAddress,
+      currency: 'USD',
+      decimals: 6,
+    })
+    await expect(source.prepare(requirement, context)).resolves.toMatchObject({
+      funding: { assetIn: usdcAddress, source: 'dex' },
+    })
   })
 
   test('passes immutable parameters and quotes across route boundaries', async () => {
