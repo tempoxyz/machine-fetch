@@ -1,4 +1,9 @@
-<h1 align="center">machine-fetch</h1>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/machine-fetch-wordmark-dark.png">
+    <img src="./docs/assets/machine-fetch-wordmark-light.png" alt="Machine Fetch" width="408">
+  </picture>
+</h1>
 
 <p align="center"><b>A programmable Fetch wrapper for machine-paid APIs.</b></p>
 
@@ -169,16 +174,18 @@ providers; `relayProtocol()` is the included Relay Protocol adapter.
 const source = relayPayWith({
   source: tempoOusd({ account: tempoAccount.address, asset: ousd }),
   destination: baseUsd(baseAccount.address),
-  providers: [relayProtocol({ executeQuote })],
+  providers: [relayProtocol({ executeQuoteAndWait })],
   readDestinationBalance,
 })
 ```
 
-Relay quotes are attempted independently with concurrency four by default. Invalid or failed quotes
-are isolated, the cheapest valid quote executes once, and the destination balance is independently
-verified before credential creation. A timeout after submission is ambiguous; reconcile its stable
-operation ID before retrying. `executeQuote` is deliberately required because it controls wallet
-signing and is the application's explicit Relay Protocol trust boundary.
+Relay quotes are attempted independently with concurrency four and a ten-second per-provider
+timeout by default. Invalid, expired, timed-out, or failed quotes are isolated; the cheapest live
+quote executes once, and the destination balance is independently verified before credential
+creation. A timeout after submission is ambiguous; reconcile its stable operation ID before
+retrying. `executeQuoteAndWait` is deliberately required because it controls
+wallet signing, step submission, and terminal status confirmation; it is the application's explicit
+Relay Protocol trust boundary.
 
 See the complete flows for an [existing x402 client](./examples/cross-chain-x402.ts) and an
 [Mppx client speaking x402](./examples/cross-chain-mppx.ts).
@@ -199,6 +206,9 @@ export default defineConfig({
 ```bash
 mppx --config ./mppx.config.ts https://api.example.com/base-usdc-resource
 ```
+
+The direct Mppx integration supports `mppx@0.9.1`; CLI lifecycle extensions require an Mppx release
+whose `defineConfig` supports `extensions`.
 
 Mppx keeps challenge selection, accounts, signing, sessions, output, and exit behavior. The
 extension applies machine-fetch policy and prepares Base USDC immediately before Mppx signs the

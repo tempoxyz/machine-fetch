@@ -1,5 +1,22 @@
 packages:
   - .
 
+supportedArchitectures:
+  os:
+    - current
+    - linux
+  cpu:
+    - current
+    - x64
+
+minimumReleaseAge: 20160
+
 minimumReleaseAgeExclude:
-  - mppx@0.9.2
+  - "@biomejs/*"
+  - "@x402/core@2.24.0"
+  - "@x402/evm@2.24.0"
+  - "@x402/fetch@2.24.0"
+  - mppx@0.9.1 || 0.9.2
+  - ox@0.14.44
+  - qs@6.16.0
+  - viem@2.56.3

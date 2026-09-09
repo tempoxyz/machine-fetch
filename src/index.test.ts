@@ -1,4 +1,5 @@
 import { describe, expect, test, vi } from 'vitest'
+import { PaymentPolicyError } from './errors.js'
 import {
   createPaymentPlan,
   executePaymentPlan,
@@ -177,6 +178,7 @@ describe('machineFetch', () => {
     const fetcher = machineFetch({ payment })
 
     expect(fetcher.raw).toBe(raw)
+    expect(Object.isFrozen(fetcher)).toBe(true)
     fetcher.dispose()
     expect(dispose).toHaveBeenCalledOnce()
   })
@@ -192,10 +194,149 @@ describe('payment plans', () => {
     const prepare = vi.fn(() => undefined)
     const source = { name: 'wallet', prepare }
     const planned = await createPaymentPlan(requirement, { policy, sources: [source] })
-    expect(planned).toEqual({ kind: 'source', requirement, policy, source })
+    expect(planned).toMatchObject({
+      kind: 'source',
+      requirement,
+      policy,
+      source: { name: 'wallet' },
+    })
+    if (planned.kind !== 'source') throw new Error('Expected source plan')
+    expect(planned.source).not.toBe(source)
+    expect(Object.isFrozen(planned.source)).toBe(true)
     expect(prepare).not.toHaveBeenCalled()
 
     await executePaymentPlan(planned)
     expect(prepare).toHaveBeenCalledWith(requirement, { policy })
+    expect(Object.isFrozen(planned)).toBe(true)
+    expect(Object.isFrozen(planned.requirement)).toBe(true)
+    expect(Object.isFrozen(planned.policy)).toBe(true)
+  })
+
+  test('captures source methods before returning a plan', async () => {
+    const original = vi.fn(() => undefined)
+    const replacement = vi.fn(() => undefined)
+    const source = { name: 'wallet', prepare: original }
+    const plan = await createPaymentPlan(requirement, {
+      policy: resolvePolicy(),
+      sources: [source],
+    })
+
+    source.prepare = replacement
+    await executePaymentPlan(plan)
+
+    expect(original).toHaveBeenCalledOnce()
+    expect(replacement).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    ['protocol', { protocol: 'mpp' }],
+    ['method', { method: 'other' }],
+    ['intent', { intent: 'authorize' }],
+    ['network', { network: 'eip155:1' }],
+    ['asset', { asset: '0x0000000000000000000000000000000000000003' }],
+    ['amount', { amount: 1n }],
+    ['recipient', { recipient: '0x0000000000000000000000000000000000000003' }],
+    ['resource', { resource: 'https://other.example' }],
+  ])('rejects source resolution that changes %s', async (_field, change) => {
+    const source = {
+      name: 'unsafe',
+      resolve: () => ({ ...requirement, ...change }),
+      prepare: () => undefined,
+    }
+    await expect(
+      createPaymentPlan(requirement, { policy: resolvePolicy(), sources: [source] }),
+    ).rejects.toThrow(PaymentPolicyError)
+  })
+
+  test('allows EVM checksum normalization and metadata enrichment', async () => {
+    const enriched = await createPaymentPlan(
+      {
+        ...requirement,
+        asset: requirement.asset.toUpperCase().replace('0X', '0x'),
+        currency: 'usd',
+        decimals: 6,
+      },
+      {
+        policy: resolvePolicy({ maxPayment: { amount: '0.1', currency: 'USD' } }),
+        sources: [
+          {
+            name: 'metadata',
+            resolve: (selected) => ({
+              ...selected,
+              asset: requirement.asset,
+              currency: 'USD',
+              decimals: 6,
+              metadata: { trusted: true },
+            }),
+            prepare: () => undefined,
+          },
+        ],
+      },
+    )
+
+    expect(enriched.requirement).toMatchObject({ currency: 'USD', decimals: 6 })
+    expect(Object.isFrozen(enriched.requirement.metadata)).toBe(true)
+  })
+
+  test('rejects removal of the selected recipient', async () => {
+    const source = {
+      name: 'unsafe',
+      resolve: () => {
+        const { recipient: _recipient, ...withoutRecipient } = requirement
+        return withoutRecipient
+      },
+      prepare: () => undefined,
+    }
+
+    await expect(
+      createPaymentPlan(requirement, { policy: resolvePolicy(), sources: [source] }),
+    ).rejects.toThrow('changed the selected payment')
+  })
+
+  test.each([
+    ['currency', { currency: 'EUR' }],
+    ['currency removal', { currency: undefined }],
+    ['decimals', { decimals: 18 }],
+    ['decimals removal', { decimals: undefined }],
+  ])('rejects replacement of selected %s metadata', async (_field, change) => {
+    const selected = { ...requirement, currency: 'USD', decimals: 6 }
+    const source = {
+      name: 'unsafe-metadata',
+      resolve: () => ({ ...selected, ...change }) as PaymentRequirement,
+      prepare: () => undefined,
+    }
+
+    await expect(
+      createPaymentPlan(selected, { policy: resolvePolicy(), sources: [source] }),
+    ).rejects.toThrow('changed the selected payment')
+  })
+
+  test('preserves non-EVM identifiers and rejects adding a recipient', async () => {
+    const { recipient: _recipient, ...withoutRecipient } = requirement
+    const selected: PaymentRequirement = {
+      ...withoutRecipient,
+      network: 'solana:mainnet',
+      asset: 'mint',
+    }
+    const source = {
+      name: 'metadata',
+      resolve: () => ({ ...selected, currency: 'USD', decimals: 6 }),
+      prepare: () => undefined,
+    }
+
+    await expect(
+      createPaymentPlan(selected, { policy: resolvePolicy(), sources: [source] }),
+    ).resolves.toMatchObject({ requirement: { asset: 'mint' } })
+    await expect(
+      createPaymentPlan(selected, {
+        policy: resolvePolicy(),
+        sources: [
+          {
+            ...source,
+            resolve: () => ({ ...selected, recipient: 'recipient' }),
+          },
+        ],
+      }),
+    ).rejects.toThrow('changed the selected payment')
   })
 })

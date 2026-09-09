@@ -6,13 +6,14 @@ const baseUsdc = usdc.addresses[base.id] as Address
 
 /** Returns Base USDC metadata without enabling any route or provider. */
 export function baseUsdcToken(): Token {
-  return defineToken({
-    addresses: { [base.id]: getAddress(baseUsdc) },
+  const token = defineToken({
+    addresses: Object.freeze({ [base.id]: getAddress(baseUsdc) }),
     currency: 'USD',
     decimals: 6,
     name: 'USD Coin',
     symbol: 'USDC',
   })
+  return Object.freeze(token)
 }
 
 /** Canonical metadata for one account-held asset used by a relay provider. */
@@ -28,26 +29,26 @@ export type FundingAccount = Readonly<{
 /** Creates the explicit Tempo OUSD side of a relay operation. */
 export function tempoOusd(options: Readonly<{ account: Address; asset: Address }>): FundingAccount {
   const chainId = 4217
-  return {
+  return Object.freeze({
     account: getAddress(options.account),
     asset: getAddress(options.asset),
     chainId,
     currency: 'USD',
     decimals: 6,
     network: `eip155:${chainId}`,
-  }
+  })
 }
 
 /** Creates the canonical Base USDC side of a relay operation. */
 export function baseUsd(account: Address): FundingAccount {
   const token = baseUsdcToken()
   const asset = token.addresses[base.id] as Address
-  return {
+  return Object.freeze({
     account: getAddress(account),
     asset: getAddress(asset),
     chainId: base.id,
     currency: 'USD',
     decimals: token.decimals,
     network: `eip155:${base.id}`,
-  }
+  })
 }

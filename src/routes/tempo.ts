@@ -20,10 +20,14 @@ export type TempoStablecoinDexOptions = Readonly<{
  * unnecessary because the source supplies credential context immediately before signing.
  */
 export function tempoStablecoinDex(options: TempoStablecoinDexOptions = {}): PaymentSource {
-  const tokenIn = (options.payWith ?? [pathUsd, tempoUsdc]).map((token) => getAddress(token))
-  const tokens = new Set((options.tokens ?? [pathUsd, tempoUsdc]).map((token) => getAddress(token)))
+  const tokenIn = Object.freeze(
+    (options.payWith ?? [pathUsd, tempoUsdc]).map((token) => getAddress(token)),
+  )
+  const tokens = Object.freeze(
+    (options.tokens ?? [pathUsd, tempoUsdc]).map((token) => getAddress(token)),
+  )
   const network = `eip155:${tempo.id}`
-  return {
+  return Object.freeze({
     name: 'tempo-stablecoin-dex',
     resolve(requirement) {
       if (
@@ -31,20 +35,25 @@ export function tempoStablecoinDex(options: TempoStablecoinDexOptions = {}): Pay
         requirement.method !== 'tempo' ||
         requirement.network !== network ||
         !isAddress(requirement.asset) ||
-        !tokens.has(getAddress(requirement.asset))
+        !tokens.includes(getAddress(requirement.asset))
       )
         return undefined
-      return { ...requirement, asset: getAddress(requirement.asset), currency: 'USD', decimals: 6 }
+      return Object.freeze({
+        ...requirement,
+        asset: getAddress(requirement.asset),
+        currency: 'USD',
+        decimals: 6,
+      })
     },
     prepare(_requirement, { policy }) {
-      return {
-        context: {
-          autoSwap: {
+      return Object.freeze({
+        context: Object.freeze({
+          autoSwap: Object.freeze({
             tokenIn,
             slippage: policy.maxSlippageBps / 100,
-          },
-        },
-      }
+          }),
+        }),
+      })
     },
-  }
+  })
 }

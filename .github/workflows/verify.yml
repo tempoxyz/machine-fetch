@@ -49,3 +49,16 @@ jobs:
 
       - name: Check package contents
         run: npm pack --dry-run
+
+      - name: Check minimum Mppx peer
+        shell: bash
+        run: |
+          package_dir="$(mktemp -d)"
+          package_tarball="$(npm pack --pack-destination "$package_dir" --silent)"
+          consumer_dir="$(mktemp -d)"
+          cd "$consumer_dir"
+          npm init --yes >/dev/null
+          npm install --ignore-scripts "$package_dir/$package_tarball" mppx@0.9.1 viem@2.54.0 @modelcontextprotocol/sdk@1.30.0 typescript@7.0.2 @types/node@24 >/dev/null
+          node --input-type=module --eval "await import('machine-fetch/mppx')"
+          cp "$OLDPWD/.github/fixtures/minimum-mppx-peer.ts" ./minimum-mppx-peer.ts
+          npm exec tsc -- --noEmit --strict --target ES2022 --module NodeNext --moduleResolution NodeNext minimum-mppx-peer.ts

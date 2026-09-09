@@ -14,10 +14,14 @@ describe('funding presets', () => {
     expect(token.currency).toBe('USD')
     expect(token.decimals).toBe(6)
     expect(token.symbol).toBe('USDC')
+    expect(Object.isFrozen(token)).toBe(true)
+    expect(Object.isFrozen(token.addresses)).toBe(true)
   })
 
   test('defines explicit Tempo OUSD and Base USDC accounts', () => {
-    expect(tempoOusd({ account, asset: ousd })).toEqual({
+    const tempoAccount = tempoOusd({ account, asset: ousd })
+    const baseAccount = baseUsd(account)
+    expect(tempoAccount).toEqual({
       account,
       asset: ousd,
       chainId: 4217,
@@ -25,7 +29,7 @@ describe('funding presets', () => {
       decimals: 6,
       network: 'eip155:4217',
     })
-    expect(baseUsd(account)).toMatchObject({
+    expect(baseAccount).toMatchObject({
       account,
       asset: usdc.addresses[base.id],
       chainId: base.id,
@@ -33,5 +37,7 @@ describe('funding presets', () => {
       decimals: 6,
       network: `eip155:${base.id}`,
     })
+    expect(Object.isFrozen(tempoAccount)).toBe(true)
+    expect(Object.isFrozen(baseAccount)).toBe(true)
   })
 })
