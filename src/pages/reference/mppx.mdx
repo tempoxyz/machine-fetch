@@ -7,7 +7,7 @@ showSearch: false
 
 ## `mppxFetch`
 
-Creates a paid Fetch function from Mppx methods plus machine-fetch sources and policy. Global Fetch polyfilling is disabled.
+Creates a paid Fetch function from Mppx methods plus machine-fetch funders and policy. Global Fetch polyfilling is disabled.
 
 ```ts
 import { mppxFetch } from 'machine-fetch/mppx'
@@ -15,12 +15,12 @@ import { tempo } from 'mppx/client'
 
 const fetchPaid = mppxFetch({
   methods: [tempo({ account })],
-  sources, // [!code hl]
+  funders, // [!code hl]
   policy: { maxPayment: 100_000n }, // [!code hl]
 })
 ```
 
-`MppxFetchOptions<methods, transport>` accepts Mppx create-time configuration except `onChallenge` and `polyfill`, plus machine-fetch `sources`, `policy`, and `onEvent`.
+`MppxFetchOptions<methods, transport>` accepts Mppx create-time configuration except `onChallenge` and `polyfill`, plus machine-fetch `funders`, `policy`, and `onEvent`.
 
 ## `fromMppx`
 
@@ -48,16 +48,16 @@ import * as MachineFetch from 'machine-fetch/mppx'
 export default defineConfig({
   extensions: [
     MachineFetch.extension({
-      sources: [source],
+      funders: [source],
       policy: { maxPayment: { amount: '0.25', currency: 'USD' } },
     }),
   ],
 })
 ```
 
-The extension runs after challenge selection and optional user confirmation. Existing object credential context is shallow-merged with prepared source context. Source fields win. Use `composeCredentialContext(current, prepared)` for non-object or method-specific composition.
+The extension runs after challenge selection and optional user confirmation. Existing object credential context is shallow-merged with prepared funder context. Funder fields win. Use `compose(current, prepared)` for non-object or method-specific composition.
 
-## `normalizeMppxChallenge`
+## `mppxRequirement`
 
 Converts a selected native MPP or Mppx-translated x402 Challenge into the common immutable `PaymentRequirement`. Unsupported native request shapes throw `TypeError`.
 

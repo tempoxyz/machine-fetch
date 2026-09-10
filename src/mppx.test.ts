@@ -2,7 +2,7 @@ import { Challenge, Credential, Method, z } from 'mppx'
 import { Mppx } from 'mppx/client'
 import { Types as X402 } from 'mppx/x402'
 import { describe, expect, test, vi } from 'vitest'
-import { extension, fromMppx, mppxFetch, normalizeMppxChallenge } from './mppx.js'
+import { extension, fromMppx, mppxFetch, mppxRequirement } from './mppx.js'
 
 const paymentMethod = Method.toClient(
   Method.from({
@@ -55,7 +55,7 @@ describe('fromMppx', () => {
       mppxFetch({
         methods: [paymentMethod],
         fetch: raw,
-        sources: [],
+        funders: [],
         onEvent: () => undefined,
       }).raw,
     ).toBe(raw)
@@ -141,7 +141,6 @@ describe('extension', () => {
     const events: string[] = []
     const prepare = vi.fn(() => ({
       funding: {
-        source: 'tempo-base-relay',
         status: 'acquired' as const,
         network: 'eip155:8453',
         assetOut: '0x0000000000000000000000000000000000000001',
@@ -149,7 +148,7 @@ describe('extension', () => {
       },
     }))
     const cliExtension = extension({
-      sources: [{ name: 'tempo-base-relay', prepare }],
+      funders: [{ name: 'tempo-base-relay', prepare }],
       policy: { maxPayment: 100000n },
       onEvent(event) {
         events.push(event.type)
@@ -178,7 +177,7 @@ describe('extension', () => {
     [{ context: { source: 'relay' } }, { credentialContext: { source: 'relay' } }],
   ])('maps preparation context to Mppx credential context', async (preparation, expected) => {
     const cliExtension = extension({
-      sources: [{ name: 'source', prepare: () => preparation }],
+      funders: [{ name: 'source', prepare: () => preparation }],
     })
     await expect(cliExtension.preparePayment({ challenge: paymentChallenge })).resolves.toEqual(
       expected,
@@ -187,7 +186,7 @@ describe('extension', () => {
 
   test('preserves existing object credential context', async () => {
     const cliExtension = extension({
-      sources: [{ name: 'source', prepare: () => ({ context: { source: 'relay' } }) }],
+      funders: [{ name: 'source', prepare: () => ({ context: { source: 'relay' } }) }],
     })
 
     await expect(
@@ -202,7 +201,7 @@ describe('extension', () => {
 
   test('preserves existing context when a source explicitly returns no context', async () => {
     const cliExtension = extension({
-      sources: [{ name: 'source', prepare: () => ({ context: undefined }) }],
+      funders: [{ name: 'source', prepare: () => ({ context: undefined }) }],
     })
 
     await expect(
@@ -214,10 +213,10 @@ describe('extension', () => {
   })
 
   test('supports explicit credential context composition', async () => {
-    const composeCredentialContext = vi.fn((current, prepared) => [current, prepared])
+    const compose = vi.fn((current, prepared) => [current, prepared])
     const cliExtension = extension({
-      composeCredentialContext,
-      sources: [{ name: 'source', prepare: () => ({ context: 'relay' }) }],
+      compose,
+      funders: [{ name: 'source', prepare: () => ({ context: 'relay' }) }],
     })
 
     await expect(
@@ -226,12 +225,12 @@ describe('extension', () => {
         credentialContext: 'method',
       }),
     ).resolves.toEqual({ credentialContext: ['method', 'relay'] })
-    expect(composeCredentialContext).toHaveBeenCalledWith('method', 'relay')
+    expect(compose).toHaveBeenCalledWith('method', 'relay')
   })
 
   test('rejects ambiguous non-object context composition', async () => {
     const cliExtension = extension({
-      sources: [{ name: 'source', prepare: () => ({ context: 'relay' }) }],
+      funders: [{ name: 'source', prepare: () => ({ context: 'relay' }) }],
     })
 
     await expect(
@@ -239,13 +238,13 @@ describe('extension', () => {
         challenge: paymentChallenge,
         credentialContext: 'method',
       }),
-    ).rejects.toThrow('Provide composeCredentialContext')
+    ).rejects.toThrow('Provide compose')
   })
 
   test('rejects policy violations before a source runs', async () => {
     const prepare = vi.fn()
     const cliExtension = extension({
-      sources: [{ name: 'source', prepare }],
+      funders: [{ name: 'source', prepare }],
       policy: { maxPayment: 99999n },
     })
 
@@ -256,7 +255,7 @@ describe('extension', () => {
   })
 })
 
-describe('normalizeMppxChallenge', () => {
+describe('mppxRequirement', () => {
   test.each([
     [42431, 'eip155:42431'],
     [42431n, 'eip155:42431'],
@@ -264,7 +263,7 @@ describe('normalizeMppxChallenge', () => {
     ['invalid', 'mpp:tempo'],
   ])('normalizes a native chain identifier %s', (chainId, network) => {
     expect(
-      normalizeMppxChallenge(
+      mppxRequirement(
         challenge({
           method: 'tempo',
           request: {
@@ -280,7 +279,7 @@ describe('normalizeMppxChallenge', () => {
 
   test('prefers explicit network and top-level metadata', () => {
     expect(
-      normalizeMppxChallenge(
+      mppxRequirement(
         challenge({
           request: {
             amount: '25',
@@ -297,7 +296,7 @@ describe('normalizeMppxChallenge', () => {
 
   test('normalizes non-chain MPP methods', () => {
     expect(
-      normalizeMppxChallenge(
+      mppxRequirement(
         challenge({
           method: 'stripe',
           request: {
@@ -312,7 +311,7 @@ describe('normalizeMppxChallenge', () => {
 
   test('uses Mppx x402 constants and schema', () => {
     expect(
-      normalizeMppxChallenge(
+      mppxRequirement(
         challenge({
           id: `${X402.syntheticChallengeIdPrefix}0`,
           method: X402.paymentMethod,
@@ -338,7 +337,7 @@ describe('normalizeMppxChallenge', () => {
 
   test('falls back to the challenge realm for x402 resources', () => {
     expect(
-      normalizeMppxChallenge(
+      mppxRequirement(
         challenge({
           id: `${X402.syntheticChallengeIdPrefix}0`,
           request: {
@@ -358,12 +357,12 @@ describe('normalizeMppxChallenge', () => {
     [{}, 'Unsupported Mppx payment challenge'],
     [{ amount: '1' }, 'Unsupported Mppx payment challenge'],
   ])('rejects incomplete native requests', (request, message) => {
-    expect(() => normalizeMppxChallenge(challenge({ request }))).toThrow(message)
+    expect(() => mppxRequirement(challenge({ request }))).toThrow(message)
   })
 
   test('rejects malformed synthetic x402 requests through the Mppx schema', () => {
     expect(() =>
-      normalizeMppxChallenge(challenge({ id: `${X402.syntheticChallengeIdPrefix}0`, request: {} })),
+      mppxRequirement(challenge({ id: `${X402.syntheticChallengeIdPrefix}0`, request: {} })),
     ).toThrow()
   })
 })

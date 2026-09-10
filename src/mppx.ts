@@ -24,9 +24,9 @@ export type MppxExtension = Readonly<{
 
 /** Machine-fetch options accepted by {@link extension}. */
 export type MppxExtensionOptions = Readonly<
-  Omit<MachineFetchOptions, 'payment'> & {
-    /** Combines existing method context with context returned by a funding source. */
-    composeCredentialContext?(current: unknown, prepared: unknown): unknown
+  Omit<MachineFetchOptions, 'client'> & {
+    /** Combines existing method context with context returned by a funder. */
+    compose?(current: unknown, prepared: unknown): unknown
   }
 >
 
@@ -57,7 +57,7 @@ export type MppxFetchOptions<
   transport extends Transport.AnyTransport = Transport.Transport,
 > = Readonly<
   Omit<Mppx.create.Config<methods, transport>, 'onChallenge' | 'polyfill'> &
-    Omit<MachineFetchOptions, 'payment'>
+    Omit<MachineFetchOptions, 'client'>
 >
 
 /** Creates a paid Fetch function from Mppx methods and machine-fetch policy. */
@@ -65,12 +65,12 @@ export function mppxFetch<
   const methods extends Mppx.Methods,
   const transport extends Transport.AnyTransport = Transport.Transport,
 >(options: MppxFetchOptions<methods, transport>): MachineFetch {
-  const { onEvent, policy, sources, ...mppx } = options
+  const { funders, onEvent, policy, ...mppx } = options
   return machineFetch({
-    payment: createMppxPayment(mppx),
+    client: createMppxPayment(mppx),
+    ...(funders ? { funders } : {}),
     ...(onEvent ? { onEvent } : {}),
     ...(policy ? { policy } : {}),
-    ...(sources ? { sources } : {}),
   })
 }
 
@@ -90,28 +90,26 @@ export function fromMppx<
   })
 }
 
-/** Creates an Mppx CLI extension backed by machine-fetch policy and payment sources. */
+/** Creates an Mppx CLI extension backed by machine-fetch policy and funders. */
 export function extension(options: MppxExtensionOptions = {}): MppxExtension {
-  const { composeCredentialContext, ...machineFetchOptions } = options
+  const { compose, ...machineFetchOptions } = options
   const beforePayment = createBeforePayment(machineFetchOptions)
   return Object.freeze({
     async preparePayment({ challenge, credentialContext }) {
-      const prepared = await beforePayment(normalizeMppxChallenge(challenge))
+      const prepared = await beforePayment(mppxRequirement(challenge))
       if (!prepared || !Object.hasOwn(prepared, 'context')) return
       if (credentialContext === undefined)
         return Object.freeze({ credentialContext: prepared.context })
       if (prepared.context === undefined) return Object.freeze({ credentialContext })
-      if (composeCredentialContext)
+      if (compose)
         return Object.freeze({
-          credentialContext: composeCredentialContext(credentialContext, prepared.context),
+          credentialContext: compose(credentialContext, prepared.context),
         })
       if (isRecord(credentialContext) && isRecord(prepared.context))
         return Object.freeze({
           credentialContext: Object.freeze({ ...credentialContext, ...prepared.context }),
         })
-      throw new TypeError(
-        'Cannot combine non-object Mppx credential contexts. Provide composeCredentialContext.',
-      )
+      throw new TypeError('Cannot combine non-object Mppx credential contexts. Provide compose.')
     },
   })
 }
@@ -128,7 +126,7 @@ function createMppxPayment<
         ...config,
         polyfill: false,
         async onChallenge(challenge, { createCredential }) {
-          const prepared = await beforePayment(normalizeMppxChallenge(challenge))
+          const prepared = await beforePayment(mppxRequirement(challenge))
           return createCredential(prepared?.context as never)
         },
       })
@@ -138,7 +136,7 @@ function createMppxPayment<
 }
 
 /** Converts an MPP or Mppx-translated x402 challenge to the common model. */
-export function normalizeMppxChallenge(challenge: Challenge.Challenge): PaymentRequirement {
+export function mppxRequirement(challenge: Challenge.Challenge): PaymentRequirement {
   if (challenge.id.startsWith(X402.syntheticChallengeIdPrefix))
     return normalizeX402Challenge(challenge)
   // Native MPP request fields are method-defined. Normalize the shared conventions after Mppx has

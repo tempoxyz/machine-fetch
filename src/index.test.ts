@@ -1,11 +1,11 @@
 import { describe, expect, test, vi } from 'vitest'
 import { PaymentPolicyError } from './errors.js'
 import {
-  createPaymentPlan,
-  executePaymentPlan,
   machineFetch,
   type PaymentClient,
   type PaymentRequirement,
+  plan,
+  runPlan,
 } from './index.js'
 import { resolvePolicy } from './policy.js'
 
@@ -19,7 +19,7 @@ const requirement: PaymentRequirement = {
   recipient: '0x0000000000000000000000000000000000000002',
 }
 
-function paymentClient(
+function client(
   raw: typeof globalThis.fetch = vi.fn(async () => new Response('ok')),
 ): PaymentClient {
   return {
@@ -39,13 +39,13 @@ describe('machineFetch', () => {
   test('prepares a supported source before fetching', async () => {
     const order: string[] = []
     const fetcher = machineFetch({
-      payment: paymentClient(
+      client: client(
         vi.fn(async () => {
           order.push('fetch')
           return new Response('paid')
         }),
       ),
-      sources: [
+      funders: [
         {
           name: 'source',
           resolve: (value) => ({ ...value, currency: 'USD', decimals: 6 }),
@@ -63,8 +63,8 @@ describe('machineFetch', () => {
 
   test('rejects a payment over its human-readable cap', async () => {
     const fetcher = machineFetch({
-      payment: paymentClient(),
-      sources: [
+      client: client(),
+      funders: [
         {
           name: 'metadata',
           resolve: (value) => ({ ...value, currency: 'USD', decimals: 6 }),
@@ -80,8 +80,8 @@ describe('machineFetch', () => {
     const prepare = vi.fn(() => undefined)
     const raw = vi.fn(async () => new Response('raw'))
     const fetcher = machineFetch({
-      payment: paymentClient(raw),
-      sources: [{ name: 'source', prepare }],
+      client: client(raw),
+      funders: [{ name: 'source', prepare }],
     })
     expect(await (await fetcher.raw('https://api.example.com/data')).text()).toBe('raw')
     expect(prepare).not.toHaveBeenCalled()
@@ -89,14 +89,14 @@ describe('machineFetch', () => {
 
   test('isolates observer failures and emits funding lifecycle events', async () => {
     const events: string[] = []
+    const funders: string[] = []
     const fetcher = machineFetch({
-      payment: paymentClient(),
-      sources: [
+      client: client(),
+      funders: [
         {
           name: 'source',
           prepare: () => ({
             funding: {
-              source: 'wallet',
               status: 'available',
               network: requirement.network,
               assetOut: requirement.asset,
@@ -107,18 +107,20 @@ describe('machineFetch', () => {
       ],
       onEvent(event) {
         events.push(event.type)
+        if (event.type === 'funding.complete') funders.push(event.funder)
         if (event.type === 'payment.challenge') throw new Error('observer failure')
       },
     })
     await fetcher('https://api.example.com/data')
     expect(events).toEqual(['payment.challenge', 'funding.complete', 'payment.ready'])
+    expect(funders).toEqual(['source'])
   })
 
   test('emits failures and rethrows preparation errors', async () => {
     const events: string[] = []
     const fetcher = machineFetch({
-      payment: paymentClient(),
-      sources: [
+      client: client(),
+      funders: [
         {
           name: 'source',
           prepare: () => {
@@ -134,12 +136,12 @@ describe('machineFetch', () => {
     expect(events).toEqual(['payment.challenge', 'payment.failed'])
   })
 
-  test('continues past sources that cannot resolve the requirement', async () => {
+  test('continues past funders that cannot resolve the requirement', async () => {
     const skipped = vi.fn(() => undefined)
     const selected = vi.fn(() => undefined)
     const fetcher = machineFetch({
-      payment: paymentClient(),
-      sources: [
+      client: client(),
+      funders: [
         { name: 'skip', resolve: () => undefined, prepare: skipped },
         { name: 'selected', prepare: selected },
       ],
@@ -153,8 +155,8 @@ describe('machineFetch', () => {
 
   test('normalizes non-error preparation failures', async () => {
     const fetcher = machineFetch({
-      payment: paymentClient(),
-      sources: [
+      client: client(),
+      funders: [
         {
           name: 'source',
           prepare: () => {
@@ -172,10 +174,10 @@ describe('machineFetch', () => {
   test('exposes raw fetch and disposes the payment binding', () => {
     const raw = vi.fn(async () => new Response())
     const dispose = vi.fn()
-    const payment: PaymentClient = {
+    const client: PaymentClient = {
       bind: () => ({ fetch: raw, raw, dispose }),
     }
-    const fetcher = machineFetch({ payment })
+    const fetcher = machineFetch({ client })
 
     expect(fetcher.raw).toBe(raw)
     expect(Object.isFrozen(fetcher)).toBe(true)
@@ -185,27 +187,30 @@ describe('machineFetch', () => {
 })
 
 describe('payment plans', () => {
-  test('makes direct and source control flow explicit before execution', async () => {
+  test('makes direct and funding control flow explicit before execution', async () => {
     const policy = resolvePolicy({ maxPayment: 100_000n })
-    const direct = await createPaymentPlan(requirement, { policy })
+    const direct = await plan(requirement, { policy })
     expect(direct).toEqual({ kind: 'direct', requirement, policy })
-    await expect(executePaymentPlan(direct)).resolves.toBeUndefined()
+    await expect(runPlan(direct)).resolves.toBeUndefined()
 
     const prepare = vi.fn(() => undefined)
-    const source = { name: 'wallet', prepare }
-    const planned = await createPaymentPlan(requirement, { policy, sources: [source] })
+    const funder = { name: 'wallet', prepare }
+    const planned = await plan(requirement, {
+      policy,
+      funders: [funder],
+    })
     expect(planned).toMatchObject({
-      kind: 'source',
+      kind: 'fund',
+      funder: { name: 'wallet' },
       requirement,
       policy,
-      source: { name: 'wallet' },
     })
-    if (planned.kind !== 'source') throw new Error('Expected source plan')
-    expect(planned.source).not.toBe(source)
-    expect(Object.isFrozen(planned.source)).toBe(true)
+    if (planned.kind !== 'fund') throw new Error('Expected funding plan')
+    expect(planned.funder).not.toBe(funder)
+    expect(Object.isFrozen(planned.funder)).toBe(true)
     expect(prepare).not.toHaveBeenCalled()
 
-    await executePaymentPlan(planned)
+    await runPlan(planned)
     expect(prepare).toHaveBeenCalledWith(requirement, { policy })
     expect(Object.isFrozen(planned)).toBe(true)
     expect(Object.isFrozen(planned.requirement)).toBe(true)
@@ -216,13 +221,13 @@ describe('payment plans', () => {
     const original = vi.fn(() => undefined)
     const replacement = vi.fn(() => undefined)
     const source = { name: 'wallet', prepare: original }
-    const plan = await createPaymentPlan(requirement, {
+    const paymentPlan = await plan(requirement, {
       policy: resolvePolicy(),
-      sources: [source],
+      funders: [source],
     })
 
     source.prepare = replacement
-    await executePaymentPlan(plan)
+    await runPlan(paymentPlan)
 
     expect(original).toHaveBeenCalledOnce()
     expect(replacement).not.toHaveBeenCalled()
@@ -243,13 +248,13 @@ describe('payment plans', () => {
       resolve: () => ({ ...requirement, ...change }),
       prepare: () => undefined,
     }
-    await expect(
-      createPaymentPlan(requirement, { policy: resolvePolicy(), sources: [source] }),
-    ).rejects.toThrow(PaymentPolicyError)
+    await expect(plan(requirement, { policy: resolvePolicy(), funders: [source] })).rejects.toThrow(
+      PaymentPolicyError,
+    )
   })
 
   test('allows EVM checksum normalization and metadata enrichment', async () => {
-    const enriched = await createPaymentPlan(
+    const enriched = await plan(
       {
         ...requirement,
         asset: requirement.asset.toUpperCase().replace('0X', '0x'),
@@ -258,7 +263,7 @@ describe('payment plans', () => {
       },
       {
         policy: resolvePolicy({ maxPayment: { amount: '0.1', currency: 'USD' } }),
-        sources: [
+        funders: [
           {
             name: 'metadata',
             resolve: (selected) => ({
@@ -288,9 +293,9 @@ describe('payment plans', () => {
       prepare: () => undefined,
     }
 
-    await expect(
-      createPaymentPlan(requirement, { policy: resolvePolicy(), sources: [source] }),
-    ).rejects.toThrow('changed the selected payment')
+    await expect(plan(requirement, { policy: resolvePolicy(), funders: [source] })).rejects.toThrow(
+      'changed the selected payment',
+    )
   })
 
   test.each([
@@ -306,9 +311,9 @@ describe('payment plans', () => {
       prepare: () => undefined,
     }
 
-    await expect(
-      createPaymentPlan(selected, { policy: resolvePolicy(), sources: [source] }),
-    ).rejects.toThrow('changed the selected payment')
+    await expect(plan(selected, { policy: resolvePolicy(), funders: [source] })).rejects.toThrow(
+      'changed the selected payment',
+    )
   })
 
   test('preserves non-EVM identifiers and rejects adding a recipient', async () => {
@@ -325,12 +330,12 @@ describe('payment plans', () => {
     }
 
     await expect(
-      createPaymentPlan(selected, { policy: resolvePolicy(), sources: [source] }),
+      plan(selected, { policy: resolvePolicy(), funders: [source] }),
     ).resolves.toMatchObject({ requirement: { asset: 'mint' } })
     await expect(
-      createPaymentPlan(selected, {
+      plan(selected, {
         policy: resolvePolicy(),
-        sources: [
+        funders: [
           {
             ...source,
             resolve: () => ({ ...selected, recipient: 'recipient' }),

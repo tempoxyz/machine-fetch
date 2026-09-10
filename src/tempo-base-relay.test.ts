@@ -3,7 +3,7 @@ import { base } from 'viem/chains'
 import { usdc } from 'viem/tokens'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { type TempoBaseRelay, tempoOusdToBaseUsdc } from '../examples/tempo-base-relay.js'
-import type { PaymentRequirement, PaymentSourceContext } from './types.js'
+import type { FundContext, PaymentRequirement } from './types.js'
 
 const account = '0x0000000000000000000000000000000000000001' as Address
 const ousd = '0x0000000000000000000000000000000000000002' as Address
@@ -28,7 +28,7 @@ const context = {
     maxSlippageBps: 50,
     deadlineSeconds: 1,
   },
-} satisfies PaymentSourceContext
+} satisfies FundContext
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -79,7 +79,6 @@ describe('Tempo OUSD to Base USDC example source', () => {
 
     await expect(source(fund, readBalance).prepare(requirement, context)).resolves.toEqual({
       funding: {
-        source: 'tempo-base-relay',
         status: 'available',
         network: `eip155:${base.id}`,
         assetOut: baseUsdc,
@@ -104,7 +103,7 @@ describe('Tempo OUSD to Base USDC example source', () => {
 
     await expect(source(fund, readBalance).prepare(requirement, context)).resolves.toEqual({
       funding: {
-        source: 'tempo-base-relay',
+        route: 'tempo-base-relay',
         status: 'acquired',
         network: `eip155:${base.id}`,
         assetIn: ousd,

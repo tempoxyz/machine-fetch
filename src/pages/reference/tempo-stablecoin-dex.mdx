@@ -3,20 +3,20 @@ description: "Use Mppx's canonical Tempo stablecoin DEX path with one machine-fe
 showSearch: false
 ---
 
-# `machine-fetch/routes/tempo-stablecoin-dex` [Fund Tempo payments atomically]
+# `machine-fetch/tempo` [Fund Tempo payments atomically]
 
-## `tempoStablecoinDex`
+## `tempoDex`
 
-Returns a frozen `PaymentSource` for Mppx's canonical Tempo stablecoin DEX path.
+Returns a frozen `Funder` for Mppx's canonical Tempo stablecoin DEX path.
 
 ```ts
 import { mppxFetch } from 'machine-fetch/mppx'
-import { tempoStablecoinDex } from 'machine-fetch/routes/tempo-stablecoin-dex'
+import { tempoDex } from 'machine-fetch/tempo'
 import { tempo } from 'mppx/client'
 
 const fetchPaid = mppxFetch({
   methods: [tempo({ account })],
-  sources: [tempoStablecoinDex({ payWith: [ousd] })], // [!code hl]
+  funders: [tempoDex({ inputs: [ousd] })], // [!code hl]
   policy: { maxSlippageBps: 50 }, // [!code hl]
 })
 ```
@@ -28,10 +28,12 @@ Slippage comes only from machine-fetch `maxSlippageBps`; the source converts bas
 ### Options
 
 ```ts
-type TempoStablecoinDexOptions = Readonly<{
-  payWith?: readonly Address[]
-  tokens?: readonly Address[]
+type TempoDexOptions = Readonly<{
+  inputs?: readonly Address[]
+  outputs?: readonly Address[]
 }>
 ```
 
-`payWith` prepends source tokens to the canonical pathUSD and Tempo USDC defaults. `tokens` replaces the requested-token allowlist. With no options, both canonical assets are accepted and considered for funding.
+`inputs` prepends source tokens to the canonical pathUSD and Tempo USDC defaults.
+`outputs` replaces the requested-token allowlist. With no options, both canonical assets are
+accepted and considered for funding.

@@ -2,12 +2,12 @@ import { type Address, getAddress } from 'viem'
 import { base } from 'viem/chains'
 import { defineToken, type Token, usdc } from 'viem/tokens'
 
-const baseUsdc = usdc.addresses[base.id] as Address
+const baseUsdcAddress = usdc.addresses[base.id] as Address
 
 /** Returns Base USDC metadata without enabling any route or provider. */
 export function baseUsdcToken(): Token {
   const token = defineToken({
-    addresses: Object.freeze({ [base.id]: getAddress(baseUsdc) }),
+    addresses: Object.freeze({ [base.id]: getAddress(baseUsdcAddress) }),
     currency: 'USD',
     decimals: 6,
     name: 'USD Coin',
@@ -16,8 +16,8 @@ export function baseUsdcToken(): Token {
   return Object.freeze(token)
 }
 
-/** Canonical metadata for one account-held asset used by a relay provider. */
-export type FundingAccount = Readonly<{
+/** Canonical metadata for one account-held EVM asset used by a relay route. */
+export type EvmAccount = Readonly<{
   account: Address
   asset: Address
   chainId: number
@@ -27,7 +27,7 @@ export type FundingAccount = Readonly<{
 }>
 
 /** Creates the explicit Tempo OUSD side of a relay operation. */
-export function tempoOusd(options: Readonly<{ account: Address; asset: Address }>): FundingAccount {
+export function tempoOusd(options: Readonly<{ account: Address; asset: Address }>): EvmAccount {
   const chainId = 4217
   return Object.freeze({
     account: getAddress(options.account),
@@ -40,7 +40,7 @@ export function tempoOusd(options: Readonly<{ account: Address; asset: Address }
 }
 
 /** Creates the canonical Base USDC side of a relay operation. */
-export function baseUsd(account: Address): FundingAccount {
+export function baseUsdc(account: Address): EvmAccount {
   const token = baseUsdcToken()
   const asset = token.addresses[base.id] as Address
   return Object.freeze({

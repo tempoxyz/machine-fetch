@@ -19,12 +19,12 @@ npm install machine-fetch
 
 ```ts
 import { mppxFetch } from 'machine-fetch/mppx'
-import { tempoStablecoinDex } from 'machine-fetch/routes/tempo-stablecoin-dex'
+import { tempoDex } from 'machine-fetch/tempo'
 import { tempo } from 'mppx/client'
 
 const fetchPaid = mppxFetch({
   methods: [tempo({ account })],
-  sources: [tempoStablecoinDex({ payWith: [ousd] })], // [!code hl]
+  funders: [tempoDex({ inputs: [ousd] })], // [!code hl]
   policy: { // [!code hl:start]
     maxPayment: { amount: '0.25', currency: 'USD' },
     maxSlippageBps: 50,

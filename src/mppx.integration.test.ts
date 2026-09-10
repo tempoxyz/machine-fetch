@@ -72,7 +72,7 @@ describe('Mppx live HTTP integration', () => {
     const fetch = mppxFetch({
       methods: [clientMethod('test')],
       policy: { maxPayment: 100n },
-      sources: [{ name: 'tempo-ousd', prepare }],
+      funders: [{ name: 'tempo-ousd', prepare }],
     })
 
     const response = await fetch(`${origin}/weather`)
@@ -172,7 +172,7 @@ describe('Mppx live HTTP integration', () => {
     const fetch = mppxFetch({
       methods: [clientMethod(X402.paymentMethod, () => steps.push('credential'))],
       policy: { maxPayment: 100n },
-      sources: [source],
+      funders: [source],
       onEvent(event) {
         if (event.type === 'payment.challenge')
           requirements.push(`${event.requirement.protocol}:${event.requirement.method}`)

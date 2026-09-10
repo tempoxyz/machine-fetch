@@ -19,7 +19,7 @@ export type TempoBaseRelay = Readonly<{
   ): Promise<Readonly<{ amountIn: bigint; reference: string }>>
 }>
 
-export type TempoBaseRelaySourceOptions = Readonly<{
+export type TempoBaseRelayOptions = Readonly<{
   relay: TempoBaseRelay
   ousd: Address
   sourceAccount: Address
@@ -43,13 +43,13 @@ type SourceContext = Readonly<{
   }>
 }>
 
-/** Creates a custom source that funds Base USDC from OUSD held on Tempo. */
-export function tempoOusdToBaseUsdc(options: TempoBaseRelaySourceOptions) {
+/** Creates a custom funder that funds Base USDC from OUSD held on Tempo. */
+export function tempoOusdToBaseUsdc(options: TempoBaseRelayOptions) {
   const sourceNetwork = `eip155:${tempo.id}`
   const destinationNetwork = `eip155:${base.id}`
 
   return {
-    name: options.relay.name,
+    name: 'tempo-ousd-to-base-usdc',
     resolve(requirement: Requirement) {
       if (
         requirement.protocol !== 'x402' ||
@@ -65,7 +65,6 @@ export function tempoOusdToBaseUsdc(options: TempoBaseRelaySourceOptions) {
       if (balance >= requirement.amount)
         return {
           funding: {
-            source: options.relay.name,
             status: 'available' as const,
             network: destinationNetwork,
             assetOut: baseUsdc,
@@ -106,7 +105,7 @@ export function tempoOusdToBaseUsdc(options: TempoBaseRelaySourceOptions) {
 
       return {
         funding: {
-          source: options.relay.name,
+          route: options.relay.name,
           status: 'acquired' as const,
           network: destinationNetwork,
           assetIn: options.ousd,

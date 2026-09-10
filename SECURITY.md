@@ -9,7 +9,7 @@ Report vulnerabilities privately through GitHub Security Advisories. Do not open
 `machine-fetch` treats payment challenges and API responses as untrusted input. It enforces local
 policy before asking an upstream client to create a credential.
 
-The EVM funding source executes only routes supplied by the application. It never executes a
+The EVM funder executes only routes supplied by the application. It never executes a
 router address, calldata, approval target, or transaction supplied by the paid server. Route
 implementations are trusted code and must independently validate their contracts, approvals,
 quotes, and chain.

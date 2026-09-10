@@ -41,7 +41,7 @@ npm install machine-fetch @x402/core @x402/fetch @x402/evm viem
 
 ```ts
 import { mppxFetch } from 'machine-fetch/mppx'
-import { tempoStablecoinDex } from 'machine-fetch/routes/tempo-stablecoin-dex'
+import { tempoDex } from 'machine-fetch/tempo'
 import { tempo } from 'mppx/client'
 import { getAddress } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
@@ -55,7 +55,7 @@ const fetchPaid = mppxFetch({
   methods: [
     tempo({ account }),
   ],
-  sources: [tempoStablecoinDex({ payWith: [ousd] })],
+  funders: [tempoDex({ inputs: [ousd] })],
   policy: {
     maxPayment: { amount: '0.25', currency: 'USD' },
     maxSlippageBps: 50,
@@ -114,10 +114,10 @@ through its EVM method.
 
 ## Funding
 
-Payment sources run after a challenge is selected and before its credential is created.
+Funders run after a challenge is selected and before its credential is created.
 
 Defaults are conservative and inspectable: same-currency only, 100 bps maximum slippage, 30-second
-funding deadline, and four concurrent quote calls for EVM routes and relay providers. Named adapters
+funding deadline, and four concurrent quote calls for EVM and relay routes. Named adapters
 are never enabled implicitly.
 
 For OUSD-funded Tempo agents, use the named canonical Tempo DEX route:
@@ -125,7 +125,7 @@ For OUSD-funded Tempo agents, use the named canonical Tempo DEX route:
 ```ts
 const fetchPaid = mppxFetch({
   methods: [tempo({ account })],
-  sources: [tempoStablecoinDex({ payWith: [ousd] })],
+  funders: [tempoDex({ inputs: [ousd] })],
   policy: {
     maxPayment: { amount: '0.25', currency: 'USD' },
     maxSlippageBps: 50,
@@ -133,21 +133,21 @@ const fetchPaid = mppxFetch({
 })
 ```
 
-`payWith` makes OUSD the preferred funding asset. Mppx checks the requested TIP-20 balance first;
+`inputs` makes OUSD the preferred funding asset. Mppx checks the requested TIP-20 balance first;
 when it is short, it quotes the exact output on Tempo's stablecoin DEX and batches approval, swap,
 and payment in one transaction. The route derives Mppx slippage from `maxSlippageBps`, so there is
-one policy value. With no `payWith`, canonical pathUSD and Tempo USDC are used.
+one policy value. With no `inputs`, canonical pathUSD and Tempo USDC are used.
 
 For non-Tempo EVM clients, acquisition can instead be a separate pre-funding transaction:
 
 ```ts
 const fetchPaid = x402Fetch(x402, {
-  sources: [
-    evmPayWith({
-      tokens: [requestedToken],
-      payWith: [usdc],
+  funders: [
+    evmFund({
+      outputs: [requestedToken],
+      inputs: [usdc],
       routes: [trustedRoute],
-      getClient,
+      client,
     }),
   ],
   policy: {
@@ -157,33 +157,33 @@ const fetchPaid = x402Fetch(x402, {
 })
 ```
 
-`evmPayWith` uses Viem token definitions as currency metadata. It checks the requested ERC-20
+`evmFund` uses Viem token definitions as currency metadata. It checks the requested ERC-20
 balance first, then asks all caller-configured routes for exact-output quotes, four at a time by
-default. One failing provider cannot suppress other quotes. It never trusts server-provided routers
+default. One failing route cannot suppress other quotes. It never trusts server-provided routers
 or calldata.
 
-`evmPayWith` is for EVM clients where acquisition is a separate pre-funding transaction.
+`evmFund` is for EVM clients where acquisition is a separate pre-funding transaction.
 
 ### Cross-chain auto-swap: Tempo OUSD to Base USDC
 
-`relayPayWith` provides the shared exact-output relay flow. `tempoOusd()` and `baseUsd()` fill chain,
+`relayFund` provides the shared exact-output relay flow. `tempoOusd()` and `baseUsdc()` fill chain,
 asset, currency, decimal, network, and account metadata. Applications explicitly install trusted
-providers; `relayProtocol()` is the included Relay Protocol adapter.
+routes; `relayProtocol()` is the included Relay Protocol adapter.
 
 ```ts
-const source = relayPayWith({
-  source: tempoOusd({ account: tempoAccount.address, asset: ousd }),
-  destination: baseUsd(baseAccount.address),
-  providers: [relayProtocol({ executeQuoteAndWait })],
-  readDestinationBalance,
+const source = relayFund({
+  from: tempoOusd({ account: tempoAccount.address, asset: ousd }),
+  to: baseUsdc(baseAccount.address),
+  routes: [relayProtocol({ execute })],
+  balance,
 })
 ```
 
-Relay quotes are attempted independently with concurrency four and a ten-second per-provider
+Relay quotes are attempted independently with concurrency four and a ten-second per-route
 timeout by default. Invalid, expired, timed-out, or failed quotes are isolated; the cheapest live
 quote executes once, and the destination balance is independently verified before credential
 creation. A timeout after submission is ambiguous; reconcile its stable operation ID before
-retrying. `executeQuoteAndWait` is deliberately required because it controls
+retrying. `execute` is deliberately required because it controls
 wallet signing, step submission, and terminal status confirmation; it is the application's explicit
 Relay Protocol trust boundary.
 
@@ -199,7 +199,7 @@ import { defineConfig } from 'mppx/cli'
 import * as Mppx from 'machine-fetch/mppx'
 
 export default defineConfig({
-  extensions: [Mppx.extension({ sources: [tempoToBaseRelay], policy })],
+  extensions: [Mppx.extension({ funders: [tempoToBaseRelay], policy })],
 })
 ```
 
@@ -213,7 +213,7 @@ whose `defineConfig` supports `extensions`.
 Mppx keeps challenge selection, accounts, signing, sessions, output, and exit behavior. The
 extension applies machine-fetch policy and prepares Base USDC immediately before Mppx signs the
 x402 credential. Existing object credential context is preserved and merged with any context from
-the funding source. Use `composeCredentialContext` when a payment method needs custom composition.
+the funder. Use `compose` when a payment method needs custom composition.
 See the [complete Tempo OUSD configuration](./examples/mppx-cross-chain.config.ts).
 
 ## Examples
@@ -223,17 +223,18 @@ See the [complete Tempo OUSD configuration](./examples/mppx-cross-chain.config.t
 | [`tempo-autoswap.ts`](./examples/tempo-autoswap.ts) | Atomic OUSD-to-payment-token swap on Tempo |
 | [`mppx-x402.ts`](./examples/mppx-x402.ts) | OUSD-funded Tempo MPP plus x402 in one Mppx client |
 | [`existing-x402.ts`](./examples/existing-x402.ts) | Wrap an official x402 client |
-| [`evm-pay-with.ts`](./examples/evm-pay-with.ts) | Viem currencies and a trusted exact-output route |
+| [`evm-fund.ts`](./examples/evm-fund.ts) | Viem currencies and a trusted exact-output route |
 | [`relay-protocol.ts`](./examples/relay-protocol.ts) | Named Relay Protocol adapter with explicit execution trust |
 | [`cross-chain-x402.ts`](./examples/cross-chain-x402.ts) | Pay Base USDC x402 from OUSD on Tempo through a relay |
 | [`cross-chain-mppx.ts`](./examples/cross-chain-mppx.ts) | Same Tempo-to-Base flow through Mppx's x402 client |
-| [`mppx-cross-chain.config.ts`](./examples/mppx-cross-chain.config.ts) | Add the same relay-backed source to the Mppx CLI |
-| [`custom-source.ts`](./examples/custom-source.ts) | Bring a treasury, exchange, or custom wallet |
+| [`mppx-cross-chain.config.ts`](./examples/mppx-cross-chain.config.ts) | Add the same relay-backed funder to the Mppx CLI |
+| [`custom-funder.ts`](./examples/custom-funder.ts) | Bring a treasury, exchange, or custom wallet |
+| [`tempo-testnet-mpp-x402`](./examples/tempo-testnet-mpp-x402/) | Relay Tempo testnet PATH into a combined server's Base Sepolia x402 offer |
 
 ## Design
 
 - Payment clients own protocol negotiation and credential creation.
-- Sources own balances and asset acquisition.
+- Funders own balance checks and asset preparation; routes own concrete acquisition execution.
 - Policy runs before signing and fails closed when a display-value limit cannot be evaluated.
 - Integrations are optional subpath imports; the core has no runtime dependency on Mppx, x402, or Viem.
 - `fetchPaid.raw(...)` explicitly bypasses payment handling.

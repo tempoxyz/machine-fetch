@@ -4,14 +4,14 @@ import { readContract } from 'viem/actions'
 import { defineToken, type Token } from 'viem/tokens'
 import { FundingError, InsufficientFundsError, NoRouteError } from './errors.js'
 import type {
+  FundContext,
+  Funder,
   MaybePromise,
   PaymentPreparation,
   PaymentRequirement,
-  PaymentSource,
-  PaymentSourceContext,
 } from './types.js'
 
-/** Viem client shape accepted by EVM funding sources and routes. */
+/** Viem client shape accepted by EVM funders and routes. */
 export type EvmClient = Client<Transport, Chain | undefined, Account | undefined>
 
 /** Chain-specific token metadata resolved from a Viem token definition. */
@@ -24,15 +24,16 @@ export type EvmToken = Readonly<{
 }>
 
 /** A trusted exact-output route quote. */
-export type EvmRouteQuote = Readonly<{
+export type EvmQuote = Readonly<{
   amountIn: bigint
   /** Unix timestamp in seconds after which the quote is invalid. */
   expiresAt?: number
   data?: unknown
 }>
 
-/** Parameters used to check whether a configured route supports a token pair. */
-export type EvmRouteSupportParameters = Readonly<{
+/** Parameters used to quote an exact target amount. */
+export type EvmQuoteRequest = Readonly<{
+  amountOut: bigint
   chainId: number
   client: EvmClient
   deadline: number
@@ -41,17 +42,11 @@ export type EvmRouteSupportParameters = Readonly<{
   tokenOut: EvmToken
 }>
 
-/** Parameters used to quote an exact target amount. */
-export type EvmRouteQuoteParameters = EvmRouteSupportParameters &
-  Readonly<{
-    amountOut: bigint
-  }>
-
 /** Parameters used to execute a previously returned quote. */
-export type EvmRouteExecutionParameters = Omit<EvmRouteQuoteParameters, 'signal'> &
+export type EvmExec = Omit<EvmQuoteRequest, 'deadline' | 'signal'> &
   Readonly<{
     account: Address
-    quote: EvmRouteQuote
+    quote: EvmQuote
     maxAmountIn: bigint
     deadline: number
   }>
@@ -59,25 +54,22 @@ export type EvmRouteExecutionParameters = Omit<EvmRouteQuoteParameters, 'signal'
 /** Trusted swap or acquisition integration configured entirely by the caller. */
 export type EvmRoute = Readonly<{
   name: string
-  supports(parameters: EvmRouteSupportParameters): MaybePromise<boolean>
-  quoteExactOutput(parameters: EvmRouteQuoteParameters): MaybePromise<EvmRouteQuote>
-  execute(
-    parameters: EvmRouteExecutionParameters,
-  ): MaybePromise<Readonly<{ reference?: string }> | undefined>
+  quote(parameters: EvmQuoteRequest): MaybePromise<EvmQuote | undefined>
+  execute(parameters: EvmExec): MaybePromise<Readonly<{ reference?: string }> | undefined>
 }>
 
-/** Options for the Viem-backed EVM payment source. */
-export type EvmPayWithOptions = Readonly<{
-  tokens: readonly Token[]
-  payWith: readonly Token[]
+/** Options for the Viem-backed EVM funder. */
+export type EvmFundOptions = Readonly<{
+  outputs: readonly Token[]
+  inputs: readonly Token[]
   routes: readonly EvmRoute[]
-  getClient(chainId: number): MaybePromise<EvmClient | undefined>
+  client(chainId: number): MaybePromise<EvmClient | undefined>
   account?: Address
-  /** Maximum simultaneous route support and quote calls. @default 4 */
-  quoteConcurrency?: number
-  /** Maximum time allowed for one route support-and-quote operation. @default 10 */
-  quoteTimeoutSeconds?: number
-  readBalance?(
+  /** Maximum simultaneous route quote calls. @default 4 */
+  concurrency?: number
+  /** Maximum time allowed for one route quote. @default 10000 */
+  timeoutMs?: number
+  balance?(
     parameters: Readonly<{
       client: EvmClient
       account: Address
@@ -86,11 +78,8 @@ export type EvmPayWithOptions = Readonly<{
   ): MaybePromise<bigint>
 }>
 
-/** Default maximum number of simultaneous EVM route quote operations. */
-export const evmQuoteConcurrency = 4
-
-/** Default timeout for one EVM route quote operation. */
-export const evmQuoteTimeoutSeconds = 10
+const defaultConcurrency = 4
+const defaultTimeoutMs = 10_000
 
 type Resolved = Readonly<{
   chainId: number
@@ -100,30 +89,29 @@ type Resolved = Readonly<{
 type Candidate = Readonly<{
   route: EvmRoute
   tokenIn: EvmToken
-  quote: EvmRouteQuote
+  quote: EvmQuote
   maxAmountIn: bigint
 }>
 
 /** Creates a stable, frozen snapshot of a caller-owned route. */
-export function defineEvmRoute<const route extends EvmRoute>(route: route): route {
+export function evmRoute<const route extends EvmRoute>(route: route): route {
   return Object.freeze({
     ...route,
     name: route.name,
     execute: route.execute.bind(route),
-    quoteExactOutput: route.quoteExactOutput.bind(route),
-    supports: route.supports.bind(route),
+    quote: route.quote.bind(route),
   }) as route
 }
 
-/** Creates a source that acquires exact EVM payment assets through caller-trusted routes. */
-export function evmPayWith(options: EvmPayWithOptions): PaymentSource {
+/** Creates a funder that acquires exact EVM payment assets through caller-trusted routes. */
+export function evmFund(options: EvmFundOptions): Funder {
   const configured = optionsSnapshot(options)
   validateOptions(configured)
   const locks = new Map<string, Promise<void>>()
   return Object.freeze({
-    name: 'evm-pay-with',
+    name: 'evm',
     resolve(requirement) {
-      const resolved = resolveRequirement(requirement, configured.tokens)
+      const resolved = resolveRequirement(requirement, configured.outputs)
       if (!resolved) return undefined
       return Object.freeze({
         ...requirement,
@@ -138,9 +126,9 @@ export function evmPayWith(options: EvmPayWithOptions): PaymentSource {
       })
     },
     async prepare(requirement, context) {
-      const resolved = resolveRequirement(requirement, configured.tokens)
+      const resolved = resolveRequirement(requirement, configured.outputs)
       if (!resolved) throw new FundingError('EVM payment token is not configured')
-      const client = await configured.getClient(resolved.chainId)
+      const client = await configured.client(resolved.chainId)
       if (!client) throw new FundingError(`No Viem client configured for chain ${resolved.chainId}`)
       const account = configured.account ?? client.account?.address
       if (!account) throw new FundingError('An EVM account address is required')
@@ -153,8 +141,8 @@ export function evmPayWith(options: EvmPayWithOptions): PaymentSource {
 }
 
 async function prepare(
-  options: EvmPayWithOptions,
-  context: PaymentSourceContext,
+  options: EvmFundOptions,
+  context: FundContext,
   client: EvmClient,
   account: Address,
   requirement: PaymentRequirement,
@@ -165,7 +153,6 @@ async function prepare(
   if (targetBalance >= requirement.amount)
     return Object.freeze({
       funding: Object.freeze({
-        source: 'evm-pay-with',
         status: 'available',
         network: requirement.network,
         assetOut: resolved.token.address,
@@ -175,7 +162,7 @@ async function prepare(
   const amountOut = requirement.amount - targetBalance
 
   const { sameCurrencyOnly, maxSlippageBps: slippageBps } = context.policy
-  const tokenInputs = resolveTokens(options.payWith, resolved.chainId).filter(
+  const tokenInputs = resolveTokens(options.inputs, resolved.chainId).filter(
     (token) => token.address.toLowerCase() !== resolved.token.address.toLowerCase(),
   )
   const eligible = sameCurrencyOnly
@@ -200,8 +187,9 @@ async function prepare(
   const quoteJobs = fundedInputs.flatMap(({ balance, tokenIn }) =>
     options.routes.map((route) => ({ balance, route, tokenIn })),
   )
+  const failures: unknown[] = []
   const candidates = (
-    await mapConcurrent(quoteJobs, options.quoteConcurrency ?? evmQuoteConcurrency, async (job) => {
+    await mapConcurrent(quoteJobs, options.concurrency ?? defaultConcurrency, async (job) => {
       try {
         const { balance, route, tokenIn } = job
         const quoted = await quoteRoute(
@@ -214,7 +202,7 @@ async function prepare(
             tokenIn,
             tokenOut: resolved.token,
           },
-          options.quoteTimeoutSeconds ?? evmQuoteTimeoutSeconds,
+          options.timeoutMs ?? defaultTimeoutMs,
         )
         if (!quoted) return undefined
         const quote = Object.freeze(quoted)
@@ -225,14 +213,22 @@ async function prepare(
           return undefined
         const maxAmountIn = addSlippage(quote.amountIn, slippageBps)
         return maxAmountIn <= balance ? { route, tokenIn, quote, maxAmountIn } : undefined
-      } catch {
+      } catch (cause) {
+        failures.push(cause)
         return undefined
       }
     })
   ).filter((candidate): candidate is Candidate => candidate !== undefined)
   const selected = candidates.filter(isLiveCandidate).sort(compareCandidates)[0]
   if (!selected || operationDeadline <= nowSeconds())
-    throw new NoRouteError('No trusted route can acquire the required payment asset')
+    throw new NoRouteError('No trusted route can acquire the required payment asset', {
+      cause:
+        failures.length === 1
+          ? failures[0]
+          : failures.length > 1
+            ? new AggregateError(failures, 'Route quote failures')
+            : undefined,
+    })
 
   const deadline = Math.min(operationDeadline, selected.quote.expiresAt ?? Number.POSITIVE_INFINITY)
   const result = await selected.route.execute(
@@ -253,7 +249,7 @@ async function prepare(
     throw new FundingError('Route completed without acquiring the required payment balance')
   return Object.freeze({
     funding: Object.freeze({
-      source: selected.route.name,
+      route: selected.route.name,
       status: 'acquired',
       network: requirement.network,
       assetIn: selected.tokenIn.address,
@@ -267,14 +263,14 @@ async function prepare(
 
 async function quoteRoute(
   route: EvmRoute,
-  parameters: Omit<EvmRouteQuoteParameters, 'signal'>,
-  timeoutSeconds: number,
-): Promise<EvmRouteQuote | undefined> {
+  parameters: Omit<EvmQuoteRequest, 'signal'>,
+  timeoutMs: number,
+): Promise<EvmQuote | undefined> {
   const controller = new AbortController()
   const immutableParameters = Object.freeze({ ...parameters, signal: controller.signal })
   const timeoutMilliseconds = Math.max(
     0,
-    Math.min(timeoutSeconds * 1_000, parameters.deadline * 1_000 - Date.now()),
+    Math.min(timeoutMs, parameters.deadline * 1_000 - Date.now()),
   )
   let rejectTimeout!: (error: Error) => void
   const timedOut = new Promise<never>((_resolve, reject) => {
@@ -285,13 +281,7 @@ async function quoteRoute(
     rejectTimeout(new FundingError(`EVM route ${route.name} quote timed out`))
   }, timeoutMilliseconds)
   try {
-    return await Promise.race([
-      (async () => {
-        if (!(await route.supports(immutableParameters))) return undefined
-        return route.quoteExactOutput(immutableParameters)
-      })(),
-      timedOut,
-    ])
+    return await Promise.race([route.quote(immutableParameters), timedOut])
   } finally {
     clearTimeout(timeout)
   }
@@ -302,12 +292,12 @@ function isLiveCandidate(candidate: Candidate): boolean {
 }
 
 async function balanceOf(
-  options: EvmPayWithOptions,
+  options: EvmFundOptions,
   client: EvmClient,
   account: Address,
   token: EvmToken,
 ): Promise<bigint> {
-  if (options.readBalance) return options.readBalance({ client, account, token })
+  if (options.balance) return options.balance({ client, account, token })
   return readContract(client, {
     abi: erc20Abi,
     address: token.address,
@@ -401,32 +391,32 @@ function nowSeconds(): number {
   return Math.floor(Date.now() / 1_000)
 }
 
-function validateOptions(options: EvmPayWithOptions): void {
-  if (options.tokens.length === 0) throw new FundingError('At least one payment token is required')
-  if (options.payWith.length === 0) throw new FundingError('At least one source token is required')
+function validateOptions(options: EvmFundOptions): void {
+  if (options.outputs.length === 0) throw new FundingError('At least one payment token is required')
+  if (options.inputs.length === 0) throw new FundingError('At least one source token is required')
   if (options.routes.length === 0) throw new FundingError('At least one trusted route is required')
   if (
-    options.quoteConcurrency !== undefined &&
-    (!Number.isInteger(options.quoteConcurrency) || options.quoteConcurrency <= 0)
+    options.concurrency !== undefined &&
+    (!Number.isInteger(options.concurrency) || options.concurrency <= 0)
   )
-    throw new FundingError('quoteConcurrency must be a positive integer')
+    throw new FundingError('concurrency must be a positive integer')
   if (
-    options.quoteTimeoutSeconds !== undefined &&
-    (!Number.isFinite(options.quoteTimeoutSeconds) || options.quoteTimeoutSeconds <= 0)
+    options.timeoutMs !== undefined &&
+    (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0)
   )
-    throw new FundingError('quoteTimeoutSeconds must be a positive number')
-  for (const token of [...options.tokens, ...options.payWith]) {
+    throw new FundingError('timeoutMs must be a positive number')
+  for (const token of [...options.outputs, ...options.inputs]) {
     if (!Number.isSafeInteger(token.decimals) || token.decimals < 0 || token.decimals > 255)
       throw new FundingError('Token decimals must be an integer from 0 to 255')
   }
 }
 
-function optionsSnapshot(options: EvmPayWithOptions): EvmPayWithOptions {
+function optionsSnapshot(options: EvmFundOptions): EvmFundOptions {
   return Object.freeze({
     ...options,
-    payWith: Object.freeze(options.payWith.map(tokenSnapshot)),
-    routes: Object.freeze(options.routes.map(defineEvmRoute)),
-    tokens: Object.freeze(options.tokens.map(tokenSnapshot)),
+    outputs: Object.freeze(options.outputs.map(tokenSnapshot)),
+    routes: Object.freeze(options.routes.map(evmRoute)),
+    inputs: Object.freeze(options.inputs.map(tokenSnapshot)),
   })
 }
 

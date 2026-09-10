@@ -1,7 +1,7 @@
 import { type Address, getAddress } from 'viem'
 import { describe, expect, test } from 'vitest'
-import type { PaymentRequirement, PaymentSourceContext } from '../types.js'
-import { tempoStablecoinDex } from './tempo.js'
+import type { FundContext, PaymentRequirement } from '../types.js'
+import { tempoDex } from './tempo.js'
 
 const ousd = '0x0000000000000000000000000000000000000001' as Address
 const pathUsd = '0x20c0000000000000000000000000000000000000' as Address
@@ -14,9 +14,9 @@ const requirement: PaymentRequirement = {
   amount: 100n,
 }
 
-describe('tempoStablecoinDex', () => {
+describe('tempoDex', () => {
   test('resolves canonical Tempo USD metadata', async () => {
-    const source = tempoStablecoinDex({ payWith: [ousd] })
+    const source = tempoDex({ inputs: [ousd] })
     expect(source.resolve?.(requirement)).toMatchObject({
       asset: getAddress(pathUsd),
       currency: 'USD',
@@ -25,8 +25,8 @@ describe('tempoStablecoinDex', () => {
   })
 
   test('wires machine-fetch slippage into Mppx auto-swap context', async () => {
-    const source = tempoStablecoinDex({ payWith: [ousd] })
-    const context: PaymentSourceContext = {
+    const source = tempoDex({ inputs: [ousd] })
+    const context: FundContext = {
       policy: { sameCurrencyOnly: true, maxSlippageBps: 50, deadlineSeconds: 30 },
     }
     expect(source.prepare(requirement, context)).toEqual({
@@ -35,8 +35,8 @@ describe('tempoStablecoinDex', () => {
   })
 
   test('defaults to canonical Tempo stablecoins', () => {
-    const source = tempoStablecoinDex()
-    const context: PaymentSourceContext = {
+    const source = tempoDex()
+    const context: FundContext = {
       policy: { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineSeconds: 30 },
     }
     expect(source.prepare(requirement, context)).toEqual({
@@ -54,7 +54,7 @@ describe('tempoStablecoinDex', () => {
     [{ ...requirement, network: 'eip155:42431' }, 'network'],
     [{ ...requirement, asset: ousd }, 'token'],
   ])('declines unsupported %s requirements', async (unsupported) => {
-    const source = tempoStablecoinDex({ payWith: [ousd] })
+    const source = tempoDex({ inputs: [ousd] })
     expect(source.resolve?.(unsupported)).toBeUndefined()
   })
 })

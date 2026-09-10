@@ -21,11 +21,11 @@ export type FromX402Options = Readonly<{
 }>
 
 /** Core machine-fetch options for the x402 convenience wrapper. */
-export type X402FetchOptions = Omit<MachineFetchOptions, 'payment'>
+export type X402FetchOptions = Omit<MachineFetchOptions, 'client'>
 
 /** Wraps an existing official x402 client as a paid Fetch function. */
 export function x402Fetch(client: x402Client, options: X402FetchOptions = {}): MachineFetch {
-  return machineFetch({ ...options, payment: fromX402(client) })
+  return machineFetch({ ...options, client: fromX402(client) })
 }
 
 /** Adapts an existing official x402 client and preserves all registered schemes and policies. */
@@ -48,7 +48,7 @@ export function fromX402(client: x402Client, options: FromX402Options = {}): Pay
 }
 
 /** Converts an official x402 selection to the common payment model. */
-export function normalizeX402Payment(context: PaymentCreationContext): PaymentRequirement {
+export function x402Requirement(context: PaymentCreationContext): PaymentRequirement {
   const requirement = context.selectedRequirements
   return {
     protocol: 'x402',
@@ -71,9 +71,9 @@ function getState(client: x402Client): ClientState {
   client.onBeforePaymentCreation(async (context) => {
     try {
       if (state.handler) {
-        const prepared = await state.handler(normalizeX402Payment(context))
+        const prepared = await state.handler(x402Requirement(context))
         if (prepared?.context !== undefined)
-          throw new TypeError('x402 payment sources cannot provide credential context')
+          throw new TypeError('x402 funders cannot provide credential context')
       }
     } catch (cause) {
       return { abort: true, reason: safeMessage(cause) }

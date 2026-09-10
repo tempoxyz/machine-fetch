@@ -8,12 +8,12 @@ export class PaymentPolicyError extends MachineFetchError {
   override readonly name: string = 'PaymentPolicyError'
 }
 
-/** A payment source could not prepare the required asset. */
+/** A funder could not prepare the required asset. */
 export class FundingError extends MachineFetchError {
   override readonly name: string = 'FundingError'
 }
 
-/** No trusted route could acquire the required asset. */
+/** No trusted route could acquire the required asset; `cause` preserves quote failures. */
 export class NoRouteError extends FundingError {
   override readonly name: string = 'NoRouteError'
 }
@@ -28,8 +28,12 @@ export class RelayReconciliationError extends FundingError {
   override readonly name: string = 'RelayReconciliationError'
   readonly operationId: string
 
-  constructor(operationId: string, message?: string) {
-    super(message ?? `Relay state is ambiguous; reconcile operation ${operationId} before retrying`)
+  constructor(operationId: string, options: Readonly<{ cause?: unknown; message?: string }> = {}) {
+    super(
+      options.message ??
+        `Relay state is ambiguous; reconcile operation ${operationId} before retrying`,
+      { cause: options.cause },
+    )
     this.operationId = operationId
   }
 }

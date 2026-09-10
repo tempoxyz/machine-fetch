@@ -1,6 +1,6 @@
 import { x402Client } from '@x402/core/client'
 import { ExactEvmScheme } from '@x402/evm/exact/client'
-import { defineEvmRoute, type EvmRouteExecutionParameters, evmPayWith } from 'machine-fetch/evm'
+import { type EvmExec, evmFund, evmRoute } from 'machine-fetch/evm'
 import { x402Fetch } from 'machine-fetch/x402'
 import { createWalletClient, type Hash, http } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
@@ -17,34 +17,35 @@ const cash = defineToken({
 })
 
 declare const trustedAggregator: {
-  quoteExactOutput(input: {
+  quote(input: {
     tokenIn: string
     tokenOut: string
     amountOut: bigint
   }): Promise<{ amountIn: bigint; data: unknown }>
-  execute(input: EvmRouteExecutionParameters): Promise<Hash>
+  execute(input: EvmExec): Promise<Hash>
 }
 
-const aggregator = defineEvmRoute({
+const aggregator = evmRoute({
   name: 'trusted-aggregator',
-  supports: ({ chainId }) => chainId === base.id,
-  quoteExactOutput: async ({ tokenIn, tokenOut, amountOut }) =>
-    trustedAggregator.quoteExactOutput({
-      tokenIn: tokenIn.address,
-      tokenOut: tokenOut.address,
-      amountOut,
-    }),
+  quote: async ({ chainId, tokenIn, tokenOut, amountOut }) =>
+    chainId === base.id
+      ? trustedAggregator.quote({
+          tokenIn: tokenIn.address,
+          tokenOut: tokenOut.address,
+          amountOut,
+        })
+      : undefined,
   execute: async (parameters) => ({ reference: await trustedAggregator.execute(parameters) }),
 })
 
 const x402 = new x402Client().register('eip155:8453', new ExactEvmScheme(account))
 const fetchPaid = x402Fetch(x402, {
-  sources: [
-    evmPayWith({
-      tokens: [cash],
-      payWith: [usdc],
+  funders: [
+    evmFund({
+      outputs: [cash],
+      inputs: [usdc],
       routes: [aggregator],
-      getClient: (chainId) => (chainId === base.id ? client : undefined),
+      client: (chainId) => (chainId === base.id ? client : undefined),
     }),
   ],
   policy: {

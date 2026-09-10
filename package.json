@@ -61,11 +61,11 @@
       "types": "./dist/relay.d.ts",
       "default": "./dist/relay.js"
     },
-    "./relay/relay-protocol": {
+    "./relay/protocol": {
       "types": "./dist/relay/relay-protocol.d.ts",
       "default": "./dist/relay/relay-protocol.js"
     },
-    "./routes/tempo-stablecoin-dex": {
+    "./tempo": {
       "types": "./dist/routes/tempo.d.ts",
       "default": "./dist/routes/tempo.js"
     }
@@ -83,6 +83,9 @@
     "docs:build": "vocs build",
     "docs:dev": "vocs dev",
     "docs:preview": "vocs preview",
+    "example:tempo-testnet": "tsx --tsconfig examples/tsconfig.json examples/tempo-testnet-mpp-x402/e2e.ts",
+    "example:tempo-testnet:client": "tsx --tsconfig examples/tsconfig.json examples/tempo-testnet-mpp-x402/client.ts",
+    "example:tempo-testnet:server": "tsx --tsconfig examples/tsconfig.json examples/tempo-testnet-mpp-x402/server.ts",
     "format": "biome check --write .",
     "test": "pnpm test:unit && pnpm test:integration",
     "test:unit": "vitest run --coverage",
@@ -129,6 +132,7 @@
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "typescript": "7.0.2",
+    "tsx": "4.22.4",
     "viem": "2.56.3",
     "vite": "^8.0.0",
     "vitest": "4.1.11",
@@ -138,7 +142,9 @@
   "packageManager": "pnpm@10.22.0",
   "pnpm": {
     "overrides": {
+      "hono": "4.13.5",
       "image-size": "file:./vendor/image-size",
+      "js-yaml": "4.3.2",
       "qs": "6.16.0",
       "toml": "4.3.0"
     }

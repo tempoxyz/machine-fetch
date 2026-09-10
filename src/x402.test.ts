@@ -1,6 +1,6 @@
 import type { PaymentCreationContext, x402Client } from '@x402/core/client'
 import { describe, expect, test } from 'vitest'
-import { fromX402, normalizeX402Payment, x402Fetch } from './x402.js'
+import { fromX402, x402Fetch, x402Requirement } from './x402.js'
 
 const context = {
   paymentRequired: {
@@ -30,9 +30,9 @@ function fakeClient() {
   return { client, hook: () => hook }
 }
 
-describe('normalizeX402Payment', () => {
+describe('x402Requirement', () => {
   test('normalizes an official x402 selection', () => {
-    expect(normalizeX402Payment(context)).toEqual({
+    expect(x402Requirement(context)).toEqual({
       protocol: 'x402',
       method: 'exact',
       intent: 'charge',
@@ -79,7 +79,7 @@ describe('fromX402', () => {
 
     await expect(fake.hook()?.(context)).resolves.toEqual({
       abort: true,
-      reason: 'x402 payment sources cannot provide credential context',
+      reason: 'x402 funders cannot provide credential context',
     })
   })
 

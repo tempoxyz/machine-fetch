@@ -1,11 +1,11 @@
 ---
-description: "Use frozen canonical account and token metadata without implicitly trusting a route or provider."
+description: "Use frozen canonical account and token metadata without implicitly trusting a route."
 showSearch: false
 ---
 
 # `machine-fetch/presets` [Start with canonical chain and token metadata]
 
-Presets return frozen data. They do not enable a route, provider, wallet, or signing implementation.
+Presets return frozen data. They do not enable a route, wallet, or signing implementation.
 
 ## `tempoOusd`
 
@@ -22,21 +22,21 @@ const source = tempoOusd({ // [!code hl:start]
 
 Sets Tempo chain ID `4217`, network `eip155:4217`, currency `USD`, and `6` decimals.
 
-## `baseUsd`
+## `baseUsdc`
 
 Creates the canonical Base USDC destination for an account.
 
 ```ts
-import { baseUsd } from 'machine-fetch/presets'
+import { baseUsdc } from 'machine-fetch/presets'
 
-const destination = baseUsd(baseAccount.address) // [!code hl]
+const destination = baseUsdc(baseAccount.address) // [!code hl]
 ```
 
 Sets Base chain ID `8453`, network `eip155:8453`, canonical Base USDC, currency `USD`, and `6` decimals.
 
 ## `baseUsdcToken`
 
-Returns a frozen Viem `Token` definition for canonical Base USDC. Use it in `evmPayWith` token arrays.
+Returns a frozen Viem `Token` definition for canonical Base USDC. Use it in `evmFund` token arrays.
 
 ```ts
 import { baseUsdcToken } from 'machine-fetch/presets'
@@ -44,10 +44,10 @@ import { baseUsdcToken } from 'machine-fetch/presets'
 const usdc = baseUsdcToken() // [!code hl]
 ```
 
-## `FundingAccount`
+## `EvmAccount`
 
 ```ts
-type FundingAccount = Readonly<{
+type EvmAccount = Readonly<{
   account: Address
   asset: Address
   chainId: number

@@ -30,7 +30,7 @@ export type PaymentPolicy = Readonly<{
   deadlineSeconds?: number
 }>
 
-/** Fully resolved policy passed to payment sources. */
+/** Fully resolved policy passed to funders. */
 export type ResolvedPaymentPolicy = Readonly<{
   maxPayment?: bigint | Money
   sameCurrencyOnly: boolean
@@ -40,7 +40,7 @@ export type ResolvedPaymentPolicy = Readonly<{
 
 /** Evidence that a payment asset was already available or acquired. */
 export type FundingReceipt = Readonly<{
-  source: string
+  route?: string
   status: 'available' | 'acquired'
   network: string
   assetIn?: string
@@ -50,24 +50,24 @@ export type FundingReceipt = Readonly<{
   reference?: string
 }>
 
-/** Data returned after a source prepares a selected payment. */
+/** Data returned after a funder prepares a selected payment. */
 export type PaymentPreparation = Readonly<{
   context?: unknown
   funding?: FundingReceipt
 }>
 
-/** Context available while a source prepares funds. */
-export type PaymentSourceContext = Readonly<{
+/** Context available while a funder prepares funds. */
+export type FundContext = Readonly<{
   policy: ResolvedPaymentPolicy
 }>
 
 /** Resolves payment metadata and makes the requested asset available. */
-export type PaymentSource = Readonly<{
+export type Funder = Readonly<{
   name: string
   resolve?(requirement: PaymentRequirement): MaybePromise<PaymentRequirement | undefined>
   prepare(
     requirement: PaymentRequirement,
-    context: PaymentSourceContext,
+    context: FundContext,
   ): MaybePromise<PaymentPreparation | undefined>
 }>
 
@@ -79,10 +79,10 @@ export type PaymentPlan =
       policy: ResolvedPaymentPolicy
     }>
   | Readonly<{
-      kind: 'source'
+      kind: 'fund'
       requirement: PaymentRequirement
       policy: ResolvedPaymentPolicy
-      source: PaymentSource
+      funder: Funder
     }>
 
 /** Hook called immediately before a protocol client creates a credential. */
@@ -105,14 +105,19 @@ export type PaymentClient = Readonly<{
 /** Lifecycle event emitted for observability. */
 export type MachineFetchEvent =
   | Readonly<{ type: 'payment.challenge'; requirement: PaymentRequirement }>
-  | Readonly<{ type: 'funding.complete'; requirement: PaymentRequirement; receipt: FundingReceipt }>
+  | Readonly<{
+      type: 'funding.complete'
+      funder: string
+      requirement: PaymentRequirement
+      receipt: FundingReceipt
+    }>
   | Readonly<{ type: 'payment.ready'; requirement: PaymentRequirement }>
   | Readonly<{ type: 'payment.failed'; requirement: PaymentRequirement; error: Error }>
 
 /** Options accepted by {@link machineFetch}. */
 export type MachineFetchOptions = Readonly<{
-  payment: PaymentClient
-  sources?: readonly PaymentSource[]
+  client: PaymentClient
+  funders?: readonly Funder[]
   policy?: PaymentPolicy
   onEvent?(event: MachineFetchEvent): MaybePromise<void>
 }>
