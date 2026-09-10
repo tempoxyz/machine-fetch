@@ -11,9 +11,9 @@ showSearch: false
 
 1. The payment client makes the initial request and selects a supported payment challenge.
 2. The adapter normalizes that selection into an immutable `PaymentRequirement`.
-3. `createPaymentPlan` snapshots policy and funding sources, tries them in order, resolves missing metadata, and validates the payment ceiling.
-4. `executePaymentPlan` runs at most one selected funding source. A direct plan performs no funding work.
-5. The funding source verifies balances and, when required, acquires the exact shortfall through caller-trusted routes.
+3. `plan` snapshots policy and funders, tries them in order, resolves missing metadata, and validates the payment ceiling.
+4. `runPlan` runs at most one selected funder. A direct plan performs no funding work.
+5. The funder verifies balances and, when required, acquires the exact shortfall through caller-trusted routes.
 6. The adapter gives any prepared context back to the payment client.
 7. The payment client creates the credential and retries the request.
 
@@ -21,10 +21,10 @@ showSearch: false
 request
   -> protocol challenge selection
   -> immutable PaymentRequirement
-  -> createPaymentPlan        (no funds move)
-       -> funding-source resolution
+  -> plan        (no funds move)
+       -> funder resolution
        -> policy validation
-  -> executePaymentPlan       (funds may move)
+  -> prepare       (funds may move)
   -> credential creation      (owned by Mppx or x402)
   -> authenticated retry
 ```
@@ -34,27 +34,27 @@ request
 Use the planning functions when you need to inspect or authorize a decision before moving funds:
 
 ```ts
-import { createPaymentPlan, executePaymentPlan } from 'machine-fetch'
+import { plan, runPlan } from 'machine-fetch'
 
-const plan = await createPaymentPlan(requirement, { // [!code hl]
+const paymentPlan = await plan(requirement, { // [!code hl]
   policy: resolvedPolicy,
-  fundingSources,
+  funders,
 })
 
-if (plan.kind === 'funding') {
-  console.log(plan.fundingSource.name)
+if (paymentPlan.kind === 'fund') {
+  console.log(paymentPlan.funder.name)
 }
 
-const preparation = await executePaymentPlan(plan) // [!code hl]
+const preparation = await runPlan(paymentPlan) // [!code hl]
 ```
 
-The plan, requirement, resolved policy, funding sources, receipts, and built-in configuration snapshots are frozen. Caller-owned nested metadata is copied into immutable snapshots before it crosses a control-flow boundary.
+The plan, requirement, resolved policy, funders, receipts, and built-in configuration snapshots are frozen. Caller-owned nested metadata is copied into immutable snapshots before it crosses a control-flow boundary.
 
-## Funding-source selection
+## Funder selection
 
-Funding sources are tried in array order. A funding source with `resolve` returns `undefined` when
-unsupported. A funding source without `resolve` is a catch-all. The first matching funding source wins;
-machine-fetch never executes multiple funding sources for one selected payment.
+Funders are tried in array order. A funder with `resolve` returns `undefined` when
+unsupported. A funder without `resolve` is a catch-all. The first matching funder wins;
+machine-fetch never executes multiple funders for one selected payment.
 
 Route and relay quote selection differs: every configured candidate is attempted independently with bounded concurrency and per-quote timeouts. Individual failures are isolated. Only one live quote executes.
 

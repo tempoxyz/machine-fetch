@@ -2,7 +2,7 @@ import type { Address } from 'viem'
 import { base } from 'viem/chains'
 import { usdc } from 'viem/tokens'
 import { describe, expect, test } from 'vitest'
-import { baseUsdcAccount, baseUsdcToken, tempoOusdAccount } from './presets.js'
+import { baseUsdc, baseUsdcToken, tempoOusd } from './presets.js'
 
 const account = '0x0000000000000000000000000000000000000001' as Address
 const ousd = '0x0000000000000000000000000000000000000002' as Address
@@ -19,8 +19,8 @@ describe('funding presets', () => {
   })
 
   test('defines explicit Tempo OUSD and Base USDC accounts', () => {
-    const tempoAccount = tempoOusdAccount({ account, asset: ousd })
-    const baseAccount = baseUsdcAccount(account)
+    const tempoAccount = tempoOusd({ account, asset: ousd })
+    const baseAccount = baseUsdc(account)
     expect(tempoAccount).toEqual({
       account,
       asset: ousd,

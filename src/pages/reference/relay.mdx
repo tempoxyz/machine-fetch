@@ -5,19 +5,19 @@ showSearch: false
 
 # `machine-fetch/relay` [Fund cross-chain payments through trusted routes]
 
-## `relayPayWith`
+## `relayFund`
 
-Creates a funding source that obtains an exact destination shortfall through explicitly configured relay routes.
+Creates a funder that obtains an exact destination shortfall through explicitly configured relay routes.
 
 ```ts
-import { relayPayWith } from 'machine-fetch/relay'
-import { baseUsdcAccount, tempoOusdAccount } from 'machine-fetch/presets'
+import { relayFund } from 'machine-fetch/relay'
+import { baseUsdc, tempoOusd } from 'machine-fetch/presets'
 
-const source = relayPayWith({
-  source: tempoOusdAccount({ account: tempoAccount.address, asset: ousd }),
-  destination: baseUsdcAccount(baseAccount.address),
+const source = relayFund({
+  from: tempoOusd({ account: tempoAccount.address, asset: ousd }),
+  to: baseUsdc(baseAccount.address),
   routes: [route], // [!code hl:start]
-  readDestinationBalance,
+  balance,
   // [!code hl:end]
 })
 ```
@@ -25,20 +25,20 @@ const source = relayPayWith({
 ### Options
 
 ```ts
-type RelayPayWithOptions = Readonly<{
-  source: EvmFundingAccount
-  destination: EvmFundingAccount
+type RelayFundOptions = Readonly<{
+  from: EvmAccount
+  to: EvmAccount
   routes: readonly RelayRoute[]
-  readDestinationBalance(account: EvmFundingAccount): MaybePromise<bigint>
-  createOperationId?(requirementKey: string): string
-  quoteConcurrency?: number       // default 4
-  quoteTimeoutSeconds?: number    // default 10
+  balance(account: EvmAccount): MaybePromise<bigint>
+  id?(requirementKey: string): string
+  concurrency?: number       // default 4
+  timeoutMs?: number         // default 10000
 }>
 ```
 
-The funding source reads destination balance first and quotes only the shortfall. Every configured
+The funder reads destination balance first and quotes only the shortfall. Every configured
 route gets an independent, frozen exact-output request. Quote errors, invalid results, expiry, and
-timeouts are isolated. At most `quoteConcurrency` calls run at once. The cheapest live quote
+timeouts are isolated. At most `concurrency` calls run at once. The cheapest live quote
 executes once.
 
 After route confirmation, machine-fetch independently verifies destination balance. Execution
@@ -49,17 +49,17 @@ never falls through to another route.
 ```ts
 type RelayRoute = Readonly<{
   name: string
-  quoteExactOutput(request: RelayQuoteRequest): MaybePromise<RelayQuote>
-  execute(request: RelayExecutionRequest): MaybePromise<RelayExecutionResult>
+  quote(request: RelayRequest): MaybePromise<RelayQuote>
+  execute(request: RelayExec): MaybePromise<RelayResult>
 }>
 ```
 
-`RelayQuoteRequest` includes frozen source and destination accounts, exact `amountOut`, policy
-slippage, deadline, abort signal, and stable operation ID. A quote must bind its route and operation
-ID and contain a positive `amountIn`, non-empty reference, and live expiry.
+`RelayRequest` includes frozen `from` and `to` accounts, exact `amountOut`, policy slippage,
+deadline, abort signal, and stable operation ID. A quote contains a positive `amountIn`, non-empty
+reference, and optional live expiry; machine-fetch binds it to the route and request that created it.
 
 ```ts
-type RelayExecutionResult = Readonly<{
+type RelayResult = Readonly<{
   reference: string
   status: 'confirmed'
 }>
@@ -67,8 +67,8 @@ type RelayExecutionResult = Readonly<{
 
 ## Reconciliation
 
-If execution throws, confirmation is invalid, or the final balance read fails, machine-fetch throws `RelayReconciliationError`. Persist and reconcile its `operationId` before retrying. Use `createOperationId` to connect operations to durable application state.
+If execution throws, confirmation is invalid, or the final balance read fails, machine-fetch throws `RelayReconciliationError`. It preserves the underlying `cause`; persist and reconcile its `operationId` before retrying. Use `id` to connect operations to durable application state.
 
 ## Exports
 
-The subpath exports `RelayQuoteRequest`, `RelayQuote`, `RelayExecutionRequest`, `RelayExecutionResult`, `RelayRoute`, `RelayPayWithOptions`, `relayQuoteConcurrency`, and `relayQuoteTimeoutSeconds`.
+The subpath exports `RelayRequest`, `RelayQuote`, `RelayExec`, `RelayResult`, `RelayRoute`, and `RelayFundOptions`.

@@ -3,7 +3,7 @@ import { immutableSnapshot } from './immutable.js'
 import { assertRequirement, resolvePolicy } from './policy.js'
 import type {
   BeforePayment,
-  FundingSource,
+  Funder,
   MachineFetchEvent,
   MachineFetchOptions,
   PaymentPlan,
@@ -12,30 +12,30 @@ import type {
   ResolvedPaymentPolicy,
 } from './types.js'
 
-type PrepareOptions = Pick<MachineFetchOptions, 'fundingSources' | 'onEvent' | 'policy'>
+type PrepareOptions = Pick<MachineFetchOptions, 'funders' | 'onEvent' | 'policy'>
 
-/** Resolves metadata, selects one funding source, and validates policy without moving funds. */
-export async function createPaymentPlan(
+/** Resolves metadata, selects one funder, and validates policy without moving funds. */
+export async function plan(
   initial: PaymentRequirement,
   options: Readonly<{
     policy: ResolvedPaymentPolicy
-    fundingSources?: readonly FundingSource[]
+    funders?: readonly Funder[]
   }>,
 ): Promise<PaymentPlan> {
   const selected = immutableSnapshot(initial)
   const policy = resolvePolicy(options.policy)
-  const fundingSources = fundingSourceSnapshots(options.fundingSources)
-  for (const fundingSource of fundingSources) {
-    if (fundingSource.resolve) {
-      const resolved = await fundingSource.resolve(selected)
+  const funders = funderSnapshots(options.funders)
+  for (const funder of funders) {
+    if (funder.resolve) {
+      const resolved = await funder.resolve(selected)
       if (!resolved) continue
       assertSamePayment(selected, resolved)
       const requirement = immutableSnapshot(resolved)
       assertRequirement(requirement, policy)
-      return Object.freeze({ kind: 'funding', fundingSource, requirement, policy })
+      return Object.freeze({ kind: 'fund', funder, requirement, policy })
     }
     assertRequirement(selected, policy)
-    return Object.freeze({ kind: 'funding', fundingSource, requirement: selected, policy })
+    return Object.freeze({ kind: 'fund', funder, requirement: selected, policy })
   }
   assertRequirement(selected, policy)
   return Object.freeze({ kind: 'direct', requirement: selected, policy })
@@ -54,8 +54,7 @@ function assertSamePayment(selected: PaymentRequirement, resolved: PaymentRequir
     (selected.currency !== undefined &&
       selected.currency.toUpperCase() !== resolved.currency?.toUpperCase()) ||
     (selected.decimals !== undefined && selected.decimals !== resolved.decimals)
-  if (changed)
-    throw new PaymentPolicyError('Funding source resolution changed the selected payment')
+  if (changed) throw new PaymentPolicyError('Funder resolution changed the selected payment')
 }
 
 function sameOptionalIdentifier(
@@ -79,17 +78,15 @@ function isEvmAddress(value: string): boolean {
 }
 
 /** Executes a validated payment plan. Direct plans perform no funding work. */
-export async function executePaymentPlan(
-  plan: PaymentPlan,
-): Promise<PaymentPreparation | undefined> {
+export async function runPlan(plan: PaymentPlan): Promise<PaymentPreparation | undefined> {
   if (plan.kind === 'direct') return undefined
-  return plan.fundingSource.prepare(plan.requirement, { policy: plan.policy })
+  return plan.funder.prepare(plan.requirement, { policy: plan.policy })
 }
 
 /** Builds the shared fail-closed policy and funding pipeline. */
 export function createBeforePayment(options: PrepareOptions): BeforePayment {
   const policy = resolvePolicy(options.policy)
-  const fundingSources = fundingSourceSnapshots(options.fundingSources)
+  const funders = funderSnapshots(options.funders)
   const onEvent = options.onEvent
   const emit = async (event: MachineFetchEvent) => {
     try {
@@ -103,13 +100,14 @@ export function createBeforePayment(options: PrepareOptions): BeforePayment {
     let requirement = immutableSnapshot(initial)
     await emit(Object.freeze({ type: 'payment.challenge', requirement }))
     try {
-      const plan = await createPaymentPlan(initial, { fundingSources, policy })
-      requirement = plan.requirement
-      const prepared = await executePaymentPlan(plan)
-      if (prepared?.funding)
+      const paymentPlan = await plan(initial, { funders, policy })
+      requirement = paymentPlan.requirement
+      const prepared = await runPlan(paymentPlan)
+      if (prepared?.funding && paymentPlan.kind === 'fund')
         await emit(
           Object.freeze({
             type: 'funding.complete',
+            funder: paymentPlan.funder.name,
             requirement,
             receipt: immutableSnapshot(prepared.funding),
           }),
@@ -124,16 +122,14 @@ export function createBeforePayment(options: PrepareOptions): BeforePayment {
   }
 }
 
-function fundingSourceSnapshots(
-  fundingSources: readonly FundingSource[] = [],
-): readonly FundingSource[] {
+function funderSnapshots(funders: readonly Funder[] = []): readonly Funder[] {
   return Object.freeze(
-    fundingSources.map((fundingSource) => {
-      const resolve = fundingSource.resolve?.bind(fundingSource)
+    funders.map((funder) => {
+      const resolve = funder.resolve?.bind(funder)
       return Object.freeze({
-        name: fundingSource.name,
+        name: funder.name,
         ...(resolve ? { resolve } : {}),
-        prepare: fundingSource.prepare.bind(fundingSource),
+        prepare: funder.prepare.bind(funder),
       })
     }),
   )

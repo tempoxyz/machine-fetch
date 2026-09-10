@@ -42,6 +42,25 @@ try {
     transport: http(process.env.TEMPO_RPC_URL),
   })
   const relay = privateKeyToAccount(relayPrivateKey)
+  try {
+    const [gas, gasPrice, nativeBalance] = await Promise.all([
+      baseClient.estimateContractGas({
+        account: relay.address,
+        address: baseSepoliaUsdc,
+        abi: erc20Abi,
+        functionName: 'transfer',
+        args: [server.recipient, 1_000n],
+      }),
+      baseClient.getGasPrice(),
+      baseClient.getBalance({ address: relay.address }),
+    ])
+    if (nativeBalance < (gas * gasPrice * 120n) / 100n) throw new Error('insufficient gas')
+  } catch (cause) {
+    throw new Error(
+      `Inventory relay ${relay.address} cannot transfer Base Sepolia USDC; fund its Base Sepolia ETH gas balance`,
+      { cause },
+    )
+  }
   const relayPathBefore = await tempoClient.readContract({
     address: Addresses.pathUsd,
     abi: erc20Abi,

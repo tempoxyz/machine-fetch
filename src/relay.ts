@@ -1,16 +1,16 @@
 import { FundingError, NoRouteError, RelayReconciliationError } from './errors.js'
-import type { EvmFundingAccount } from './presets.js'
-import type { FundingSource, MaybePromise } from './types.js'
+import type { EvmAccount } from './presets.js'
+import type { Funder, MaybePromise } from './types.js'
 
 /** Inputs shared by every quote for one exact-output relay operation. */
-export type RelayQuoteRequest = Readonly<{
+export type RelayRequest = Readonly<{
   amountOut: bigint
   deadline: number
-  destination: EvmFundingAccount
+  from: EvmAccount
   maxSlippageBps: number
-  operationId: string
+  id: string
   signal: AbortSignal
-  source: EvmFundingAccount
+  to: EvmAccount
 }>
 
 /** A route-bound exact-output quote. */
@@ -18,19 +18,17 @@ export type RelayQuote = Readonly<{
   amountIn: bigint
   data?: unknown
   expiresAt?: number
-  operationId: string
-  route: string
   reference: string
 }>
 
 /** Inputs used to execute a previously validated relay quote. */
-export type RelayExecutionRequest = Readonly<{
+export type RelayExec = Readonly<{
   quote: RelayQuote
-  request: RelayQuoteRequest
+  request: RelayRequest
 }>
 
 /** Proof that route execution reached a terminal, successful destination state. */
-export type RelayExecutionResult = Readonly<{
+export type RelayResult = Readonly<{
   reference: string
   status: 'confirmed'
 }>
@@ -38,73 +36,66 @@ export type RelayExecutionResult = Readonly<{
 /** A relay route explicitly trusted by the application. */
 export type RelayRoute = Readonly<{
   name: string
-  quoteExactOutput(request: RelayQuoteRequest): MaybePromise<RelayQuote>
-  execute(request: RelayExecutionRequest): MaybePromise<RelayExecutionResult>
+  quote(request: RelayRequest): MaybePromise<RelayQuote>
+  execute(request: RelayExec): MaybePromise<RelayResult>
 }>
 
 /** Options for exact-output cross-network payment funding. */
-export type RelayPayWithOptions = Readonly<{
-  destination: EvmFundingAccount
+export type RelayFundOptions = Readonly<{
+  balance(account: EvmAccount): MaybePromise<bigint>
+  from: EvmAccount
   routes: readonly RelayRoute[]
-  source: EvmFundingAccount
-  readDestinationBalance(account: EvmFundingAccount): MaybePromise<bigint>
+  to: EvmAccount
   /** Stable operation identity override for durable reconciliation. */
-  createOperationId?(requirementKey: string): string
+  id?(requirementKey: string): string
   /** Maximum simultaneous route quote calls. @default 4 */
-  quoteConcurrency?: number
-  /** Maximum time allowed for one route quote. @default 10 */
-  quoteTimeoutSeconds?: number
+  concurrency?: number
+  /** Maximum time allowed for one route quote. @default 10000 */
+  timeoutMs?: number
 }>
 
-/** Default maximum number of simultaneous relay-route quote operations. */
-export const relayQuoteConcurrency = 4
+const defaultConcurrency = 4
+const defaultTimeoutMs = 10_000
 
-/** Default timeout for one relay-route quote. */
-export const relayQuoteTimeoutSeconds = 10
-
-/** Creates a funding source that obtains an exact payment shortfall through trusted relay routes. */
-export function relayPayWith(options: RelayPayWithOptions): FundingSource {
+/** Creates a funder that obtains an exact payment shortfall through trusted relay routes. */
+export function relayFund(options: RelayFundOptions): Funder {
   validateOptions(options)
-  const source = fundingAccountSnapshot(options.source)
-  const destination = fundingAccountSnapshot(options.destination)
+  const from = accountSnapshot(options.from)
+  const to = accountSnapshot(options.to)
   const routes = Object.freeze(options.routes.map(routeSnapshot))
-  const quoteConcurrency = options.quoteConcurrency ?? relayQuoteConcurrency
-  const quoteTimeoutSeconds = options.quoteTimeoutSeconds ?? relayQuoteTimeoutSeconds
+  const concurrency = options.concurrency ?? defaultConcurrency
+  const timeoutMs = options.timeoutMs ?? defaultTimeoutMs
   return Object.freeze({
-    name: 'relay-pay-with',
+    name: 'relay',
     resolve(requirement) {
       if (
-        requirement.network !== destination.network ||
-        requirement.asset.toLowerCase() !== destination.asset.toLowerCase()
+        requirement.network !== to.network ||
+        requirement.asset.toLowerCase() !== to.asset.toLowerCase()
       )
         return undefined
       return Object.freeze({
         ...requirement,
-        asset: destination.asset,
-        currency: destination.currency,
-        decimals: destination.decimals,
+        asset: to.asset,
+        currency: to.currency,
+        decimals: to.decimals,
       })
     },
     async prepare(requirement, { policy }) {
       if (
-        requirement.network !== destination.network ||
-        requirement.asset.toLowerCase() !== destination.asset.toLowerCase()
+        requirement.network !== to.network ||
+        requirement.asset.toLowerCase() !== to.asset.toLowerCase()
       )
         throw new FundingError('Relay destination does not match the selected payment')
-      if (
-        policy.sameCurrencyOnly &&
-        source.currency.toUpperCase() !== destination.currency.toUpperCase()
-      )
+      if (policy.sameCurrencyOnly && from.currency.toUpperCase() !== to.currency.toUpperCase())
         throw new NoRouteError('Relay source and destination currencies do not match')
 
-      const balance = await readBalance(options.readDestinationBalance, destination)
+      const balance = await readBalance(options.balance, to)
       if (balance >= requirement.amount)
         return Object.freeze({
           funding: Object.freeze({
-            fundingSource: 'relay-pay-with',
             status: 'available',
-            network: destination.network,
-            assetOut: destination.asset,
+            network: to.network,
+            assetOut: to.asset,
             amountOut: requirement.amount,
           }),
         })
@@ -119,26 +110,26 @@ export function relayPayWith(options: RelayPayWithOptions): FundingSource {
         requirement.recipient ?? '',
         requirement.resource ?? '',
       ].join(':')
-      const operationId = options.createOperationId?.(requirementKey) ?? crypto.randomUUID()
+      const operationId = options.id?.(requirementKey) ?? crypto.randomUUID()
       if (typeof operationId !== 'string' || !operationId.trim())
         throw new FundingError('Relay operation ID must be a non-empty string')
       const deadline = nowSeconds() + policy.deadlineSeconds
 
       return beforeDeadline(deadline, operationId, async (signal) => {
-        const request: RelayQuoteRequest = Object.freeze({
+        const request: RelayRequest = Object.freeze({
           amountOut,
           deadline,
-          destination,
+          from,
           maxSlippageBps: policy.maxSlippageBps,
-          operationId,
+          id: operationId,
           signal,
-          source,
+          to,
         })
         const candidates = (
-          await mapConcurrent(routes, quoteConcurrency, async (route) => {
+          await mapConcurrent(routes, concurrency, async (route) => {
             try {
-              const quote = Object.freeze(await quoteRoute(route, request, quoteTimeoutSeconds))
-              return validQuote(quote, route, request) ? { quote, route } : undefined
+              const quote = Object.freeze(await quoteRoute(route, request, timeoutMs))
+              return validQuote(quote, request) ? { quote, route } : undefined
             } catch {
               return undefined
             }
@@ -147,44 +138,40 @@ export function relayPayWith(options: RelayPayWithOptions): FundingSource {
           (candidate): candidate is Readonly<{ quote: RelayQuote; route: RelayRoute }> =>
             candidate !== undefined,
         )
-        const liveCandidates = candidates.filter(({ quote, route }) =>
-          validQuote(quote, route, request),
-        )
+        const liveCandidates = candidates.filter(({ quote }) => validQuote(quote, request))
         const selected = liveCandidates.sort((left, right) =>
           compareQuotes(left.quote, right.quote),
         )[0]
         if (!selected) throw new NoRouteError('No trusted relay can fund the payment')
 
-        let result: RelayExecutionResult
+        let result: RelayResult
         try {
           const candidate: unknown = await selected.route.execute(
             Object.freeze({ quote: selected.quote, request }),
           )
           if (!validExecutionResult(candidate)) throw new Error('Invalid relay execution result')
           result = candidate
-        } catch {
-          throw new RelayReconciliationError(operationId)
+        } catch (cause) {
+          throw new RelayReconciliationError(operationId, { cause })
         }
         let fundedBalance: bigint
         try {
-          fundedBalance = await readBalance(options.readDestinationBalance, destination)
-        } catch {
-          throw new RelayReconciliationError(operationId)
+          fundedBalance = await readBalance(options.balance, to)
+        } catch (cause) {
+          throw new RelayReconciliationError(operationId, { cause })
         }
         if (fundedBalance < requirement.amount)
-          throw new RelayReconciliationError(
-            operationId,
-            `Relay confirmation did not acquire the required balance; reconcile operation ${operationId} before retrying`,
-          )
+          throw new RelayReconciliationError(operationId, {
+            message: `Relay confirmation did not acquire the required balance; reconcile operation ${operationId} before retrying`,
+          })
         return Object.freeze({
           funding: Object.freeze({
             route: selected.route.name,
-            fundingSource: 'relay-pay-with',
             status: 'acquired',
-            network: destination.network,
-            assetIn: source.asset,
+            network: to.network,
+            assetIn: from.asset,
             amountIn: selected.quote.amountIn,
-            assetOut: destination.asset,
+            assetOut: to.asset,
             amountOut,
             reference: result.reference,
           }),
@@ -194,7 +181,7 @@ export function relayPayWith(options: RelayPayWithOptions): FundingSource {
   })
 }
 
-function validExecutionResult(result: unknown): result is RelayExecutionResult {
+function validExecutionResult(result: unknown): result is RelayResult {
   return (
     typeof result === 'object' &&
     result !== null &&
@@ -206,14 +193,10 @@ function validExecutionResult(result: unknown): result is RelayExecutionResult {
   )
 }
 
-function validQuote(quote: RelayQuote, route: RelayRoute, request: RelayQuoteRequest): boolean {
+function validQuote(quote: RelayQuote, request: RelayRequest): boolean {
   return (
     typeof quote.amountIn === 'bigint' &&
-    typeof quote.route === 'string' &&
-    typeof quote.operationId === 'string' &&
     typeof quote.reference === 'string' &&
-    quote.route === route.name &&
-    quote.operationId === request.operationId &&
     quote.amountIn > 0n &&
     quote.reference.length > 0 &&
     (quote.expiresAt === undefined || Number.isSafeInteger(quote.expiresAt)) &&
@@ -223,8 +206,8 @@ function validQuote(quote: RelayQuote, route: RelayRoute, request: RelayQuoteReq
 
 async function quoteRoute(
   route: RelayRoute,
-  request: RelayQuoteRequest,
-  timeoutSeconds: number,
+  request: RelayRequest,
+  timeoutMs: number,
 ): Promise<RelayQuote> {
   const controller = new AbortController()
   const abort = () => controller.abort()
@@ -232,7 +215,7 @@ async function quoteRoute(
   const routeRequest = Object.freeze({ ...request, signal: controller.signal })
   const timeoutMilliseconds = Math.max(
     0,
-    Math.min(timeoutSeconds * 1_000, request.deadline * 1_000 - Date.now()),
+    Math.min(timeoutMs, request.deadline * 1_000 - Date.now()),
   )
   let rejectTimeout!: (error: Error) => void
   const timedOut = new Promise<never>((_resolve, reject) => {
@@ -243,7 +226,7 @@ async function quoteRoute(
     rejectTimeout(new FundingError(`Relay route ${route.name} quote timed out`))
   }, timeoutMilliseconds)
   try {
-    return await Promise.race([route.quoteExactOutput(routeRequest), timedOut])
+    return await Promise.race([route.quote(routeRequest), timedOut])
   } finally {
     clearTimeout(timeout)
     request.signal.removeEventListener('abort', abort)
@@ -268,10 +251,9 @@ async function beforeDeadline<result>(
     () => {
       controller.abort()
       rejectExpired(
-        new RelayReconciliationError(
-          operationId,
-          `Relay funding timed out; reconcile operation ${operationId} before retrying`,
-        ),
+        new RelayReconciliationError(operationId, {
+          message: `Relay funding timed out; reconcile operation ${operationId} before retrying`,
+        }),
       )
     },
     Math.max(0, deadline * 1_000 - Date.now()),
@@ -305,19 +287,19 @@ function nowSeconds(): number {
   return Math.floor(Date.now() / 1_000)
 }
 
-function validateOptions(options: RelayPayWithOptions): void {
+function validateOptions(options: RelayFundOptions): void {
   if (options.routes.length === 0)
     throw new FundingError('At least one trusted relay route is required')
   if (
-    options.quoteConcurrency !== undefined &&
-    (!Number.isInteger(options.quoteConcurrency) || options.quoteConcurrency <= 0)
+    options.concurrency !== undefined &&
+    (!Number.isInteger(options.concurrency) || options.concurrency <= 0)
   )
-    throw new FundingError('quoteConcurrency must be a positive integer')
+    throw new FundingError('concurrency must be a positive integer')
   if (
-    options.quoteTimeoutSeconds !== undefined &&
-    (!Number.isFinite(options.quoteTimeoutSeconds) || options.quoteTimeoutSeconds <= 0)
+    options.timeoutMs !== undefined &&
+    (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0)
   )
-    throw new FundingError('quoteTimeoutSeconds must be a positive number')
+    throw new FundingError('timeoutMs must be a positive number')
   const names = new Set<string>()
   for (const route of options.routes) {
     if (typeof route.name !== 'string' || !route.name.trim())
@@ -325,11 +307,11 @@ function validateOptions(options: RelayPayWithOptions): void {
     if (names.has(route.name)) throw new FundingError(`Duplicate relay route: ${route.name}`)
     names.add(route.name)
   }
-  fundingAccountSnapshot(options.source)
-  fundingAccountSnapshot(options.destination)
+  accountSnapshot(options.from)
+  accountSnapshot(options.to)
 }
 
-function fundingAccountSnapshot(account: EvmFundingAccount): EvmFundingAccount {
+function accountSnapshot(account: EvmAccount): EvmAccount {
   if (!Number.isSafeInteger(account.chainId) || account.chainId <= 0)
     throw new FundingError('Funding account chainId must be a positive safe integer')
   if (account.network !== `eip155:${account.chainId}`)
@@ -347,13 +329,13 @@ function routeSnapshot(route: RelayRoute): RelayRoute {
   return Object.freeze({
     name: route.name,
     execute: route.execute.bind(route),
-    quoteExactOutput: route.quoteExactOutput.bind(route),
+    quote: route.quote.bind(route),
   })
 }
 
 async function readBalance(
-  read: RelayPayWithOptions['readDestinationBalance'],
-  account: EvmFundingAccount,
+  read: RelayFundOptions['balance'],
+  account: EvmAccount,
 ): Promise<bigint> {
   const balance = await read(account)
   if (typeof balance !== 'bigint' || balance < 0n)

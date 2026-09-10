@@ -2,12 +2,12 @@ import { createBeforePayment } from './prepare.js'
 import type { MachineFetch, MachineFetchOptions } from './types.js'
 
 export * from './errors.js'
-export { createPaymentPlan, executePaymentPlan } from './prepare.js'
+export { plan, runPlan } from './prepare.js'
 export type * from './types.js'
 
 /** Creates a Fetch-compatible client that prepares funds before payment signing. */
 export function machineFetch(options: MachineFetchOptions): MachineFetch {
-  const bound = options.paymentClient.bind({
+  const bound = options.client.bind({
     beforePayment: createBeforePayment(options),
   })
 

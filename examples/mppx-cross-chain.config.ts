@@ -34,7 +34,7 @@ const source = tempoOusdToBaseUsdc({
 export default {
   extensions: [
     Mppx.extension({
-      fundingSources: [source],
+      funders: [source],
       policy: {
         maxPayment: { amount: '0.25', currency: 'USD' },
         maxSlippageBps: 50,

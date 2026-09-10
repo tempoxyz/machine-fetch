@@ -32,7 +32,7 @@ const source = tempoOusdToBaseUsdc({
 
 const x402 = new x402Client().register(`eip155:${base.id}`, new ExactEvmScheme(account))
 const fetchPaid = x402Fetch(x402, {
-  fundingSources: [source],
+  funders: [source],
   policy: {
     maxPayment: { amount: '0.25', currency: 'USD' },
     maxSlippageBps: 50,

@@ -5,20 +5,20 @@ showSearch: false
 
 # `machine-fetch/evm` [Fund EVM payments through trusted routes]
 
-## `evmPayWith`
+## `evmFund`
 
-Creates a `FundingSource` backed by Viem token definitions and caller-trusted exact-output routes.
+Creates a `Funder` backed by Viem token definitions and caller-trusted exact-output routes.
 
 ```ts
-import { evmPayWith } from 'machine-fetch/evm'
+import { evmFund } from 'machine-fetch/evm'
 
-const source = evmPayWith({
-  paymentTokens: [requestedToken],
-  sourceTokens: [fundingToken],
+const source = evmFund({
+  outputs: [requestedToken],
+  inputs: [fundingToken],
   routes: [trustedRoute], // [!code hl:start]
-  getClient,
-  quoteConcurrency: 4,
-  quoteTimeoutSeconds: 10,
+  client,
+  concurrency: 4,
+  timeoutMs: 10_000,
   // [!code hl:end]
 })
 ```
@@ -26,15 +26,15 @@ const source = evmPayWith({
 ### Options
 
 ```ts
-type EvmPayWithOptions = Readonly<{
-  paymentTokens: readonly Token[]
-  sourceTokens: readonly Token[]
+type EvmFundOptions = Readonly<{
+  outputs: readonly Token[]
+  inputs: readonly Token[]
   routes: readonly EvmRoute[]
-  getClient(chainId: number): MaybePromise<EvmClient | undefined>
+  client(chainId: number): MaybePromise<EvmClient | undefined>
   account?: Address
-  quoteConcurrency?: number       // default 4
-  quoteTimeoutSeconds?: number    // default 10
-  readBalance?(parameters: {
+  concurrency?: number       // default 4
+  timeoutMs?: number         // default 10000
+  balance?(parameters: {
     client: EvmClient
     account: Address
     token: EvmToken
@@ -42,24 +42,21 @@ type EvmPayWithOptions = Readonly<{
 }>
 ```
 
-`paymentTokens` allowlists assets a service may request. `sourceTokens` lists assets the account may spend. Each funded-input and route pair is quoted independently with bounded concurrency and an isolated timeout. Support or quote failures do not suppress other candidates.
+`outputs` allowlists assets a service may request. `inputs` lists assets the account may spend. Each funded-input and route pair is quoted independently with bounded concurrency and an isolated timeout. Failed or declined quotes do not suppress other candidates.
 
 The source checks target balance, acquires only the shortfall, filters same-currency assets by default, applies policy slippage, selects the cheapest decimal-normalized live quote, executes once, and verifies the final balance. Acquisitions are serialized per chain and account.
 
-## `defineEvmRoute`
+## `evmRoute`
 
 Creates a frozen snapshot of a trusted route.
 
 ```ts
-import { defineEvmRoute } from 'machine-fetch/evm'
+import { evmRoute } from 'machine-fetch/evm'
 
-const route = defineEvmRoute({
+const route = evmRoute({
   name: 'canonical-dex',
-  async supports(parameters) {
-    return parameters.chainId === 8453
-  },
-  async quoteExactOutput(parameters) {
-    return { amountIn, expiresAt, data }
+  async quote(parameters) {
+    return parameters.chainId === 8453 ? { amountIn, expiresAt, data } : undefined
   },
   async execute(parameters) {
     return { reference: transactionHash }
@@ -74,16 +71,15 @@ The route owns router allowlisting, allowance strategy, simulation, and transact
 ```ts
 type EvmRoute = Readonly<{
   name: string
-  supports(parameters: EvmRouteSupportParameters): MaybePromise<boolean>
-  quoteExactOutput(parameters: EvmRouteQuoteParameters): MaybePromise<EvmRouteQuote>
-  execute(parameters: EvmRouteExecutionParameters): MaybePromise<
+  quote(parameters: EvmQuoteRequest): MaybePromise<EvmQuote | undefined>
+  execute(parameters: EvmExec): MaybePromise<
     Readonly<{ reference?: string }> | undefined
   >
 }>
 ```
 
-`EvmRouteQuoteParameters` adds `amountOut` to support parameters. Execution receives the account, frozen quote, policy-bounded `maxAmountIn`, and effective deadline.
+Returning `undefined` from `quote` declines the pair. Execution receives the account, frozen quote, policy-bounded `maxAmountIn`, and effective deadline.
 
 ## Exports
 
-The subpath exports `EvmClient`, `EvmToken`, `EvmRouteQuote`, `EvmRouteSupportParameters`, `EvmRouteQuoteParameters`, `EvmRouteExecutionParameters`, `EvmRoute`, `EvmPayWithOptions`, `evmQuoteConcurrency`, and `evmQuoteTimeoutSeconds`.
+The subpath exports `EvmClient`, `EvmToken`, `EvmQuote`, `EvmQuoteRequest`, `EvmExec`, `EvmRoute`, and `EvmFundOptions`.

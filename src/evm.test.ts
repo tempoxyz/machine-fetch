@@ -3,8 +3,8 @@ import { readContract } from 'viem/actions'
 import { defineToken, type Token } from 'viem/tokens'
 import { describe, expect, test, vi } from 'vitest'
 import { FundingError, InsufficientFundsError, NoRouteError } from './errors.js'
-import { defineEvmRoute, type EvmClient, type EvmRoute, evmPayWith } from './evm.js'
-import type { FundingSourceContext, PaymentRequirement } from './types.js'
+import { type EvmClient, type EvmRoute, evmFund, evmRoute } from './evm.js'
+import type { FundContext, PaymentRequirement } from './types.js'
 
 const targetAddress = '0x0000000000000000000000000000000000000001' as Address
 const usdcAddress = '0x0000000000000000000000000000000000000002' as Address
@@ -55,33 +55,32 @@ const requirement: PaymentRequirement = {
   asset: targetAddress,
   amount: 100n,
 }
-const context: FundingSourceContext = {
+const context: FundContext = {
   policy: { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineSeconds: 30 },
 }
-const crossCurrencyContext: FundingSourceContext = {
+const crossCurrencyContext: FundContext = {
   policy: { ...context.policy, sameCurrencyOnly: false },
 }
 
 vi.mock('viem/actions', () => ({ readContract: vi.fn() }))
 
 function route(overrides: Partial<EvmRoute> = {}): EvmRoute {
-  return defineEvmRoute({
+  return evmRoute({
     name: 'dex',
-    supports: () => true,
-    quoteExactOutput: () => ({ amountIn: 50n }),
+    quote: () => ({ amountIn: 50n }),
     execute: () => undefined,
     ...overrides,
   })
 }
 
-describe('evmPayWith', () => {
+describe('evmFund', () => {
   test('enriches payment metadata from Viem tokens', async () => {
-    const source = evmPayWith({
-      paymentTokens: [target],
-      sourceTokens: [usdc],
+    const source = evmFund({
+      outputs: [target],
+      inputs: [usdc],
       routes: [route()],
-      getClient: () => client,
-      readBalance: () => 100n,
+      client: () => client,
+      balance: () => 100n,
     })
     expect(await source.resolve?.(requirement)).toMatchObject({
       currency: 'USD',
@@ -91,12 +90,12 @@ describe('evmPayWith', () => {
 
   test('uses an existing target balance without a route transaction', async () => {
     const execute = vi.fn(() => undefined)
-    const source = evmPayWith({
-      paymentTokens: [target],
-      sourceTokens: [usdc],
+    const source = evmFund({
+      outputs: [target],
+      inputs: [usdc],
       routes: [route({ execute })],
-      getClient: () => client,
-      readBalance: () => 100n,
+      client: () => client,
+      balance: () => 100n,
     })
     await expect(source.prepare(requirement, context)).resolves.toMatchObject({
       funding: { status: 'available' },
@@ -110,12 +109,12 @@ describe('evmPayWith', () => {
       funded = true
       return { reference: '0xtx' }
     })
-    const source = evmPayWith({
-      paymentTokens: [target],
-      sourceTokens: [usdc],
+    const source = evmFund({
+      outputs: [target],
+      inputs: [usdc],
       routes: [route({ execute })],
-      getClient: () => client,
-      readBalance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
+      client: () => client,
+      balance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
     })
     const result = await source.prepare(requirement, context)
     expect(execute).toHaveBeenCalledWith(
@@ -130,19 +129,19 @@ describe('evmPayWith', () => {
       funded = true
       return undefined
     })
-    const source = evmPayWith({
-      paymentTokens: [target],
-      sourceTokens: [usdc],
+    const source = evmFund({
+      outputs: [target],
+      inputs: [usdc],
       routes: [
-        route({ name: 'offline', quoteExactOutput: () => Promise.reject(new Error('offline')) }),
+        route({ name: 'offline', quote: () => Promise.reject(new Error('offline')) }),
         route({ name: 'working', execute }),
       ],
-      getClient: () => client,
-      readBalance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
+      client: () => client,
+      balance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
     })
 
     await expect(source.prepare(requirement, context)).resolves.toMatchObject({
-      funding: { route: 'working', fundingSource: 'evm-pay-with' },
+      funding: { route: 'working' },
     })
     expect(execute).toHaveBeenCalledOnce()
   })
@@ -157,7 +156,7 @@ describe('evmPayWith', () => {
     const routes = Array.from({ length: 5 }, (_, index) =>
       route({
         name: `route-${index}`,
-        async quoteExactOutput() {
+        async quote() {
           active++
           maximum = Math.max(maximum, active)
           await gate
@@ -166,13 +165,13 @@ describe('evmPayWith', () => {
         },
       }),
     )
-    const source = evmPayWith({
-      paymentTokens: [target],
-      sourceTokens: [usdc],
+    const source = evmFund({
+      outputs: [target],
+      inputs: [usdc],
       routes,
-      quoteConcurrency: 2,
-      getClient: () => client,
-      readBalance: ({ token }) => (token.address === targetAddress ? 0n : 1_000n),
+      concurrency: 2,
+      client: () => client,
+      balance: ({ token }) => (token.address === targetAddress ? 0n : 1_000n),
     })
 
     const preparation = source.prepare(requirement, context)
@@ -191,32 +190,32 @@ describe('evmPayWith', () => {
       funded = true
       return undefined
     })
-    const source = evmPayWith({
-      paymentTokens: [target],
-      sourceTokens: [usdc],
+    const source = evmFund({
+      outputs: [target],
+      inputs: [usdc],
       routes: [
         route({
           name: 'expiring',
           execute: expiredExecute,
-          quoteExactOutput: () => ({ amountIn: 1n, expiresAt: 1_767_225_601 }),
+          quote: () => ({ amountIn: 1n, expiresAt: 1_767_225_601 }),
         }),
         route({
           name: 'slow-live',
           execute: liveExecute,
-          quoteExactOutput: async () => {
+          quote: async () => {
             await new Promise((resolve) => setTimeout(resolve, 1_500))
             return { amountIn: 2n }
           },
         }),
       ],
-      getClient: () => client,
-      readBalance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
+      client: () => client,
+      balance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
     })
 
     const preparation = source.prepare(requirement, context)
     await vi.advanceTimersByTimeAsync(1_500)
     await expect(preparation).resolves.toMatchObject({
-      funding: { route: 'slow-live', fundingSource: 'evm-pay-with' },
+      funding: { route: 'slow-live' },
     })
     expect(expiredExecute).not.toHaveBeenCalled()
     expect(liveExecute).toHaveBeenCalledOnce()
@@ -230,23 +229,23 @@ describe('evmPayWith', () => {
       funded = true
       return undefined
     })
-    const source = evmPayWith({
-      paymentTokens: [target],
-      sourceTokens: [usdc],
+    const source = evmFund({
+      outputs: [target],
+      inputs: [usdc],
       routes: [
-        route({ name: 'hung', supports: () => new Promise(() => undefined) }),
+        route({ name: 'hung', quote: () => new Promise(() => undefined) }),
         route({ name: 'healthy', execute: healthyExecute }),
       ],
-      quoteConcurrency: 1,
-      quoteTimeoutSeconds: 1,
-      getClient: () => client,
-      readBalance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
+      concurrency: 1,
+      timeoutMs: 1_000,
+      client: () => client,
+      balance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
     })
 
     const preparation = source.prepare(requirement, context)
     await vi.advanceTimersByTimeAsync(1_000)
     await expect(preparation).resolves.toMatchObject({
-      funding: { route: 'healthy', fundingSource: 'evm-pay-with' },
+      funding: { route: 'healthy' },
     })
     expect(healthyExecute).toHaveBeenCalledOnce()
     vi.useRealTimers()
@@ -255,15 +254,15 @@ describe('evmPayWith', () => {
   test('does not execute after quote collection exhausts the funding deadline', async () => {
     vi.useFakeTimers()
     const execute = vi.fn()
-    const source = evmPayWith({
-      paymentTokens: [target],
-      sourceTokens: [usdc],
+    const source = evmFund({
+      outputs: [target],
+      inputs: [usdc],
       routes: [
         route({ execute }),
-        route({ name: 'hung', supports: () => new Promise(() => undefined) }),
+        route({ name: 'hung', quote: () => new Promise(() => undefined) }),
       ],
-      getClient: () => client,
-      readBalance: ({ token }) => (token.address === targetAddress ? 0n : 1_000n),
+      client: () => client,
+      balance: ({ token }) => (token.address === targetAddress ? 0n : 1_000n),
     })
 
     const preparation = source.prepare(requirement, {
@@ -282,11 +281,7 @@ describe('evmPayWith', () => {
     class PrototypeRoute implements EvmRoute {
       readonly name = 'prototype-route'
 
-      supports() {
-        return true
-      }
-
-      quoteExactOutput() {
+      quote() {
         return { amountIn: 50n }
       }
 
@@ -295,16 +290,16 @@ describe('evmPayWith', () => {
         return undefined
       }
     }
-    const source = evmPayWith({
-      paymentTokens: [target],
-      sourceTokens: [usdc],
+    const source = evmFund({
+      outputs: [target],
+      inputs: [usdc],
       routes: [new PrototypeRoute()],
-      getClient: () => client,
-      readBalance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
+      client: () => client,
+      balance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
     })
 
     await expect(source.prepare(requirement, context)).resolves.toMatchObject({
-      funding: { route: 'prototype-route', fundingSource: 'evm-pay-with' },
+      funding: { route: 'prototype-route' },
     })
   })
 
@@ -326,9 +321,9 @@ describe('evmPayWith', () => {
       symbol: 'USDC',
     } as unknown as Token
     let funded = false
-    const source = evmPayWith({
-      paymentTokens: [mutableTarget],
-      sourceTokens: [mutableInput],
+    const source = evmFund({
+      outputs: [mutableTarget],
+      inputs: [mutableInput],
       routes: [
         route({
           execute: () => {
@@ -337,8 +332,8 @@ describe('evmPayWith', () => {
           },
         }),
       ],
-      getClient: () => client,
-      readBalance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
+      client: () => client,
+      balance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
     })
 
     mutableTarget.addresses[8453] = eurcAddress
@@ -354,7 +349,7 @@ describe('evmPayWith', () => {
       decimals: 6,
     })
     await expect(source.prepare(requirement, context)).resolves.toMatchObject({
-      funding: { assetIn: usdcAddress, route: 'dex', fundingSource: 'evm-pay-with' },
+      funding: { assetIn: usdcAddress, route: 'dex' },
     })
   })
 
@@ -362,24 +357,23 @@ describe('evmPayWith', () => {
     let funded = false
     const quote = { amountIn: 50n }
     const trustedRoute = route({
-      supports: (parameters) => {
+      quote: (parameters) => {
         expect(Object.isFrozen(parameters)).toBe(true)
         expect(Object.isFrozen(parameters.tokenIn)).toBe(true)
-        return true
+        return quote
       },
-      quoteExactOutput: () => quote,
       execute: ({ quote: selected }) => {
         expect(Object.isFrozen(selected)).toBe(true)
         funded = true
         return undefined
       },
     })
-    const source = evmPayWith({
-      paymentTokens: [target],
-      sourceTokens: [usdc],
+    const source = evmFund({
+      outputs: [target],
+      inputs: [usdc],
       routes: [trustedRoute],
-      getClient: () => client,
-      readBalance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
+      client: () => client,
+      balance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
     })
 
     await expect(source.prepare(requirement, context)).resolves.toBeDefined()
@@ -388,56 +382,55 @@ describe('evmPayWith', () => {
 
   test('acquires only the target balance shortfall', async () => {
     let funded = false
-    const quoteExactOutput = vi.fn(({ amountOut }) => ({ amountIn: amountOut }))
-    const source = evmPayWith({
-      paymentTokens: [target],
-      sourceTokens: [usdc],
+    const quote = vi.fn(({ amountOut }) => ({ amountIn: amountOut }))
+    const source = evmFund({
+      outputs: [target],
+      inputs: [usdc],
       routes: [
         route({
-          quoteExactOutput,
+          quote,
           execute: () => {
             funded = true
             return undefined
           },
         }),
       ],
-      getClient: () => client,
-      readBalance: ({ token }) =>
-        token.address === targetAddress ? (funded ? 100n : 40n) : 1_000n,
+      client: () => client,
+      balance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 40n) : 1_000n),
     })
     await source.prepare(requirement, context)
-    expect(quoteExactOutput).toHaveBeenCalledWith(expect.objectContaining({ amountOut: 60n }))
+    expect(quote).toHaveBeenCalledWith(expect.objectContaining({ amountOut: 60n }))
   })
 
   test('fails closed when a route does not deliver the target balance', async () => {
-    const source = evmPayWith({
-      paymentTokens: [target],
-      sourceTokens: [usdc],
+    const source = evmFund({
+      outputs: [target],
+      inputs: [usdc],
       routes: [route()],
-      getClient: () => client,
-      readBalance: ({ token }) => (token.address === targetAddress ? 0n : 1_000n),
+      client: () => client,
+      balance: ({ token }) => (token.address === targetAddress ? 0n : 1_000n),
     })
     await expect(source.prepare(requirement, context)).rejects.toThrow('without acquiring')
   })
 
   test('rejects cross-currency source tokens by default', async () => {
-    const source = evmPayWith({
-      paymentTokens: [target],
-      sourceTokens: [eurc],
+    const source = evmFund({
+      outputs: [target],
+      inputs: [eurc],
       routes: [route()],
-      getClient: () => client,
-      readBalance: ({ token }) => (token.address === targetAddress ? 0n : 1_000n),
+      client: () => client,
+      balance: ({ token }) => (token.address === targetAddress ? 0n : 1_000n),
     })
     await expect(source.prepare(requirement, context)).rejects.toThrow(NoRouteError)
   })
 
   test('reports empty source balances', async () => {
-    const source = evmPayWith({
-      paymentTokens: [target],
-      sourceTokens: [usdc],
+    const source = evmFund({
+      outputs: [target],
+      inputs: [usdc],
       routes: [route()],
-      getClient: () => client,
-      readBalance: () => 0n,
+      client: () => client,
+      balance: () => 0n,
     })
     await expect(source.prepare(requirement, context)).rejects.toThrow(InsufficientFundsError)
   })
@@ -448,12 +441,12 @@ describe('evmPayWith', () => {
       funded = true
       return undefined
     })
-    const source = evmPayWith({
-      paymentTokens: [target],
-      sourceTokens: [usdc],
+    const source = evmFund({
+      outputs: [target],
+      inputs: [usdc],
       routes: [route({ execute })],
-      getClient: () => client,
-      readBalance: ({ token }) =>
+      client: () => client,
+      balance: ({ token }) =>
         token.address === targetAddress && funded
           ? 100n
           : token.address === targetAddress
@@ -467,12 +460,12 @@ describe('evmPayWith', () => {
   test.each(['solana:mainnet', 'eip155:0', 'eip155:9007199254740992'])(
     'ignores unsupported payment network %s',
     async (network) => {
-      const source = evmPayWith({
-        paymentTokens: [target],
-        sourceTokens: [usdc],
+      const source = evmFund({
+        outputs: [target],
+        inputs: [usdc],
         routes: [route()],
-        getClient: () => client,
-        readBalance: () => 100n,
+        client: () => client,
+        balance: () => 100n,
       })
       const unsupported = { ...requirement, network }
 
@@ -484,12 +477,12 @@ describe('evmPayWith', () => {
   )
 
   test('ignores unknown tokens and token definitions without the target chain', async () => {
-    const source = evmPayWith({
-      paymentTokens: [target, tokenOnAnotherChain],
-      sourceTokens: [usdc],
+    const source = evmFund({
+      outputs: [target, tokenOnAnotherChain],
+      inputs: [usdc],
       routes: [route()],
-      getClient: () => client,
-      readBalance: () => 100n,
+      client: () => client,
+      balance: () => 100n,
     })
 
     expect(
@@ -501,12 +494,12 @@ describe('evmPayWith', () => {
   })
 
   test('omits currency when token metadata has none', async () => {
-    const source = evmPayWith({
-      paymentTokens: [tokenWithoutCurrency],
-      sourceTokens: [usdc],
+    const source = evmFund({
+      outputs: [tokenWithoutCurrency],
+      inputs: [usdc],
       routes: [route()],
-      getClient: () => client,
-      readBalance: () => 100n,
+      client: () => client,
+      balance: () => 100n,
     })
 
     const resolved = await source.resolve?.({
@@ -518,19 +511,19 @@ describe('evmPayWith', () => {
   })
 
   test('requires a configured client and account', async () => {
-    const withoutClient = evmPayWith({
-      paymentTokens: [target],
-      sourceTokens: [usdc],
+    const withoutClient = evmFund({
+      outputs: [target],
+      inputs: [usdc],
       routes: [route()],
-      getClient: () => undefined,
-      readBalance: () => 100n,
+      client: () => undefined,
+      balance: () => 100n,
     })
-    const withoutAccount = evmPayWith({
-      paymentTokens: [target],
-      sourceTokens: [usdc],
+    const withoutAccount = evmFund({
+      outputs: [target],
+      inputs: [usdc],
       routes: [route()],
-      getClient: () => ({ account: undefined }) as unknown as EvmClient,
-      readBalance: () => 100n,
+      client: () => ({ account: undefined }) as unknown as EvmClient,
+      balance: () => 100n,
     })
 
     await expect(withoutClient.prepare(requirement, context)).rejects.toThrow('No Viem client')
@@ -539,12 +532,12 @@ describe('evmPayWith', () => {
 
   test('uses an explicit account and Viem balanceOf by default', async () => {
     vi.mocked(readContract).mockResolvedValueOnce(100n)
-    const source = evmPayWith({
+    const source = evmFund({
       account,
-      paymentTokens: [target],
-      sourceTokens: [usdc],
+      outputs: [target],
+      inputs: [usdc],
       routes: [route()],
-      getClient: () => ({ account: undefined }) as unknown as EvmClient,
+      client: () => ({ account: undefined }) as unknown as EvmClient,
     })
 
     await expect(source.prepare(requirement, context)).resolves.toMatchObject({
@@ -558,9 +551,9 @@ describe('evmPayWith', () => {
 
   test('allows cross-currency acquisition when configured', async () => {
     let funded = false
-    const source = evmPayWith({
-      paymentTokens: [target],
-      sourceTokens: [target, eurc],
+    const source = evmFund({
+      outputs: [target],
+      inputs: [target, eurc],
       routes: [
         route({
           execute: () => {
@@ -569,8 +562,8 @@ describe('evmPayWith', () => {
           },
         }),
       ],
-      getClient: () => client,
-      readBalance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
+      client: () => client,
+      balance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
     })
 
     await expect(source.prepare(requirement, crossCurrencyContext)).resolves.toMatchObject({
@@ -579,17 +572,17 @@ describe('evmPayWith', () => {
   })
 
   test.each([
-    [route({ supports: () => false }), 'No trusted route'],
-    [route({ quoteExactOutput: () => ({ amountIn: 0n }) }), 'No trusted route'],
-    [route({ quoteExactOutput: () => ({ amountIn: 50n, expiresAt: 1 }) }), 'No trusted route'],
-    [route({ quoteExactOutput: () => ({ amountIn: 2_000n }) }), 'No trusted route'],
+    [route({ quote: () => undefined }), 'No trusted route'],
+    [route({ quote: () => ({ amountIn: 0n }) }), 'No trusted route'],
+    [route({ quote: () => ({ amountIn: 50n, expiresAt: 1 }) }), 'No trusted route'],
+    [route({ quote: () => ({ amountIn: 2_000n }) }), 'No trusted route'],
   ])('rejects unusable route quotes %#', async (unusableRoute, message) => {
-    const source = evmPayWith({
-      paymentTokens: [target],
-      sourceTokens: [usdc],
+    const source = evmFund({
+      outputs: [target],
+      inputs: [usdc],
       routes: [unusableRoute],
-      getClient: () => client,
-      readBalance: ({ token }) => (token.address === targetAddress ? 0n : 1_000n),
+      client: () => client,
+      balance: ({ token }) => (token.address === targetAddress ? 0n : 1_000n),
     })
 
     await expect(source.prepare(requirement, context)).rejects.toThrow(message)
@@ -603,17 +596,17 @@ describe('evmPayWith', () => {
       funded = true
       return undefined
     })
-    const source = evmPayWith({
-      paymentTokens: [target],
-      sourceTokens: [usdc],
+    const source = evmFund({
+      outputs: [target],
+      inputs: [usdc],
       routes: [
         route({
           execute,
-          quoteExactOutput: () => ({ amountIn: 50n, expiresAt: 1_767_225_610 }),
+          quote: () => ({ amountIn: 50n, expiresAt: 1_767_225_610 }),
         }),
       ],
-      getClient: () => client,
-      readBalance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
+      client: () => client,
+      balance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
     })
 
     await source.prepare(requirement, {
@@ -639,19 +632,19 @@ describe('evmPayWith', () => {
         funded = true
         return undefined
       })
-      const source = evmPayWith({
-        paymentTokens: [target],
-        sourceTokens: payWith,
+      const source = evmFund({
+        outputs: [target],
+        inputs: payWith,
         routes: [
           route({
             execute,
-            quoteExactOutput: ({ tokenIn }) => ({
+            quote: ({ tokenIn }) => ({
               amountIn: tokenIn.address === usdcAddress ? firstAmount : secondAmount,
             }),
           }),
         ],
-        getClient: () => client,
-        readBalance: ({ token }) =>
+        client: () => client,
+        balance: ({ token }) =>
           token.address === targetAddress ? (funded ? 100n : 0n) : 10n ** 30n,
       })
 
@@ -662,28 +655,28 @@ describe('evmPayWith', () => {
   )
 
   test.each([
-    [{ paymentTokens: [] }, 'At least one payment token'],
-    [{ sourceTokens: [] }, 'At least one source token'],
+    [{ outputs: [] }, 'At least one payment token'],
+    [{ inputs: [] }, 'At least one source token'],
     [{ routes: [] }, 'At least one trusted route'],
-    [{ quoteConcurrency: 0 }, 'quoteConcurrency must be a positive integer'],
-    [{ quoteConcurrency: 1.5 }, 'quoteConcurrency must be a positive integer'],
-    [{ quoteTimeoutSeconds: 0 }, 'quoteTimeoutSeconds must be a positive number'],
+    [{ concurrency: 0 }, 'concurrency must be a positive integer'],
+    [{ concurrency: 1.5 }, 'concurrency must be a positive integer'],
+    [{ timeoutMs: 0 }, 'timeoutMs must be a positive number'],
   ])('validates option %#', (overrides, message) => {
     expect(() =>
-      evmPayWith({
-        paymentTokens: [target],
-        sourceTokens: [usdc],
+      evmFund({
+        outputs: [target],
+        inputs: [usdc],
         routes: [route()],
-        getClient: () => client,
+        client: () => client,
         ...overrides,
       }),
     ).toThrow(FundingError)
     expect(() =>
-      evmPayWith({
-        paymentTokens: [target],
-        sourceTokens: [usdc],
+      evmFund({
+        outputs: [target],
+        inputs: [usdc],
         routes: [route()],
-        getClient: () => client,
+        client: () => client,
         ...overrides,
       }),
     ).toThrow(message)
@@ -697,11 +690,11 @@ describe('evmPayWith', () => {
       symbol: 'INVALID',
     })
     expect(() =>
-      evmPayWith({
-        paymentTokens: [invalid],
-        sourceTokens: [usdc],
+      evmFund({
+        outputs: [invalid],
+        inputs: [usdc],
         routes: [route()],
-        getClient: () => client,
+        client: () => client,
       }),
     ).toThrow('Token decimals must be an integer')
   })

@@ -1,4 +1,4 @@
-import { type RelayRoute, relayPayWith } from 'machine-fetch/relay'
+import { type RelayRoute, relayFund } from 'machine-fetch/relay'
 import {
   createClient,
   createPublicClient,
@@ -44,7 +44,7 @@ export function tempoTestnetInventoryRelay(options: InventoryRelayOptions) {
 
   const route: RelayRoute = Object.freeze({
     name: 'tempo-testnet-inventory-relay',
-    async quoteExactOutput(request) {
+    async quote(request) {
       const relayBalance = await basePublicClient.readContract({
         address: baseSepoliaUsdc,
         abi: erc20Abi,
@@ -53,16 +53,27 @@ export function tempoTestnetInventoryRelay(options: InventoryRelayOptions) {
       })
       if (relayBalance < request.amountOut)
         throw new Error('Relay has insufficient Base Sepolia USDC')
+      const [gas, gasPrice, nativeBalance] = await Promise.all([
+        basePublicClient.estimateContractGas({
+          account: relay.address,
+          address: baseSepoliaUsdc,
+          abi: erc20Abi,
+          functionName: 'transfer',
+          args: [payer.address, request.amountOut],
+        }),
+        basePublicClient.getGasPrice(),
+        basePublicClient.getBalance({ address: relay.address }),
+      ])
+      if (nativeBalance < (gas * gasPrice * 120n) / 100n)
+        throw new Error('Relay has insufficient Base Sepolia ETH for gas')
       return Object.freeze({
         amountIn: request.amountOut,
         expiresAt: request.deadline,
-        operationId: request.operationId,
-        route: 'tempo-testnet-inventory-relay',
-        reference: request.operationId,
+        reference: request.id,
       })
     },
     async execute({ quote, request }) {
-      const previous = completed.get(request.operationId)
+      const previous = completed.get(request.id)
       if (previous) return Object.freeze({ reference: previous, status: 'confirmed' as const })
       if (request.signal.aborted) throw new Error('Inventory relay operation was aborted')
       const balanceBefore = await readBaseUsdcBalance()
@@ -90,13 +101,13 @@ export function tempoTestnetInventoryRelay(options: InventoryRelayOptions) {
       if (destination.status !== 'success')
         throw new Error('Base Sepolia inventory transfer reverted')
       confirmedMinimumBalance = balanceBefore + request.amountOut
-      completed.set(request.operationId, destinationHash)
+      completed.set(request.id, destinationHash)
       return Object.freeze({ reference: destinationHash, status: 'confirmed' as const })
     },
   })
 
-  return relayPayWith({
-    source: Object.freeze({
+  return relayFund({
+    from: Object.freeze({
       account: payer.address,
       asset: Addresses.pathUsd,
       chainId: Chain.testnet.id,
@@ -104,7 +115,7 @@ export function tempoTestnetInventoryRelay(options: InventoryRelayOptions) {
       decimals: 6,
       network: `eip155:${Chain.testnet.id}` as const,
     }),
-    destination: Object.freeze({
+    to: Object.freeze({
       account: payer.address,
       asset: baseSepoliaUsdc,
       chainId: baseSepolia.id,
@@ -113,7 +124,7 @@ export function tempoTestnetInventoryRelay(options: InventoryRelayOptions) {
       network: `eip155:${baseSepolia.id}` as const,
     }),
     routes: [route],
-    readDestinationBalance: () => readBaseUsdcBalance(confirmedMinimumBalance),
+    balance: () => readBaseUsdcBalance(confirmedMinimumBalance),
   })
 
   async function readBaseUsdcBalance(minimum?: bigint): Promise<bigint> {

@@ -2,6 +2,5 @@
 'machine-fetch': minor
 ---
 
-Clarify the public funding model with explicit funding-source and route APIs. Rename ambiguous
-payment-source, payment-client, token, account, and relay-provider fields, and distinguish the
-selected funding source from its concrete route in receipts.
+Use short, role-based funder and route APIs. Rename ambiguous client, token, account, and relay
+fields; simplify route quotes; and report the selected funder on lifecycle events.

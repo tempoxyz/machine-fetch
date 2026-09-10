@@ -22,7 +22,7 @@ policy: { // [!code hl:start]
 
 `machine-fetch` never enables a swap or relay route implicitly. Import a named adapter, configure it, and pass it in the relevant array. Treat custom routes as signing authority: they own router allowlists, approvals, simulations, and transaction submission.
 
-The included Relay Protocol adapter fetches and validates quotes, but requires `executeQuoteAndWait`. Your application retains wallet selection, signing, step submission, and terminal confirmation.
+The included Relay Protocol adapter fetches and validates quotes, but requires `execute`. Your application retains wallet selection, signing, step submission, and terminal confirmation.
 
 ## Treat relay submission as non-idempotent
 

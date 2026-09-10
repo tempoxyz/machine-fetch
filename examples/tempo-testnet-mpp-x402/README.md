@@ -35,5 +35,6 @@ account. `PURL_PRIVATE_KEY` is also recognized by the E2E script for local devel
 `X402_FACILITATOR_URL` to change the x402 test facilitator. Never use a production key.
 
 Base Sepolia is intentional: a testnet example must not imply that testnet PATH can fund valuable
-Base mainnet USDC. The inventory relay is custodial and test-only: it validates inventory before
-accepting PATH, but a crash after the Tempo transfer requires manual reconciliation.
+Base mainnet USDC. The inventory relay is custodial and test-only: it validates USDC inventory and
+simulates the Base transfer before accepting PATH, but a crash after the Tempo transfer requires
+manual reconciliation.

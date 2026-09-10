@@ -31,7 +31,7 @@ const source = tempoOusdToBaseUsdc({
 
 const fetchPaid = mppxFetch({
   methods: [evm({ account })],
-  fundingSources: [source],
+  funders: [source],
   policy: {
     maxPayment: { amount: '0.25', currency: 'USD' },
     maxSlippageBps: 50,

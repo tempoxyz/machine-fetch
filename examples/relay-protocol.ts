@@ -1,21 +1,21 @@
-import { baseUsdcAccount, tempoOusdAccount } from 'machine-fetch/presets'
-import { relayPayWith } from 'machine-fetch/relay'
-import { type RelayProtocolOptions, relayProtocol } from 'machine-fetch/relay/relay-protocol'
+import { baseUsdc, tempoOusd } from 'machine-fetch/presets'
+import { relayFund } from 'machine-fetch/relay'
+import { type RelayProtocolOptions, relayProtocol } from 'machine-fetch/relay/protocol'
 import { type Address, getAddress } from 'viem'
 
-export function createRelayProtocolFundingSource(
+export function relayProtocolFunder(
   options: Readonly<{
     account: Address
     ousd: Address
-    executeQuoteAndWait: RelayProtocolOptions['executeQuoteAndWait']
+    execute: RelayProtocolOptions['execute']
     readBaseUsdcBalance(): Promise<bigint>
   }>,
 ) {
   const account = getAddress(options.account)
-  return relayPayWith({
-    source: tempoOusdAccount({ account, asset: getAddress(options.ousd) }),
-    destination: baseUsdcAccount(account),
-    routes: [relayProtocol({ executeQuoteAndWait: options.executeQuoteAndWait })],
-    readDestinationBalance: options.readBaseUsdcBalance,
+  return relayFund({
+    from: tempoOusd({ account, asset: getAddress(options.ousd) }),
+    to: baseUsdc(account),
+    routes: [relayProtocol({ execute: options.execute })],
+    balance: options.readBaseUsdcBalance,
   })
 }

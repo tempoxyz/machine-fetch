@@ -61,11 +61,11 @@
       "types": "./dist/relay.d.ts",
       "default": "./dist/relay.js"
     },
-    "./relay/relay-protocol": {
+    "./relay/protocol": {
       "types": "./dist/relay/relay-protocol.d.ts",
       "default": "./dist/relay/relay-protocol.js"
     },
-    "./routes/tempo-stablecoin-dex": {
+    "./tempo": {
       "types": "./dist/routes/tempo.d.ts",
       "default": "./dist/routes/tempo.js"
     }

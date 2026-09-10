@@ -3,7 +3,7 @@ description: "Use the named Relay Protocol quote adapter while retaining explici
 showSearch: false
 ---
 
-# `machine-fetch/relay/relay-protocol` [Fetch validated Relay Protocol quotes]
+# `machine-fetch/relay/protocol` [Fetch validated Relay Protocol quotes]
 
 ## `relayProtocol`
 
@@ -11,12 +11,12 @@ Creates the included route backed by Relay Protocol. It requests exact-output qu
 v2 API and validates source and destination chains, assets, accounts, and amounts.
 
 ```ts
-import { relayPayWith } from 'machine-fetch/relay'
-import { relayProtocol } from 'machine-fetch/relay/relay-protocol'
+import { relayFund } from 'machine-fetch/relay'
+import { relayProtocol } from 'machine-fetch/relay/protocol'
 
 const route = relayProtocol({
   // [!code hl:start]
-  async executeQuoteAndWait(quote, { request, signal }) {
+  async execute(quote, { request, signal }) {
     const reference = await executeRelaySteps({ quote, request, signal })
     await waitForRelaySuccess(reference, { signal })
     return { reference, status: 'confirmed' }
@@ -24,11 +24,11 @@ const route = relayProtocol({
   // [!code hl:end]
 })
 
-const source = relayPayWith({
-  source,
-  destination,
+const source = relayFund({
+  from: source,
+  to: destination,
   routes: [route],
-  readDestinationBalance,
+  balance,
 })
 ```
 
@@ -36,26 +36,26 @@ const source = relayPayWith({
 
 ```ts
 type RelayProtocolOptions = Readonly<{
-  executeQuoteAndWait(
-    quote: RelayProtocolQuote,
+  execute(
+    quote: RelayApiQuote,
     context: Readonly<{
-      request: RelayQuoteRequest
+      request: RelayRequest
       signal: AbortSignal
     }>,
   ): MaybePromise<Readonly<{
     reference?: string
     status: 'confirmed'
   }>>
-  apiUrl?: string               // default https://api.relay.link
+  url?: string               // default https://api.relay.link
   fetch?: typeof globalThis.fetch // default globalThis.fetch
 }>
 ```
 
-`executeQuoteAndWait` is required. It is the application's trust boundary for wallet selection, signing, step submission, and terminal success confirmation. The adapter never executes provider-returned calldata by itself.
+`execute` is required. It is the application's trust boundary for wallet selection, signing, step submission, and terminal success confirmation. The adapter never executes provider-returned calldata by itself.
 
 Quotes are route-bound in memory: this adapter executes only quote objects it created and
 validated. Returned quote, step, transaction, and currency data are immutable snapshots.
 
 ## Exports
 
-The subpath exports `RelayProtocolTransactionData`, `RelayProtocolStepItem`, `RelayProtocolStep`, `RelayProtocolQuote`, `RelayProtocolOptions`, and `relayProtocol`.
+The subpath exports `RelayApiQuote`, `RelayProtocolOptions`, and `relayProtocol`.

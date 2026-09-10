@@ -10,8 +10,8 @@ create its credential.
 
 ```ts
 type MachineFetchOptions = {
-  paymentClient: PaymentClient
-  fundingSources?: readonly FundingSource[]
+  client: PaymentClient
+  funders?: readonly Funder[]
   policy?: PaymentPolicy
   onEvent?(event: MachineFetchEvent): void | Promise<void>
 }
@@ -81,7 +81,6 @@ type PaymentPreparation = {
 }
 
 type FundingReceipt = {
-  fundingSource: string
   route?: string
   status: 'available' | 'acquired'
   network: string
@@ -92,7 +91,7 @@ type FundingReceipt = {
   reference?: string
 }
 
-type FundingSourceContext = {
+type FundContext = {
   policy: ResolvedPaymentPolicy
 }
 
@@ -105,8 +104,8 @@ type BoundPaymentClient = {
 type PaymentPlan =
   | { kind: 'direct'; requirement: PaymentRequirement; policy: ResolvedPaymentPolicy }
   | {
-      kind: 'funding'
-      fundingSource: FundingSource
+      kind: 'fund'
+      funder: Funder
       requirement: PaymentRequirement
       policy: ResolvedPaymentPolicy
     }
@@ -116,36 +115,36 @@ type PaymentPlan =
 `maxSlippageBps`, and `deadlineSeconds` fields are required after defaults are applied.
 `BeforePayment` is the hook signature connecting a `PaymentClient` to this pipeline.
 
-### `FundingSource`
+### `Funder`
 
 ```ts
-type FundingSource = {
+type Funder = {
   name: string
   resolve?(requirement: PaymentRequirement):
     | PaymentRequirement
     | undefined
     | Promise<PaymentRequirement | undefined>
-  prepare(requirement: PaymentRequirement, context: FundingSourceContext):
+  prepare(requirement: PaymentRequirement, context: FundContext):
     | PaymentPreparation
     | undefined
     | Promise<PaymentPreparation | undefined>
 }
 ```
 
-`fundingSource` is the selected `FundingSource.name`. `route` identifies the optional concrete
-executor selected within that funding source.
+`route` identifies the optional concrete executor selected by the funder. Machine-fetch adds the
+selected `Funder.name` to `funding.complete` events.
 
-Funding sources are tried in order. `resolve` returns `undefined` when unsupported. A funding
-source without `resolve` is a catch-all. `prepare` may acquire funds and/or return
+Funders are tried in order. `resolve` returns `undefined` when unsupported. A
+funder without `resolve` is a catch-all. `prepare` may acquire funds and/or return
 protocol-specific credential context.
 
-### `createPaymentPlan(requirement, options)` / `executePaymentPlan(plan)`
+### `plan(requirement, options)` / `runPlan(plan)`
 
-`createPaymentPlan` resolves metadata, chooses at most one funding source, and enforces policy without
+`plan` resolves metadata, chooses at most one funder, and enforces policy without
 moving funds. Resolution may add missing currency and decimals or enrich metadata, but cannot change
 the selected protocol, method, intent, network, asset, amount, recipient, resource, or existing
 currency metadata. The returned requirement, policy, and plan are immutable snapshots.
-`executePaymentPlan` performs the selected plan.
+`runPlan` performs the selected plan.
 `machineFetch` composes both; they are exported for adapters and callers that need an inspectable
 control-flow boundary.
 
@@ -157,7 +156,12 @@ best-effort: thrown observer errors never alter payment control flow.
 ```ts
 type MachineFetchEvent =
   | { type: 'payment.challenge'; requirement: PaymentRequirement }
-  | { type: 'funding.complete'; requirement: PaymentRequirement; receipt: FundingReceipt }
+  | {
+      type: 'funding.complete'
+      funder: string
+      requirement: PaymentRequirement
+      receipt: FundingReceipt
+    }
   | { type: 'payment.ready'; requirement: PaymentRequirement }
   | { type: 'payment.failed'; requirement: PaymentRequirement; error: Error }
 ```
@@ -167,17 +171,20 @@ type MachineFetchEvent =
 `MachineFetchError`, `PaymentPolicyError`, `FundingError`, `NoRouteError`,
 `InsufficientFundsError`, and `RelayReconciliationError`.
 
+`RelayReconciliationError` exposes the stable `operationId` and preserves the underlying `cause`
+for diagnostics. Reconcile the operation before retrying.
+
 ## `machine-fetch/mppx`
 
 ### `mppxFetch(options)`
 
 Creates a paid Fetch function directly from Mppx methods. It accepts Mppx's create-time options
-plus `policy`, `fundingSources`, and `onEvent`; global Fetch polyfilling is always disabled.
+plus `policy`, `funders`, and `onEvent`; global Fetch polyfilling is always disabled.
 
 ```ts
 const fetchPaid = mppxFetch({
   methods: [tempo({ account })],
-  fundingSources: [tempoStablecoinDex({ sourceTokens: [ousd] })],
+  funders: [tempoDex({ inputs: [ousd] })],
   policy: { maxPayment: { amount: '0.25', currency: 'USD' }, maxSlippageBps: 50 },
 })
 ```
@@ -207,16 +214,16 @@ observational and swallow listener errors, so they cannot safely enforce a spend
 request bodies remain method-defined, so their common amount, asset, network, and decimal fields
 are normalized at the adapter boundary.
 
-For an OUSD-funded Tempo account, add `tempoStablecoinDex({ sourceTokens: [ousd] })` as a funding source. Mppx
+For an OUSD-funded Tempo account, add `tempoDex({ inputs: [ousd] })` as a funder. Mppx
 owns the atomic DEX swap; machine-fetch supplies the policy-derived slippage immediately before
 Mppx signs.
 
 Also exported: `MppxClient`, `MppxFetchOptions`, `FromMppxOptions`, and
-`normalizeMppxChallenge`.
+`mppxRequirement`.
 
 ### `extension(options?)`
 
-Creates a method-agnostic Mppx CLI payment extension from machine-fetch `fundingSources`, `policy`, and
+Creates a method-agnostic Mppx CLI payment extension from machine-fetch `funders`, `policy`, and
 `onEvent` options. Import the subpath as a namespace to keep configuration compact:
 
 ```ts
@@ -224,14 +231,14 @@ import { defineConfig } from 'mppx/cli'
 import * as Mppx from 'machine-fetch/mppx'
 
 export default defineConfig({
-  extensions: [Mppx.extension({ fundingSources: [source], policy })],
+  extensions: [Mppx.extension({ funders: [source], policy })],
 })
 ```
 
 Mppx selects and displays the MPP or x402 challenge first. After optional user confirmation, the
-extension resolves metadata, enforces policy, prepares funds, and returns any funding-source context
+extension resolves metadata, enforces policy, prepares funds, and returns any funder context
 to Mppx credential creation. Existing object context is preserved through a shallow merge, with
-funding-source fields taking precedence. Set `composeCredentialContext(current, prepared)` for
+funder fields taking precedence. Set `compose(current, prepared)` for
 custom semantics or non-object contexts. Throwing aborts without signing. No separate executable is
 installed.
 
@@ -242,7 +249,7 @@ Also exported: `MppxExtension` and `MppxExtensionOptions`.
 ### `x402Fetch(client, options?)`
 
 Creates a paid Fetch function directly from an existing official x402 client. It accepts `policy`,
-`fundingSources`, and `onEvent`.
+`funders`, and `onEvent`.
 
 ```ts
 const fetchPaid = x402Fetch(x402, { policy: { maxPayment: 100_000n } })
@@ -254,119 +261,116 @@ Adapts an official `x402Client`. Existing scheme registrations, extensions, sele
 controls, and hooks remain active. `options.fetch` selects the raw Fetch implementation.
 
 One active machine-fetch binding is allowed per x402 client; call `dispose()` before rebinding.
-Also exported: `X402FetchOptions`, `FromX402Options`, and `normalizeX402Payment`.
+Also exported: `X402FetchOptions`, `FromX402Options`, and `x402Requirement`.
 
 ## `machine-fetch/evm`
 
-### `evmPayWith(options)`
+### `evmFund(options)`
 
-Creates a `FundingSource` backed by Viem token definitions and caller-trusted exact-output routes.
+Creates a `Funder` backed by Viem token definitions and caller-trusted exact-output routes.
 
 ```ts
-type EvmPayWithOptions = {
-  paymentTokens: readonly Token[]
-  sourceTokens: readonly Token[]
+type EvmFundOptions = {
+  outputs: readonly Token[]
+  inputs: readonly Token[]
   routes: readonly EvmRoute[]
-  getClient(chainId: number): EvmClient | undefined | Promise<EvmClient | undefined>
+  client(chainId: number): EvmClient | undefined | Promise<EvmClient | undefined>
   account?: Address
-  quoteConcurrency?: number // default 4
-  quoteTimeoutSeconds?: number // default 10
-  readBalance?(parameters: { client: EvmClient; account: Address; token: EvmToken }):
+  concurrency?: number // default 4
+  timeoutMs?: number // default 10000
+  balance?(parameters: { client: EvmClient; account: Address; token: EvmToken }):
     bigint | Promise<bigint>
 }
 ```
 
-`paymentTokens` defines assets a server may request. `sourceTokens` defines assets the account may spend.
-Routes are trusted integrations, not server input. The funding source checks target balance first, obtains
+`outputs` defines assets a server may request. `inputs` defines assets the account may spend.
+Routes are trusted integrations, not server input. The funder checks target balance first, obtains
 exact-output quotes for any shortfall, applies the policy's slippage and deadline, verifies source
 and post-route target balances, chooses the cheapest decimal-normalized quote for same-currency
 assets, and serializes acquisitions per chain/account. Every funded-input/route pair is tried;
-support and quote failures are isolated. At most `quoteConcurrency` calls run concurrently, and
-each support-and-quote operation has its own timeout.
+quote failures are isolated. At most `concurrency` calls run concurrently, and each quote has
+its own timeout.
 
-### `defineEvmRoute(route)`
+### `evmRoute(route)`
 
-Defines and freezes a route with `supports`, `quoteExactOutput`, and `execute` operations. The route
+Defines and freezes a route with `quote` and `execute` operations. The route
 owns router allowlisting, allowance strategy, simulation, and transaction submission.
 
 ```ts
 type EvmRoute = {
   name: string
-  supports(parameters: EvmRouteSupportParameters): MaybePromise<boolean>
-  quoteExactOutput(parameters: EvmRouteQuoteParameters): MaybePromise<{
+  quote(parameters: EvmQuoteRequest): MaybePromise<{
     amountIn: bigint
     expiresAt?: number
     data?: unknown
-  }>
-  execute(parameters: EvmRouteExecutionParameters): MaybePromise<
+  } | undefined>
+  execute(parameters: EvmExec): MaybePromise<
     { reference?: string } | undefined
   >
 }
 ```
 
-The subpath also exports `EvmClient`, `EvmToken`, `EvmRouteQuote`,
-`EvmRouteSupportParameters`, `EvmRouteQuoteParameters`, `EvmRouteExecutionParameters`,
-`EvmRoute`, and `EvmPayWithOptions`.
+The subpath also exports `EvmClient`, `EvmToken`, `EvmQuote`, `EvmQuoteRequest`, `EvmExec`,
+`EvmRoute`, and `EvmFundOptions`.
 
 ## `machine-fetch/presets`
 
-### `tempoOusdAccount({ account, asset })` / `baseUsdcAccount(account)`
+### `tempoOusd({ account, asset })` / `baseUsdc(account)`
 
-Return explicit `EvmFundingAccount` records. Both set chain ID, CAIP-2 network, USD currency, and six
-decimals. `baseUsdcAccount` also selects canonical Base USDC. `tempoOusdAccount` requires the deployed OUSD address
+Return explicit `EvmAccount` records. Both set chain ID, CAIP-2 network, USD currency, and six
+decimals. `baseUsdc` also selects canonical Base USDC. `tempoOusd` requires the deployed OUSD address
 because machine-fetch does not guess application token deployments. `baseUsdcToken()` returns the
-corresponding Viem token definition for `evmPayWith`.
+corresponding Viem token definition for `evmFund`.
 
-## `machine-fetch/routes/tempo-stablecoin-dex`
+## `machine-fetch/tempo`
 
-### `tempoStablecoinDex(options?)`
+### `tempoDex(options?)`
 
-Returns a `FundingSource` for Mppx's atomic canonical Tempo stablecoin DEX. It supports Tempo
+Returns a `Funder` for Mppx's atomic canonical Tempo stablecoin DEX. It supports Tempo
 mainnet MPP payments in canonical pathUSD and Tempo USDC, uses those tokens as default funding
-inputs, and converts machine-fetch `maxSlippageBps` into Mppx auto-swap context. `sourceTokens`
-prepends explicit source tokens such as OUSD; `paymentTokens` replaces the requested-token allowlist.
+inputs, and converts machine-fetch `maxSlippageBps` into Mppx auto-swap context. `inputs`
+prepends explicit source tokens such as OUSD; `outputs` replaces the requested-token allowlist.
 
 ## `machine-fetch/relay`
 
-### `relayPayWith(options)`
+### `relayFund(options)`
 
 ```ts
-type RelayPayWithOptions = {
-  source: EvmFundingAccount
-  destination: EvmFundingAccount
+type RelayFundOptions = {
+  from: EvmAccount
+  to: EvmAccount
   routes: readonly RelayRoute[]
-  readDestinationBalance(account: EvmFundingAccount): MaybePromise<bigint>
-  createOperationId?(requirementKey: string): string
-  quoteConcurrency?: number // default 4
-  quoteTimeoutSeconds?: number // default 10
+  balance(account: EvmAccount): MaybePromise<bigint>
+  id?(requirementKey: string): string
+  concurrency?: number // default 4
+  timeoutMs?: number // default 10000
 }
 
 type RelayRoute = {
   name: string
-  quoteExactOutput(request: RelayQuoteRequest): MaybePromise<RelayQuote>
-  execute(request: RelayExecutionRequest): MaybePromise<{
+  quote(request: RelayRequest): MaybePromise<RelayQuote>
+  execute(request: RelayExec): MaybePromise<{
     reference: string
     status: 'confirmed'
   }>
 }
 ```
 
-The funding source calculates only the destination shortfall, quotes all trusted routes independently,
+The funder calculates only the destination shortfall, quotes all trusted routes independently,
 chooses the lowest valid `amountIn`, executes it once, and verifies the final destination balance.
 The request carries policy slippage, deadline, abort signal, and stable operation ID. Quote errors
 are isolated; quotes are revalidated before execution. Execution errors do not fall through to
 another route and require operation-ID reconciliation before retrying.
 
-Also exported: `relayQuoteConcurrency`, `relayQuoteTimeoutSeconds`, `RelayQuoteRequest`,
-`RelayQuote`, `RelayExecutionRequest`, `RelayExecutionResult`, `RelayRoute`, and
-`RelayPayWithOptions`.
+Also exported: `RelayRequest`, `RelayQuote`, `RelayExec`, `RelayResult`, `RelayRoute`, and
+`RelayFundOptions`.
 
-## `machine-fetch/relay/relay-protocol`
+## `machine-fetch/relay/protocol`
 
-### `relayProtocol({ executeQuoteAndWait, fetch?, apiUrl? })`
+### `relayProtocol({ execute, fetch?, url? })`
 
 Returns the named Relay Protocol route. It posts an exact-output quote to Relay's v2 API and
 validates source/destination chains, assets, accounts, and amounts. The required
-`executeQuoteAndWait` callback executes the returned steps through an application-trusted wallet
+`execute` callback executes the returned steps through an application-trusted wallet
 integration and waits for terminal Relay success. It returns `{ status: 'confirmed' }` only after
-destination completion. `fetch` and `apiUrl` are optional test/private-endpoint overrides.
+destination completion. `fetch` and `url` are optional test/private-endpoint overrides.

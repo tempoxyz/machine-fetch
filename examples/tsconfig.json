@@ -7,8 +7,8 @@
       "machine-fetch/mppx": ["../src/mppx.ts"],
       "machine-fetch/presets": ["../src/presets.ts"],
       "machine-fetch/relay": ["../src/relay.ts"],
-      "machine-fetch/relay/relay-protocol": ["../src/relay/relay-protocol.ts"],
-      "machine-fetch/routes/tempo-stablecoin-dex": ["../src/routes/tempo.ts"],
+      "machine-fetch/relay/protocol": ["../src/relay/relay-protocol.ts"],
+      "machine-fetch/tempo": ["../src/routes/tempo.ts"],
       "machine-fetch/x402": ["../src/x402.ts"]
     },
     "types": ["node"]

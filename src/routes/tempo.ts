@@ -1,41 +1,41 @@
 import { type Address, getAddress, isAddress } from 'viem'
 import { tempo } from 'viem/chains'
-import type { FundingSource } from '../types.js'
+import type { Funder } from '../types.js'
 
 const pathUsd = '0x20c0000000000000000000000000000000000000' as Address
 const tempoUsdc = '0x20C000000000000000000000b9537d11c60E8b50' as Address
 
 /** Options for Mppx's canonical Tempo stablecoin DEX route. */
-export type TempoStablecoinDexOptions = Readonly<{
+export type TempoDexOptions = Readonly<{
   /** Source tokens considered before the canonical pathUSD and USDC defaults. */
-  sourceTokens?: readonly Address[]
+  inputs?: readonly Address[]
   /** Requested Tempo USD tokens eligible for automatic acquisition. */
-  paymentTokens?: readonly Address[]
+  outputs?: readonly Address[]
 }>
 
 /**
  * Uses Mppx's atomic canonical Tempo stablecoin DEX path.
  *
  * Slippage comes from machine-fetch `maxSlippageBps`; method-level Mppx auto-swap configuration is
- * unnecessary because the source supplies credential context immediately before signing.
+ * unnecessary because the funder supplies credential context immediately before signing.
  */
-export function tempoStablecoinDex(options: TempoStablecoinDexOptions = {}): FundingSource {
+export function tempoDex(options: TempoDexOptions = {}): Funder {
   const tokenIn = Object.freeze(
-    (options.sourceTokens ?? [pathUsd, tempoUsdc]).map((token) => getAddress(token)),
+    (options.inputs ?? [pathUsd, tempoUsdc]).map((token) => getAddress(token)),
   )
-  const paymentTokens = Object.freeze(
-    (options.paymentTokens ?? [pathUsd, tempoUsdc]).map((token) => getAddress(token)),
+  const outputs = Object.freeze(
+    (options.outputs ?? [pathUsd, tempoUsdc]).map((token) => getAddress(token)),
   )
   const network = `eip155:${tempo.id}`
   return Object.freeze({
-    name: 'tempo-stablecoin-dex',
+    name: 'tempo-dex',
     resolve(requirement) {
       if (
         requirement.protocol !== 'mpp' ||
         requirement.method !== 'tempo' ||
         requirement.network !== network ||
         !isAddress(requirement.asset) ||
-        !paymentTokens.includes(getAddress(requirement.asset))
+        !outputs.includes(getAddress(requirement.asset))
       )
         return undefined
       return Object.freeze({
