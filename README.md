@@ -229,7 +229,7 @@ See the [complete Tempo OUSD configuration](./examples/mppx-cross-chain.config.t
 | [`cross-chain-mppx.ts`](./examples/cross-chain-mppx.ts) | Same Tempo-to-Base flow through Mppx's x402 client |
 | [`mppx-cross-chain.config.ts`](./examples/mppx-cross-chain.config.ts) | Add the same relay-backed source to the Mppx CLI |
 | [`custom-source.ts`](./examples/custom-source.ts) | Bring a treasury, exchange, or custom wallet |
-| [`tempo-testnet-mpp-x402`](./examples/tempo-testnet-mpp-x402/) | Pay a combined MPP/x402 server with PATH on Tempo testnet |
+| [`tempo-testnet-mpp-x402`](./examples/tempo-testnet-mpp-x402/) | Relay Tempo testnet PATH into a combined server's Base Sepolia x402 offer |
 
 ## Design
 

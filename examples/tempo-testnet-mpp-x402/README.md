@@ -6,14 +6,19 @@ offers either:
 - 0.001 PATH through MPP on Tempo testnet (chain 42431), or
 - 0.001 USDC through x402 on Base Sepolia.
 
-The machine-fetch client supports only the Tempo method, so mppx selects the PATH offer.
-machine-fetch then enforces the 0.001 PATH ceiling before mppx signs and submits the payment.
-A new client key is generated and funded from the public Tempo testnet faucet by default.
+The machine-fetch client supports only the EVM method, so mppx selects the x402 offer. A trusted,
+prefunded inventory relay accepts 0.001 PATH from the client on Tempo testnet and releases 0.001
+canonical USDC to the same client address on Base Sepolia. The client then signs the x402 payment,
+and the E2E check verifies that the server recipient received the USDC.
+
+A new client key is generated and funded from the public Tempo testnet faucet by default. The relay
+is intentionally application-owned because Relay Protocol and other public bridge providers do not
+currently route Tempo testnet (42431) to Base Sepolia (84532).
 
 Run the complete flow:
 
 ```bash
-pnpm example:tempo-testnet
+RELAY_PRIVATE_KEY=0x... pnpm example:tempo-testnet
 ```
 
 Or run the processes separately:
@@ -23,10 +28,12 @@ pnpm example:tempo-testnet:server
 pnpm example:tempo-testnet:client
 ```
 
-Set `TEMPO_PRIVATE_KEY` to reuse a testnet account, `TEMPO_RPC_URL` to override the Tempo testnet
-RPC, `BASE_URL` for a separately hosted server, or `X402_FACILITATOR_URL` to change the x402 test
-facilitator. Never use a production key.
+The relay account needs Base Sepolia ETH and canonical USDC. Set `RELAY_PRIVATE_KEY` to that test-only
+account. `PURL_PRIVATE_KEY` is also recognized by the E2E script for local development. Set
+`TEMPO_PRIVATE_KEY` to reuse a client testnet account, `TEMPO_RPC_URL` or
+`BASE_SEPOLIA_RPC_URL` to override RPCs, `BASE_URL` for a separately hosted server, or
+`X402_FACILITATOR_URL` to change the x402 test facilitator. Never use a production key.
 
 Base Sepolia is intentional: a testnet example must not imply that testnet PATH can fund valuable
-Base mainnet USDC. The x402 route can be tested independently with a Base Sepolia USDC-funded
-client.
+Base mainnet USDC. The inventory relay is custodial and test-only: it validates inventory before
+accepting PATH, but a crash after the Tempo transfer requires manual reconciliation.
