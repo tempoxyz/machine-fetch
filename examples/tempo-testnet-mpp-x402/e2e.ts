@@ -5,16 +5,14 @@ import { createPublicClient, erc20Abi, type Hex, http } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { baseSepolia } from 'viem/chains'
 import { Addresses, Chain } from 'viem/tempo'
-import { runClient } from './client.js'
-import { baseSepoliaUsdc } from './inventory-relay.js'
-import { startServer } from './server.js'
+import { run } from './client.js'
+import { baseUsdc } from './inventory-relay.js'
+import { serve } from './server.js'
 
-const relayPrivateKey = (process.env.RELAY_PRIVATE_KEY ?? process.env.PURL_PRIVATE_KEY) as
-  | Hex
-  | undefined
+const relayPrivateKey = process.env.RELAY_PRIVATE_KEY as Hex | undefined
 if (!relayPrivateKey) throw new Error('RELAY_PRIVATE_KEY is required')
 
-const server = await startServer({ port: 0 })
+const server = await serve({ port: 0 })
 
 try {
   const url = `${server.origin}/api/paid`
@@ -42,25 +40,6 @@ try {
     transport: http(process.env.TEMPO_RPC_URL),
   })
   const relay = privateKeyToAccount(relayPrivateKey)
-  try {
-    const [gas, gasPrice, nativeBalance] = await Promise.all([
-      baseClient.estimateContractGas({
-        account: relay.address,
-        address: baseSepoliaUsdc,
-        abi: erc20Abi,
-        functionName: 'transfer',
-        args: [server.recipient, 1_000n],
-      }),
-      baseClient.getGasPrice(),
-      baseClient.getBalance({ address: relay.address }),
-    ])
-    if (nativeBalance < (gas * gasPrice * 120n) / 100n) throw new Error('insufficient gas')
-  } catch (cause) {
-    throw new Error(
-      `Inventory relay ${relay.address} cannot transfer Base Sepolia USDC; fund its Base Sepolia ETH gas balance`,
-      { cause },
-    )
-  }
   const relayPathBefore = await tempoClient.readContract({
     address: Addresses.pathUsd,
     abi: erc20Abi,
@@ -68,12 +47,12 @@ try {
     args: [relay.address],
   })
   const balanceBefore = await baseClient.readContract({
-    address: baseSepoliaUsdc,
+    address: baseUsdc,
     abi: erc20Abi,
     functionName: 'balanceOf',
     args: [server.recipient],
   })
-  await runClient({ relayPrivateKey, url })
+  await run({ relayPrivateKey, url })
   const relayPathAfter = await tempoClient.readContract({
     address: Addresses.pathUsd,
     abi: erc20Abi,
@@ -86,7 +65,7 @@ try {
   for (let attempt = 0; balanceAfter < expectedBalance && attempt < 60; attempt++) {
     await new Promise((resolve) => setTimeout(resolve, 500))
     balanceAfter = await baseClient.readContract({
-      address: baseSepoliaUsdc,
+      address: baseUsdc,
       abi: erc20Abi,
       functionName: 'balanceOf',
       args: [server.recipient],

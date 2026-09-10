@@ -1,27 +1,25 @@
-import { type RelayRoute, relayFund } from 'machine-fetch/relay'
-import {
-  createClient,
-  createPublicClient,
-  createWalletClient,
-  erc20Abi,
-  type Hex,
-  http,
-} from 'viem'
+import { HTTPFacilitatorClient } from '@x402/core/server'
+import type { PaymentPayload, PaymentRequirements } from '@x402/core/types'
+import { type RelayQuote, type RelayRoute, relayFund } from 'machine-fetch/relay'
+import { evm, Mppx } from 'mppx/client'
+import { Types as X402, Header as X402Header } from 'mppx/x402'
+import { createClient, createPublicClient, erc20Abi, type Hex, http } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { baseSepolia } from 'viem/chains'
 import { Actions, Addresses, Chain } from 'viem/tempo'
 
 /** Canonical USDC contract used by x402 on Base Sepolia. */
-export const baseSepoliaUsdc = '0x036CbD53842c5426634e7929541eC2318f3dCF7e'
+export const baseUsdc = '0x036CbD53842c5426634e7929541eC2318f3dCF7e'
 
 /** Test accounts used by the inventory relay. */
-export type InventoryRelayOptions = Readonly<{
+export type RelayOptions = Readonly<{
+  facilitator?: string | undefined
   payerPrivateKey: Hex
   relayPrivateKey: Hex
 }>
 
 /** Creates a test-only inventory relay from Tempo testnet PATH to Base Sepolia USDC. */
-export function tempoTestnetInventoryRelay(options: InventoryRelayOptions) {
+export function relay(options: RelayOptions) {
   const payer = privateKeyToAccount(options.payerPrivateKey)
   const relay = privateKeyToAccount(options.relayPrivateKey)
   const tempoClient = createClient({
@@ -34,48 +32,84 @@ export function tempoTestnetInventoryRelay(options: InventoryRelayOptions) {
     chain: baseSepolia,
     transport: http(process.env.BASE_SEPOLIA_RPC_URL),
   })
-  const baseRelayClient = createWalletClient({
-    account: relay,
-    chain: baseSepolia,
-    transport: http(process.env.BASE_SEPOLIA_RPC_URL),
+  const payments = Mppx.create({
+    methods: [evm({ account: relay, currencies: [evm.assets.baseSepolia.USDC] })],
+    polyfill: false,
+  })
+  const facilitator = new HTTPFacilitatorClient({
+    url: options.facilitator ?? process.env.X402_FACILITATOR_URL ?? 'https://facilitator.x402.rs',
   })
   const completed = new Map<string, string>()
+  const transfers = new WeakMap<
+    RelayQuote,
+    Readonly<{
+      payload: PaymentPayload
+      requirements: PaymentRequirements
+    }>
+  >()
   let confirmedMinimumBalance: bigint | undefined
 
   const route: RelayRoute = Object.freeze({
     name: 'tempo-testnet-inventory-relay',
     async quote(request) {
+      const code = await basePublicClient.getCode({ address: relay.address })
+      if (code && code !== '0x')
+        throw new Error('Relay must be an undelegated EOA for x402 EIP-3009 signatures')
       const relayBalance = await basePublicClient.readContract({
-        address: baseSepoliaUsdc,
+        address: baseUsdc,
         abi: erc20Abi,
         functionName: 'balanceOf',
         args: [relay.address],
       })
       if (relayBalance < request.amountOut)
         throw new Error('Relay has insufficient Base Sepolia USDC')
-      const [gas, gasPrice, nativeBalance] = await Promise.all([
-        basePublicClient.estimateContractGas({
-          account: relay.address,
-          address: baseSepoliaUsdc,
-          abi: erc20Abi,
-          functionName: 'transfer',
-          args: [payer.address, request.amountOut],
-        }),
-        basePublicClient.getGasPrice(),
-        basePublicClient.getBalance({ address: relay.address }),
-      ])
-      if (nativeBalance < (gas * gasPrice * 120n) / 100n)
-        throw new Error('Relay has insufficient Base Sepolia ETH for gas')
-      return Object.freeze({
+      const requirements = Object.freeze({
+        amount: request.amountOut.toString(),
+        asset: baseUsdc,
+        extra: Object.freeze({ assetTransferMethod: 'eip3009', name: 'USDC', version: '2' }),
+        maxTimeoutSeconds: Math.max(1, request.deadline - Math.floor(Date.now() / 1_000)),
+        network: `eip155:${baseSepolia.id}` as const,
+        payTo: payer.address,
+        scheme: 'exact',
+      })
+      const paymentRequired = {
+        accepts: [requirements],
+        resource: { url: `https://machine-fetch.local/relay/${request.id}` },
+        x402Version: 2 as const,
+      }
+      const challenge = new Response(null, {
+        headers: {
+          [X402.paymentRequiredHeader]: X402Header.encodePaymentRequired(paymentRequired),
+        },
+        status: 402,
+      })
+      const decoded = X402Header.decodePaymentSignature(await payments.createCredential(challenge))
+      const payload: PaymentPayload = {
+        accepted: requirements,
+        ...(decoded.extensions ? { extensions: decoded.extensions } : {}),
+        payload: decoded.payload,
+        resource: decoded.resource ?? paymentRequired.resource,
+        x402Version: 2,
+      }
+      const verified = await facilitator.verify(payload, requirements)
+      if (!verified.isValid)
+        throw new Error(
+          `Facilitator rejected the inventory transfer: ${verified.invalidReason ?? verified.invalidMessage ?? 'unknown reason'}`,
+        )
+      const quote = Object.freeze({
         amountIn: request.amountOut,
         expiresAt: request.deadline,
         reference: request.id,
       })
+      transfers.set(quote, Object.freeze({ payload, requirements }))
+      return quote
     },
     async execute({ quote, request }) {
       const previous = completed.get(request.id)
       if (previous) return Object.freeze({ reference: previous, status: 'confirmed' as const })
       if (request.signal.aborted) throw new Error('Inventory relay operation was aborted')
+      const transfer = transfers.get(quote)
+      if (!transfer) throw new Error('Inventory relay can execute only its own quotes')
       const balanceBefore = await readBaseUsdcBalance()
 
       const source = await Actions.token.transferSync(tempoClient, {
@@ -88,21 +122,11 @@ export function tempoTestnetInventoryRelay(options: InventoryRelayOptions) {
           `Inventory relay aborted after Tempo transfer ${source.receipt.transactionHash}`,
         )
 
-      const destinationHash = await baseRelayClient.writeContract({
-        address: baseSepoliaUsdc,
-        abi: erc20Abi,
-        functionName: 'transfer',
-        args: [payer.address, request.amountOut],
-      })
-      const destination = await basePublicClient.waitForTransactionReceipt({
-        hash: destinationHash,
-        timeout: Math.max(1, request.deadline * 1_000 - Date.now()),
-      })
-      if (destination.status !== 'success')
-        throw new Error('Base Sepolia inventory transfer reverted')
+      const settled = await facilitator.settle(transfer.payload, transfer.requirements)
+      if (!settled.success) throw new Error('Facilitator could not settle the inventory transfer')
       confirmedMinimumBalance = balanceBefore + request.amountOut
-      completed.set(request.id, destinationHash)
-      return Object.freeze({ reference: destinationHash, status: 'confirmed' as const })
+      completed.set(request.id, settled.transaction)
+      return Object.freeze({ reference: settled.transaction, status: 'confirmed' as const })
     },
   })
 
@@ -117,7 +141,7 @@ export function tempoTestnetInventoryRelay(options: InventoryRelayOptions) {
     }),
     to: Object.freeze({
       account: payer.address,
-      asset: baseSepoliaUsdc,
+      asset: baseUsdc,
       chainId: baseSepolia.id,
       currency: 'USD',
       decimals: 6,
@@ -130,7 +154,7 @@ export function tempoTestnetInventoryRelay(options: InventoryRelayOptions) {
   async function readBaseUsdcBalance(minimum?: bigint): Promise<bigint> {
     for (let attempt = 0; ; attempt++) {
       const balance = await basePublicClient.readContract({
-        address: baseSepoliaUsdc,
+        address: baseUsdc,
         abi: erc20Abi,
         functionName: 'balanceOf',
         args: [payer.address],

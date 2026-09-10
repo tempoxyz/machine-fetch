@@ -171,8 +171,10 @@ type MachineFetchEvent =
 `MachineFetchError`, `PaymentPolicyError`, `FundingError`, `NoRouteError`,
 `InsufficientFundsError`, and `RelayReconciliationError`.
 
+`NoRouteError.cause` preserves a sole route quote failure or aggregates multiple failures.
 `RelayReconciliationError` exposes the stable `operationId` and preserves the underlying `cause`
-for diagnostics. Reconcile the operation before retrying.
+for diagnostics. Its constructor is `(operationId, { cause?, message? }?)`. Reconcile the operation
+before retrying.
 
 ## `machine-fetch/mppx`
 
@@ -289,7 +291,8 @@ exact-output quotes for any shortfall, applies the policy's slippage and deadlin
 and post-route target balances, chooses the cheapest decimal-normalized quote for same-currency
 assets, and serializes acquisitions per chain/account. Every funded-input/route pair is tried;
 quote failures are isolated. At most `concurrency` calls run concurrently, and each quote has
-its own timeout.
+its own timeout. If every quote fails, `NoRouteError.cause` preserves one failure or aggregates
+several.
 
 ### `evmRoute(route)`
 
@@ -320,7 +323,7 @@ The subpath also exports `EvmClient`, `EvmToken`, `EvmQuote`, `EvmQuoteRequest`,
 Return explicit `EvmAccount` records. Both set chain ID, CAIP-2 network, USD currency, and six
 decimals. `baseUsdc` also selects canonical Base USDC. `tempoOusd` requires the deployed OUSD address
 because machine-fetch does not guess application token deployments. `baseUsdcToken()` returns the
-corresponding Viem token definition for `evmFund`.
+corresponding Viem token definition for `evmFund`. The subpath also exports `EvmAccount`.
 
 ## `machine-fetch/tempo`
 
@@ -330,6 +333,7 @@ Returns a `Funder` for Mppx's atomic canonical Tempo stablecoin DEX. It supports
 mainnet MPP payments in canonical pathUSD and Tempo USDC, uses those tokens as default funding
 inputs, and converts machine-fetch `maxSlippageBps` into Mppx auto-swap context. `inputs`
 prepends explicit source tokens such as OUSD; `outputs` replaces the requested-token allowlist.
+The subpath also exports `TempoDexOptions`.
 
 ## `machine-fetch/relay`
 
@@ -374,3 +378,4 @@ validates source/destination chains, assets, accounts, and amounts. The required
 `execute` callback executes the returned steps through an application-trusted wallet
 integration and waits for terminal Relay success. It returns `{ status: 'confirmed' }` only after
 destination completion. `fetch` and `url` are optional test/private-endpoint overrides.
+The subpath also exports `RelayApiQuote` and `RelayProtocolOptions`.

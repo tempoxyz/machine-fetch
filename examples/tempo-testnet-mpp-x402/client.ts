@@ -4,17 +4,17 @@ import { evm } from 'mppx/client'
 import { createClient, type Hex, http } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { Actions, Chain } from 'viem/tempo'
-import { baseSepoliaUsdc, tempoTestnetInventoryRelay } from './inventory-relay.js'
+import { baseUsdc, relay } from './inventory-relay.js'
 
 /** Configuration for the full testnet client flow. */
-export type RunClientOptions = Readonly<{
+export type ClientOptions = Readonly<{
   privateKey?: Hex | undefined
   relayPrivateKey: Hex
   url: string
 }>
 
 /** Relays faucet-funded PATH into Base Sepolia USDC, then pays the x402 offer. */
-export async function runClient(options: RunClientOptions): Promise<void> {
+export async function run(options: ClientOptions): Promise<void> {
   const privateKey = options.privateKey ?? generatePrivateKey()
   const account = privateKeyToAccount(privateKey)
   const tempoClient = createClient({
@@ -27,21 +27,21 @@ export async function runClient(options: RunClientOptions): Promise<void> {
   console.log(`Funding ${account.address} from the Tempo testnet faucet`)
   await Actions.faucet.fundSync(tempoClient, { account, timeout: 30_000 })
 
-  const source = tempoTestnetInventoryRelay({
+  const funder = relay({
     payerPrivateKey: privateKey,
     relayPrivateKey: options.relayPrivateKey,
   })
   const events: string[] = []
   const fetchPaid = mppxFetch({
     methods: [evm({ account, currencies: [evm.assets.baseSepolia.USDC] })],
-    funders: [source],
+    funders: [funder],
     onEvent(event) {
       events.push(event.type)
       if (event.type === 'payment.challenge') {
         assert.equal(event.requirement.protocol, 'x402')
         assert.equal(event.requirement.method, 'exact')
         assert.equal(event.requirement.network, 'eip155:84532')
-        assert.equal(event.requirement.asset.toLowerCase(), baseSepoliaUsdc.toLowerCase())
+        assert.equal(event.requirement.asset.toLowerCase(), baseUsdc.toLowerCase())
         assert.equal(event.requirement.amount, 1_000n)
       }
     },
@@ -62,11 +62,9 @@ export async function runClient(options: RunClientOptions): Promise<void> {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const privateKey = process.env.TEMPO_PRIVATE_KEY as Hex | undefined
-  const relayPrivateKey = (process.env.RELAY_PRIVATE_KEY ?? process.env.PURL_PRIVATE_KEY) as
-    | Hex
-    | undefined
+  const relayPrivateKey = process.env.RELAY_PRIVATE_KEY as Hex | undefined
   if (!relayPrivateKey) throw new Error('RELAY_PRIVATE_KEY is required')
-  await runClient({
+  await run({
     ...(privateKey ? { privateKey } : {}),
     relayPrivateKey,
     url: `${process.env.BASE_URL ?? 'http://127.0.0.1:5173'}/api/paid`,

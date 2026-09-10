@@ -7,14 +7,14 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { Chain } from 'viem/tempo'
 import { createApp } from './app.js'
 
-export type StartServerOptions = Readonly<{
+export type ServerOptions = Readonly<{
   port?: number | undefined
   recipientPrivateKey?: Hex | undefined
   secretKey?: string | undefined
 }>
 
 /** Starts the combined MPP/x402 example server. */
-export async function startServer(options: StartServerOptions = {}): Promise<{
+export async function serve(options: ServerOptions = {}): Promise<{
   close(): Promise<void>
   origin: string
   recipient: `0x${string}`
@@ -59,7 +59,7 @@ async function listen(server: Server, port: number): Promise<void> {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const server = await startServer({ port: Number(process.env.PORT ?? 5173) })
+  const server = await serve({ port: Number(process.env.PORT ?? 5173) })
   console.log(`Combined payment server: ${server.origin}/api/paid`)
   console.log(`Tempo testnet recipient: ${server.recipient}`)
 }

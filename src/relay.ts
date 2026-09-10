@@ -116,6 +116,7 @@ export function relayFund(options: RelayFundOptions): Funder {
       const deadline = nowSeconds() + policy.deadlineSeconds
 
       return beforeDeadline(deadline, operationId, async (signal) => {
+        const failures: unknown[] = []
         const request: RelayRequest = Object.freeze({
           amountOut,
           deadline,
@@ -130,7 +131,8 @@ export function relayFund(options: RelayFundOptions): Funder {
             try {
               const quote = Object.freeze(await quoteRoute(route, request, timeoutMs))
               return validQuote(quote, request) ? { quote, route } : undefined
-            } catch {
+            } catch (cause) {
+              failures.push(cause)
               return undefined
             }
           })
@@ -142,7 +144,15 @@ export function relayFund(options: RelayFundOptions): Funder {
         const selected = liveCandidates.sort((left, right) =>
           compareQuotes(left.quote, right.quote),
         )[0]
-        if (!selected) throw new NoRouteError('No trusted relay can fund the payment')
+        if (!selected)
+          throw new NoRouteError('No trusted relay can fund the payment', {
+            cause:
+              failures.length === 1
+                ? failures[0]
+                : failures.length > 1
+                  ? new AggregateError(failures, 'Relay quote failures')
+                  : undefined,
+          })
 
         let result: RelayResult
         try {

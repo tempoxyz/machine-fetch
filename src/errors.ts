@@ -13,7 +13,7 @@ export class FundingError extends MachineFetchError {
   override readonly name: string = 'FundingError'
 }
 
-/** No trusted route could acquire the required asset. */
+/** No trusted route could acquire the required asset; `cause` preserves quote failures. */
 export class NoRouteError extends FundingError {
   override readonly name: string = 'NoRouteError'
 }

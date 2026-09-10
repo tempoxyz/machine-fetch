@@ -28,13 +28,15 @@ pnpm example:tempo-testnet:server
 pnpm example:tempo-testnet:client
 ```
 
-The relay account needs Base Sepolia ETH and canonical USDC. Set `RELAY_PRIVATE_KEY` to that test-only
-account. `PURL_PRIVATE_KEY` is also recognized by the E2E script for local development. Set
-`TEMPO_PRIVATE_KEY` to reuse a client testnet account, `TEMPO_RPC_URL` or
+The relay account needs canonical Base Sepolia USDC. Its EIP-3009 inventory release is submitted by
+the configured x402 facilitator, so it does not need Base Sepolia ETH. Set `RELAY_PRIVATE_KEY` to
+that test-only account. Use a fresh, undelegated EOA: smart accounts and EIP-7702 delegated
+addresses require their own ERC-1271-compatible signing adapter. `PURL_PRIVATE_KEY` is deliberately
+not used as a fallback.
+Set `TEMPO_PRIVATE_KEY` to reuse a client testnet account, `TEMPO_RPC_URL` or
 `BASE_SEPOLIA_RPC_URL` to override RPCs, `BASE_URL` for a separately hosted server, or
 `X402_FACILITATOR_URL` to change the x402 test facilitator. Never use a production key.
 
 Base Sepolia is intentional: a testnet example must not imply that testnet PATH can fund valuable
-Base mainnet USDC. The inventory relay is custodial and test-only: it validates USDC inventory and
-simulates the Base transfer before accepting PATH, but a crash after the Tempo transfer requires
-manual reconciliation.
+Base mainnet USDC. The inventory relay is custodial and test-only: it validates USDC inventory
+before accepting PATH, but a crash after the Tempo transfer requires manual reconciliation.

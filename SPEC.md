@@ -493,7 +493,8 @@ MachineFetchError
 
 - `PaymentPolicyError`: invalid policy or a selected payment rejected by policy.
 - `FundingError`: payment-asset preparation failed.
-- `NoRouteError`: no configured trusted route can acquire the required asset.
+- `NoRouteError`: no configured trusted route can acquire the required asset; preserves one quote
+  failure as `cause`, or multiple failures in an `AggregateError`.
 - `InsufficientFundsError`: no configured source asset has spendable balance.
 - `RelayReconciliationError`: relay work may have moved funds and must be reconciled before retry;
   exposes the stable operation ID and preserves the underlying cause for diagnostics.

@@ -187,6 +187,7 @@ async function prepare(
   const quoteJobs = fundedInputs.flatMap(({ balance, tokenIn }) =>
     options.routes.map((route) => ({ balance, route, tokenIn })),
   )
+  const failures: unknown[] = []
   const candidates = (
     await mapConcurrent(quoteJobs, options.concurrency ?? defaultConcurrency, async (job) => {
       try {
@@ -212,14 +213,22 @@ async function prepare(
           return undefined
         const maxAmountIn = addSlippage(quote.amountIn, slippageBps)
         return maxAmountIn <= balance ? { route, tokenIn, quote, maxAmountIn } : undefined
-      } catch {
+      } catch (cause) {
+        failures.push(cause)
         return undefined
       }
     })
   ).filter((candidate): candidate is Candidate => candidate !== undefined)
   const selected = candidates.filter(isLiveCandidate).sort(compareCandidates)[0]
   if (!selected || operationDeadline <= nowSeconds())
-    throw new NoRouteError('No trusted route can acquire the required payment asset')
+    throw new NoRouteError('No trusted route can acquire the required payment asset', {
+      cause:
+        failures.length === 1
+          ? failures[0]
+          : failures.length > 1
+            ? new AggregateError(failures, 'Route quote failures')
+            : undefined,
+    })
 
   const deadline = Math.min(operationDeadline, selected.quote.expiresAt ?? Number.POSITIVE_INFINITY)
   const result = await selected.route.execute(

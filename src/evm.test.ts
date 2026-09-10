@@ -146,6 +146,39 @@ describe('evmFund', () => {
     expect(execute).toHaveBeenCalledOnce()
   })
 
+  test('preserves the only route quote failure', async () => {
+    const cause = new Error('route offline')
+    const source = evmFund({
+      outputs: [target],
+      inputs: [usdc],
+      routes: [route({ quote: () => Promise.reject(cause) })],
+      client: () => client,
+      balance: ({ token }) => (token.address === targetAddress ? 0n : 1_000n),
+    })
+
+    await expect(source.prepare(requirement, context)).rejects.toMatchObject({ cause })
+  })
+
+  test('collects multiple route quote failures', async () => {
+    const source = evmFund({
+      outputs: [target],
+      inputs: [usdc],
+      routes: [
+        route({ name: 'one', quote: () => Promise.reject(new Error('one')) }),
+        route({ name: 'two', quote: () => Promise.reject(new Error('two')) }),
+      ],
+      client: () => client,
+      balance: ({ token }) => (token.address === targetAddress ? 0n : 1_000n),
+    })
+
+    const error = await Promise.resolve(source.prepare(requirement, context)).catch(
+      (cause: unknown) => cause,
+    )
+    expect(error).toBeInstanceOf(NoRouteError)
+    expect((error as Error).cause).toBeInstanceOf(AggregateError)
+    expect(((error as Error).cause as AggregateError).errors).toHaveLength(2)
+  })
+
   test('bounds concurrent route quotes', async () => {
     let active = 0
     let maximum = 0

@@ -115,6 +115,37 @@ describe('relayFund', () => {
     )
   })
 
+  test('preserves the only relay quote failure', async () => {
+    const cause = new Error('relay offline')
+    const relay = relayFund({
+      from: sourceAccount,
+      to: destinationAccount,
+      routes: [route('offline', { quote: () => Promise.reject(cause) })],
+      balance: () => 0n,
+    })
+
+    await expect(relay.prepare(requirement, context)).rejects.toMatchObject({ cause })
+  })
+
+  test('collects multiple relay quote failures', async () => {
+    const relay = relayFund({
+      from: sourceAccount,
+      to: destinationAccount,
+      routes: [
+        route('one', { quote: () => Promise.reject(new Error('one')) }),
+        route('two', { quote: () => Promise.reject(new Error('two')) }),
+      ],
+      balance: () => 0n,
+    })
+
+    const error = await Promise.resolve(relay.prepare(requirement, context)).catch(
+      (cause: unknown) => cause,
+    )
+    expect(error).toBeInstanceOf(NoRouteError)
+    expect((error as Error).cause).toBeInstanceOf(AggregateError)
+    expect(((error as Error).cause as AggregateError).errors).toHaveLength(2)
+  })
+
   test('bounds concurrent route quotes', async () => {
     let active = 0
     let maximum = 0
