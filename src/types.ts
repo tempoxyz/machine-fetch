@@ -30,7 +30,7 @@ export type PaymentPolicy = Readonly<{
   deadlineSeconds?: number
 }>
 
-/** Fully resolved policy passed to payment sources. */
+/** Fully resolved policy passed to funding sources. */
 export type ResolvedPaymentPolicy = Readonly<{
   maxPayment?: bigint | Money
   sameCurrencyOnly: boolean
@@ -40,7 +40,8 @@ export type ResolvedPaymentPolicy = Readonly<{
 
 /** Evidence that a payment asset was already available or acquired. */
 export type FundingReceipt = Readonly<{
-  source: string
+  fundingSource: string
+  route?: string
   status: 'available' | 'acquired'
   network: string
   assetIn?: string
@@ -50,24 +51,24 @@ export type FundingReceipt = Readonly<{
   reference?: string
 }>
 
-/** Data returned after a source prepares a selected payment. */
+/** Data returned after a funding source prepares a selected payment. */
 export type PaymentPreparation = Readonly<{
   context?: unknown
   funding?: FundingReceipt
 }>
 
-/** Context available while a source prepares funds. */
-export type PaymentSourceContext = Readonly<{
+/** Context available while a funding source prepares funds. */
+export type FundingSourceContext = Readonly<{
   policy: ResolvedPaymentPolicy
 }>
 
 /** Resolves payment metadata and makes the requested asset available. */
-export type PaymentSource = Readonly<{
+export type FundingSource = Readonly<{
   name: string
   resolve?(requirement: PaymentRequirement): MaybePromise<PaymentRequirement | undefined>
   prepare(
     requirement: PaymentRequirement,
-    context: PaymentSourceContext,
+    context: FundingSourceContext,
   ): MaybePromise<PaymentPreparation | undefined>
 }>
 
@@ -79,10 +80,10 @@ export type PaymentPlan =
       policy: ResolvedPaymentPolicy
     }>
   | Readonly<{
-      kind: 'source'
+      kind: 'funding'
       requirement: PaymentRequirement
       policy: ResolvedPaymentPolicy
-      source: PaymentSource
+      fundingSource: FundingSource
     }>
 
 /** Hook called immediately before a protocol client creates a credential. */
@@ -111,8 +112,8 @@ export type MachineFetchEvent =
 
 /** Options accepted by {@link machineFetch}. */
 export type MachineFetchOptions = Readonly<{
-  payment: PaymentClient
-  sources?: readonly PaymentSource[]
+  paymentClient: PaymentClient
+  fundingSources?: readonly FundingSource[]
   policy?: PaymentPolicy
   onEvent?(event: MachineFetchEvent): MaybePromise<void>
 }>

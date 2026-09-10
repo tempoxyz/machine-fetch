@@ -1,7 +1,7 @@
 import type { Address } from 'viem'
 import { describe, expect, test, vi } from 'vitest'
 import { FundingError } from '../errors.js'
-import { baseUsd, tempoOusd } from '../presets.js'
+import { baseUsdcAccount, tempoOusdAccount } from '../presets.js'
 import type { RelayQuoteRequest } from '../relay.js'
 import {
   type RelayProtocolOptions,
@@ -11,8 +11,8 @@ import {
 
 const account = '0x0000000000000000000000000000000000000001' as Address
 const ousd = '0x0000000000000000000000000000000000000002' as Address
-const source = tempoOusd({ account, asset: ousd })
-const destination = baseUsd(account)
+const source = tempoOusdAccount({ account, asset: ousd })
+const destination = baseUsdcAccount(account)
 const request: RelayQuoteRequest = {
   amountOut: 100n,
   deadline: 2_000_000_000,
@@ -73,7 +73,7 @@ describe('relayProtocol', () => {
     expect(quoted).toMatchObject({
       amountIn: 105n,
       operationId: 'operation',
-      provider: 'relay-protocol',
+      route: 'relay-protocol',
       reference: 'relay-request',
     })
     await expect(provider.execute({ quote: quoted, request })).resolves.toEqual({

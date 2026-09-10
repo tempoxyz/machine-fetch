@@ -8,7 +8,7 @@ export class PaymentPolicyError extends MachineFetchError {
   override readonly name: string = 'PaymentPolicyError'
 }
 
-/** A payment source could not prepare the required asset. */
+/** A funding source could not prepare the required asset. */
 export class FundingError extends MachineFetchError {
   override readonly name: string = 'FundingError'
 }

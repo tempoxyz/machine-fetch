@@ -7,14 +7,14 @@ showSearch: false
 
 ## `evmPayWith`
 
-Creates a `PaymentSource` backed by Viem token definitions and caller-trusted exact-output routes.
+Creates a `FundingSource` backed by Viem token definitions and caller-trusted exact-output routes.
 
 ```ts
 import { evmPayWith } from 'machine-fetch/evm'
 
 const source = evmPayWith({
-  tokens: [requestedToken],
-  payWith: [fundingToken],
+  paymentTokens: [requestedToken],
+  sourceTokens: [fundingToken],
   routes: [trustedRoute], // [!code hl:start]
   getClient,
   quoteConcurrency: 4,
@@ -27,8 +27,8 @@ const source = evmPayWith({
 
 ```ts
 type EvmPayWithOptions = Readonly<{
-  tokens: readonly Token[]
-  payWith: readonly Token[]
+  paymentTokens: readonly Token[]
+  sourceTokens: readonly Token[]
   routes: readonly EvmRoute[]
   getClient(chainId: number): MaybePromise<EvmClient | undefined>
   account?: Address
@@ -42,7 +42,7 @@ type EvmPayWithOptions = Readonly<{
 }>
 ```
 
-`tokens` allowlists assets a service may request. `payWith` lists assets the account may spend. Each funded-input and route pair is quoted independently with bounded concurrency and an isolated timeout. Support or quote failures do not suppress other candidates.
+`paymentTokens` allowlists assets a service may request. `sourceTokens` lists assets the account may spend. Each funded-input and route pair is quoted independently with bounded concurrency and an isolated timeout. Support or quote failures do not suppress other candidates.
 
 The source checks target balance, acquires only the shortfall, filters same-currency assets by default, applies policy slippage, selects the cheapest decimal-normalized live quote, executes once, and verifies the final balance. Acquisitions are serialized per chain and account.
 

@@ -34,7 +34,7 @@ export async function runClient(options: RunClientOptions): Promise<void> {
   const events: string[] = []
   const fetchPaid = mppxFetch({
     methods: [evm({ account, currencies: [evm.assets.baseSepolia.USDC] })],
-    sources: [source],
+    fundingSources: [source],
     onEvent(event) {
       events.push(event.type)
       if (event.type === 'payment.challenge') {

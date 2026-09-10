@@ -16,8 +16,8 @@ export function baseUsdcToken(): Token {
   return Object.freeze(token)
 }
 
-/** Canonical metadata for one account-held asset used by a relay provider. */
-export type FundingAccount = Readonly<{
+/** Canonical metadata for one account-held EVM asset used by a relay route. */
+export type EvmFundingAccount = Readonly<{
   account: Address
   asset: Address
   chainId: number
@@ -27,7 +27,9 @@ export type FundingAccount = Readonly<{
 }>
 
 /** Creates the explicit Tempo OUSD side of a relay operation. */
-export function tempoOusd(options: Readonly<{ account: Address; asset: Address }>): FundingAccount {
+export function tempoOusdAccount(
+  options: Readonly<{ account: Address; asset: Address }>,
+): EvmFundingAccount {
   const chainId = 4217
   return Object.freeze({
     account: getAddress(options.account),
@@ -40,7 +42,7 @@ export function tempoOusd(options: Readonly<{ account: Address; asset: Address }
 }
 
 /** Creates the canonical Base USDC side of a relay operation. */
-export function baseUsd(account: Address): FundingAccount {
+export function baseUsdcAccount(account: Address): EvmFundingAccount {
   const token = baseUsdcToken()
   const asset = token.addresses[base.id] as Address
   return Object.freeze({

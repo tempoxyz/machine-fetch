@@ -10,8 +10,8 @@ create its credential.
 
 ```ts
 type MachineFetchOptions = {
-  payment: PaymentClient
-  sources?: readonly PaymentSource[]
+  paymentClient: PaymentClient
+  fundingSources?: readonly FundingSource[]
   policy?: PaymentPolicy
   onEvent?(event: MachineFetchEvent): void | Promise<void>
 }
@@ -81,7 +81,8 @@ type PaymentPreparation = {
 }
 
 type FundingReceipt = {
-  source: string
+  fundingSource: string
+  route?: string
   status: 'available' | 'acquired'
   network: string
   assetIn?: string
@@ -91,7 +92,7 @@ type FundingReceipt = {
   reference?: string
 }
 
-type PaymentSourceContext = {
+type FundingSourceContext = {
   policy: ResolvedPaymentPolicy
 }
 
@@ -104,10 +105,10 @@ type BoundPaymentClient = {
 type PaymentPlan =
   | { kind: 'direct'; requirement: PaymentRequirement; policy: ResolvedPaymentPolicy }
   | {
-      kind: 'source'
+      kind: 'funding'
+      fundingSource: FundingSource
       requirement: PaymentRequirement
       policy: ResolvedPaymentPolicy
-      source: PaymentSource
     }
 ```
 
@@ -115,29 +116,32 @@ type PaymentPlan =
 `maxSlippageBps`, and `deadlineSeconds` fields are required after defaults are applied.
 `BeforePayment` is the hook signature connecting a `PaymentClient` to this pipeline.
 
-### `PaymentSource`
+### `FundingSource`
 
 ```ts
-type PaymentSource = {
+type FundingSource = {
   name: string
   resolve?(requirement: PaymentRequirement):
     | PaymentRequirement
     | undefined
     | Promise<PaymentRequirement | undefined>
-  prepare(requirement: PaymentRequirement, context: PaymentSourceContext):
+  prepare(requirement: PaymentRequirement, context: FundingSourceContext):
     | PaymentPreparation
     | undefined
     | Promise<PaymentPreparation | undefined>
 }
 ```
 
-Sources are tried in order. `resolve` returns `undefined` when unsupported. A source without
-`resolve` is a catch-all. `prepare` may acquire funds and/or return protocol-specific credential
-context.
+`fundingSource` is the selected `FundingSource.name`. `route` identifies the optional concrete
+executor selected within that funding source.
+
+Funding sources are tried in order. `resolve` returns `undefined` when unsupported. A funding
+source without `resolve` is a catch-all. `prepare` may acquire funds and/or return
+protocol-specific credential context.
 
 ### `createPaymentPlan(requirement, options)` / `executePaymentPlan(plan)`
 
-`createPaymentPlan` resolves metadata, chooses at most one source, and enforces policy without
+`createPaymentPlan` resolves metadata, chooses at most one funding source, and enforces policy without
 moving funds. Resolution may add missing currency and decimals or enrich metadata, but cannot change
 the selected protocol, method, intent, network, asset, amount, recipient, resource, or existing
 currency metadata. The returned requirement, policy, and plan are immutable snapshots.
@@ -168,12 +172,12 @@ type MachineFetchEvent =
 ### `mppxFetch(options)`
 
 Creates a paid Fetch function directly from Mppx methods. It accepts Mppx's create-time options
-plus `policy`, `sources`, and `onEvent`; global Fetch polyfilling is always disabled.
+plus `policy`, `fundingSources`, and `onEvent`; global Fetch polyfilling is always disabled.
 
 ```ts
 const fetchPaid = mppxFetch({
   methods: [tempo({ account })],
-  sources: [tempoStablecoinDex({ payWith: [ousd] })],
+  fundingSources: [tempoStablecoinDex({ sourceTokens: [ousd] })],
   policy: { maxPayment: { amount: '0.25', currency: 'USD' }, maxSlippageBps: 50 },
 })
 ```
@@ -203,7 +207,7 @@ observational and swallow listener errors, so they cannot safely enforce a spend
 request bodies remain method-defined, so their common amount, asset, network, and decimal fields
 are normalized at the adapter boundary.
 
-For an OUSD-funded Tempo account, add `tempoStablecoinDex({ payWith: [ousd] })` as a source. Mppx
+For an OUSD-funded Tempo account, add `tempoStablecoinDex({ sourceTokens: [ousd] })` as a funding source. Mppx
 owns the atomic DEX swap; machine-fetch supplies the policy-derived slippage immediately before
 Mppx signs.
 
@@ -212,7 +216,7 @@ Also exported: `MppxClient`, `MppxFetchOptions`, `FromMppxOptions`, and
 
 ### `extension(options?)`
 
-Creates a method-agnostic Mppx CLI payment extension from machine-fetch `sources`, `policy`, and
+Creates a method-agnostic Mppx CLI payment extension from machine-fetch `fundingSources`, `policy`, and
 `onEvent` options. Import the subpath as a namespace to keep configuration compact:
 
 ```ts
@@ -220,15 +224,16 @@ import { defineConfig } from 'mppx/cli'
 import * as Mppx from 'machine-fetch/mppx'
 
 export default defineConfig({
-  extensions: [Mppx.extension({ sources: [source], policy })],
+  extensions: [Mppx.extension({ fundingSources: [source], policy })],
 })
 ```
 
 Mppx selects and displays the MPP or x402 challenge first. After optional user confirmation, the
-extension resolves metadata, enforces policy, prepares funds, and returns any source context to
-Mppx credential creation. Existing object context is preserved through a shallow merge, with source
-fields taking precedence. Set `composeCredentialContext(current, prepared)` for custom semantics or
-non-object contexts. Throwing aborts without signing. No separate executable is installed.
+extension resolves metadata, enforces policy, prepares funds, and returns any funding-source context
+to Mppx credential creation. Existing object context is preserved through a shallow merge, with
+funding-source fields taking precedence. Set `composeCredentialContext(current, prepared)` for
+custom semantics or non-object contexts. Throwing aborts without signing. No separate executable is
+installed.
 
 Also exported: `MppxExtension` and `MppxExtensionOptions`.
 
@@ -237,7 +242,7 @@ Also exported: `MppxExtension` and `MppxExtensionOptions`.
 ### `x402Fetch(client, options?)`
 
 Creates a paid Fetch function directly from an existing official x402 client. It accepts `policy`,
-`sources`, and `onEvent`.
+`fundingSources`, and `onEvent`.
 
 ```ts
 const fetchPaid = x402Fetch(x402, { policy: { maxPayment: 100_000n } })
@@ -255,12 +260,12 @@ Also exported: `X402FetchOptions`, `FromX402Options`, and `normalizeX402Payment`
 
 ### `evmPayWith(options)`
 
-Creates a `PaymentSource` backed by Viem token definitions and caller-trusted exact-output routes.
+Creates a `FundingSource` backed by Viem token definitions and caller-trusted exact-output routes.
 
 ```ts
 type EvmPayWithOptions = {
-  tokens: readonly Token[]
-  payWith: readonly Token[]
+  paymentTokens: readonly Token[]
+  sourceTokens: readonly Token[]
   routes: readonly EvmRoute[]
   getClient(chainId: number): EvmClient | undefined | Promise<EvmClient | undefined>
   account?: Address
@@ -271,8 +276,8 @@ type EvmPayWithOptions = {
 }
 ```
 
-`tokens` defines assets a server may request. `payWith` defines assets the account may spend.
-Routes are trusted integrations, not server input. The source checks target balance first, obtains
+`paymentTokens` defines assets a server may request. `sourceTokens` defines assets the account may spend.
+Routes are trusted integrations, not server input. The funding source checks target balance first, obtains
 exact-output quotes for any shortfall, applies the policy's slippage and deadline, verifies source
 and post-route target balances, chooses the cheapest decimal-normalized quote for same-currency
 assets, and serializes acquisitions per chain/account. Every funded-input/route pair is tried;
@@ -305,10 +310,10 @@ The subpath also exports `EvmClient`, `EvmToken`, `EvmRouteQuote`,
 
 ## `machine-fetch/presets`
 
-### `tempoOusd({ account, asset })` / `baseUsd(account)`
+### `tempoOusdAccount({ account, asset })` / `baseUsdcAccount(account)`
 
-Return explicit `FundingAccount` records. Both set chain ID, CAIP-2 network, USD currency, and six
-decimals. `baseUsd` also selects canonical Base USDC. `tempoOusd` requires the deployed OUSD address
+Return explicit `EvmFundingAccount` records. Both set chain ID, CAIP-2 network, USD currency, and six
+decimals. `baseUsdcAccount` also selects canonical Base USDC. `tempoOusdAccount` requires the deployed OUSD address
 because machine-fetch does not guess application token deployments. `baseUsdcToken()` returns the
 corresponding Viem token definition for `evmPayWith`.
 
@@ -316,10 +321,10 @@ corresponding Viem token definition for `evmPayWith`.
 
 ### `tempoStablecoinDex(options?)`
 
-Returns a `PaymentSource` for Mppx's atomic canonical Tempo stablecoin DEX. It supports Tempo
+Returns a `FundingSource` for Mppx's atomic canonical Tempo stablecoin DEX. It supports Tempo
 mainnet MPP payments in canonical pathUSD and Tempo USDC, uses those tokens as default funding
-inputs, and converts machine-fetch `maxSlippageBps` into Mppx auto-swap context. `payWith` prepends
-explicit source tokens such as OUSD; `tokens` replaces the requested-token allowlist.
+inputs, and converts machine-fetch `maxSlippageBps` into Mppx auto-swap context. `sourceTokens`
+prepends explicit source tokens such as OUSD; `paymentTokens` replaces the requested-token allowlist.
 
 ## `machine-fetch/relay`
 
@@ -327,16 +332,16 @@ explicit source tokens such as OUSD; `tokens` replaces the requested-token allow
 
 ```ts
 type RelayPayWithOptions = {
-  source: FundingAccount
-  destination: FundingAccount
-  providers: readonly RelayProvider[]
-  readDestinationBalance(account: FundingAccount): MaybePromise<bigint>
+  source: EvmFundingAccount
+  destination: EvmFundingAccount
+  routes: readonly RelayRoute[]
+  readDestinationBalance(account: EvmFundingAccount): MaybePromise<bigint>
   createOperationId?(requirementKey: string): string
   quoteConcurrency?: number // default 4
   quoteTimeoutSeconds?: number // default 10
 }
 
-type RelayProvider = {
+type RelayRoute = {
   name: string
   quoteExactOutput(request: RelayQuoteRequest): MaybePromise<RelayQuote>
   execute(request: RelayExecutionRequest): MaybePromise<{
@@ -346,21 +351,21 @@ type RelayProvider = {
 }
 ```
 
-The source calculates only the destination shortfall, quotes all trusted providers independently,
+The funding source calculates only the destination shortfall, quotes all trusted routes independently,
 chooses the lowest valid `amountIn`, executes it once, and verifies the final destination balance.
 The request carries policy slippage, deadline, abort signal, and stable operation ID. Quote errors
 are isolated; quotes are revalidated before execution. Execution errors do not fall through to
-another provider and require operation-ID reconciliation before retrying.
+another route and require operation-ID reconciliation before retrying.
 
 Also exported: `relayQuoteConcurrency`, `relayQuoteTimeoutSeconds`, `RelayQuoteRequest`,
-`RelayQuote`, `RelayExecutionRequest`, `RelayExecutionResult`, `RelayProvider`, and
+`RelayQuote`, `RelayExecutionRequest`, `RelayExecutionResult`, `RelayRoute`, and
 `RelayPayWithOptions`.
 
 ## `machine-fetch/relay/relay-protocol`
 
 ### `relayProtocol({ executeQuoteAndWait, fetch?, apiUrl? })`
 
-Returns the named Relay Protocol provider. It posts an exact-output quote to Relay's v2 API and
+Returns the named Relay Protocol route. It posts an exact-output quote to Relay's v2 API and
 validates source/destination chains, assets, accounts, and amounts. The required
 `executeQuoteAndWait` callback executes the returned steps through an application-trusted wallet
 integration and waits for terminal Relay success. It returns `{ status: 'confirmed' }` only after

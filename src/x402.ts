@@ -21,11 +21,11 @@ export type FromX402Options = Readonly<{
 }>
 
 /** Core machine-fetch options for the x402 convenience wrapper. */
-export type X402FetchOptions = Omit<MachineFetchOptions, 'payment'>
+export type X402FetchOptions = Omit<MachineFetchOptions, 'paymentClient'>
 
 /** Wraps an existing official x402 client as a paid Fetch function. */
 export function x402Fetch(client: x402Client, options: X402FetchOptions = {}): MachineFetch {
-  return machineFetch({ ...options, payment: fromX402(client) })
+  return machineFetch({ ...options, paymentClient: fromX402(client) })
 }
 
 /** Adapts an existing official x402 client and preserves all registered schemes and policies. */
@@ -73,7 +73,7 @@ function getState(client: x402Client): ClientState {
       if (state.handler) {
         const prepared = await state.handler(normalizeX402Payment(context))
         if (prepared?.context !== undefined)
-          throw new TypeError('x402 payment sources cannot provide credential context')
+          throw new TypeError('x402 funding sources cannot provide credential context')
       }
     } catch (cause) {
       return { abort: true, reason: safeMessage(cause) }

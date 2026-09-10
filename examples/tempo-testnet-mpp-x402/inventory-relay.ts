@@ -1,4 +1,4 @@
-import { type RelayProvider, relayPayWith } from 'machine-fetch/relay'
+import { type RelayRoute, relayPayWith } from 'machine-fetch/relay'
 import {
   createClient,
   createPublicClient,
@@ -42,7 +42,7 @@ export function tempoTestnetInventoryRelay(options: InventoryRelayOptions) {
   const completed = new Map<string, string>()
   let confirmedMinimumBalance: bigint | undefined
 
-  const provider: RelayProvider = Object.freeze({
+  const route: RelayRoute = Object.freeze({
     name: 'tempo-testnet-inventory-relay',
     async quoteExactOutput(request) {
       const relayBalance = await basePublicClient.readContract({
@@ -57,7 +57,7 @@ export function tempoTestnetInventoryRelay(options: InventoryRelayOptions) {
         amountIn: request.amountOut,
         expiresAt: request.deadline,
         operationId: request.operationId,
-        provider: 'tempo-testnet-inventory-relay',
+        route: 'tempo-testnet-inventory-relay',
         reference: request.operationId,
       })
     },
@@ -112,7 +112,7 @@ export function tempoTestnetInventoryRelay(options: InventoryRelayOptions) {
       decimals: 6,
       network: `eip155:${baseSepolia.id}` as const,
     }),
-    providers: [provider],
+    routes: [route],
     readDestinationBalance: () => readBaseUsdcBalance(confirmedMinimumBalance),
   })
 

@@ -24,7 +24,7 @@ If the requested token is already available, no acquisition occurs.
 - Wrap MPP, x402, and custom payment clients behind Fetch.
 - Enforce local payment policy before credential creation.
 - Let applications resolve currency metadata for protocol challenges.
-- Make the requested payment asset available through caller-configured sources.
+- Make the requested payment asset available through caller-configured funding sources.
 - Preserve existing payment-client methods, schemes, selectors, hooks, and retry behavior.
 - Support direct payment without requiring a funding source.
 - Keep protocol and chain integrations in optional package entrypoints.
@@ -36,7 +36,7 @@ If the requested token is already available, no acquisition occurs.
 - Changing the token, amount, network, recipient, or resource selected by the protocol client.
 - Discovering or selecting routes, bridges, relays, or solvers that the application did not
   configure.
-- Selecting or signing with a relay provider that the application did not explicitly configure.
+- Selecting or signing with a relay route that the application did not explicitly configure.
 - General-purpose asset routing outside payment preparation.
 - Trusting routers, spenders, pools, programs, or calldata supplied by a paid server.
 - Guaranteeing atomic funding and payment on networks where the payment client cannot batch them.
@@ -56,7 +56,7 @@ machineFetch
     |
     +--> policy
     |
-    +--> first matching PaymentSource
+    +--> first matching FundingSource
     |        |
     |        +--> resolve metadata
     |        +--> check balance
@@ -67,7 +67,7 @@ payment client creates credential and retries request
 ```
 
 The core is protocol- and chain-neutral. Adapters normalize a selected challenge into a common
-requirement. Sources optionally enrich that requirement and prepare funds. The payment client then
+requirement. Funding sources optionally enrich that requirement and prepare funds. The payment client then
 uses its original challenge and its own registered implementation to create the credential.
 
 ## Package surface
@@ -78,8 +78,8 @@ machine-fetch/mppx   Mppx adapter, direct Fetch constructor, and CLI extension
 machine-fetch/x402   official x402 adapter and direct Fetch constructor
 machine-fetch/evm    Viem token resolution and trusted exact-output routes
 machine-fetch/presets canonical funding-account and token metadata
-machine-fetch/relay  exact-output relay orchestration and provider contracts
-machine-fetch/relay/<provider> explicitly selected named relay adapters
+machine-fetch/relay  exact-output relay orchestration and route contracts
+machine-fetch/relay/<service> explicitly selected named relay-service routes
 machine-fetch/routes/<dex> explicitly selected named swap routes
 ```
 
@@ -91,8 +91,8 @@ Importing the core entrypoint does not load Mppx, x402, or Viem at runtime.
 
 ```ts
 type MachineFetchOptions = {
-  payment: PaymentClient
-  sources?: readonly PaymentSource[]
+  paymentClient: PaymentClient
+  fundingSources?: readonly FundingSource[]
   policy?: PaymentPolicy
   onEvent?(event: MachineFetchEvent): void | Promise<void>
 }
@@ -132,7 +132,7 @@ type PaymentRequirement = {
 target; display symbols do not identify assets. `currency` and `decimals` are optional metadata used
 for human-readable limits and same-currency funding.
 
-Adapters may retain protocol data in `metadata`, but sources must treat it as untrusted input.
+Adapters may retain protocol data in `metadata`, but funding sources must treat it as untrusted input.
 
 ### `PaymentClient`
 
@@ -159,21 +159,21 @@ The adapter owns protocol negotiation, challenge ordering, credential creation, 
 response handling. It must not reinterpret a resolved requirement as permission to change the
 selected payment.
 
-### `PaymentSource`
+### `FundingSource`
 
 ```ts
-type PaymentSource = {
+type FundingSource = {
   name: string
   resolve?(
     requirement: PaymentRequirement,
   ): PaymentRequirement | undefined | Promise<PaymentRequirement | undefined>
   prepare(
     requirement: PaymentRequirement,
-    context: PaymentSourceContext,
+    context: FundingSourceContext,
   ): PaymentPreparation | undefined | Promise<PaymentPreparation | undefined>
 }
 
-type PaymentSourceContext = {
+type FundingSourceContext = {
   policy: ResolvedPaymentPolicy
 }
 
@@ -183,9 +183,9 @@ type PaymentPreparation = {
 }
 ```
 
-Sources are evaluated in configuration order. A source with `resolve` matches when it returns a
-requirement and declines by returning `undefined`. A source without `resolve` is a catch-all. Only
-the first matching source prepares the payment.
+Funding sources are evaluated in configuration order. A funding source with `resolve` matches when
+it returns a requirement and declines by returning `undefined`. A funding source without `resolve`
+is a catch-all. Only the first matching funding source prepares the payment.
 
 `resolve` may add missing trusted metadata such as token decimals and reference currency. It must
 preserve the selected payment's protocol, method, intent, network, asset, amount, recipient,
@@ -193,7 +193,7 @@ resource, and any existing currency metadata; machine-fetch rejects any change. 
 confirm an existing balance, acquire a
 shortfall, or provide context understood by the payment adapter.
 
-No source is required. Without a matching source, policy still runs and the payment client proceeds
+No funding source is required. Without a match, policy still runs and the payment client proceeds
 with its normal credential flow.
 
 ### `PaymentPlan`
@@ -202,22 +202,23 @@ with its normal credential flow.
 type PaymentPlan =
   | { kind: 'direct'; requirement: PaymentRequirement; policy: ResolvedPaymentPolicy }
   | {
-      kind: 'source'
+      kind: 'funding'
+      fundingSource: FundingSource
       requirement: PaymentRequirement
       policy: ResolvedPaymentPolicy
-      source: PaymentSource
     }
 ```
 
-`createPaymentPlan` resolves sources, selects exactly one, validates the normalized requirement,
+`createPaymentPlan` resolves funding sources, selects exactly one, validates the normalized requirement,
 and applies policy without moving funds. `executePaymentPlan` performs the selected plan's funding
-work. The explicit union prevents direct payments from carrying an executable source.
+work. The explicit union prevents direct payments from carrying an executable funding source.
 
 ### `FundingReceipt`
 
 ```ts
 type FundingReceipt = {
-  source: string
+  fundingSource: string
+  route?: string
   status: 'available' | 'acquired'
   network: string
   assetIn?: string
@@ -228,18 +229,21 @@ type FundingReceipt = {
 }
 ```
 
+`fundingSource` is the selected `FundingSource.name`. `route` identifies the optional concrete
+executor selected within that funding source.
+
 A receipt describes preparation, not final payment settlement. `available` means the requested
-asset was already present. `acquired` means the source obtained the reported output amount.
+asset was already present. `acquired` means the funding source obtained the reported output amount.
 
 ## Request lifecycle
 
 For each selected payment, `machineFetch` performs these steps:
 
 1. Emit `payment.challenge` with the adapter-normalized requirement.
-2. Create a `PaymentPlan`: evaluate sources in order, accept the first match, validate that
+2. Create a `PaymentPlan`: evaluate funding sources in order, accept the first match, validate that
    resolution only enriched metadata, and freeze the resolved requirement.
 3. Validate the planned requirement and enforce `maxPayment`.
-4. Execute the plan by calling the selected source's `prepare`, if any.
+4. Execute the plan by calling the selected funding source's `prepare`, if any.
 5. Emit `funding.complete` when preparation returns a funding receipt.
 6. Emit `payment.ready`.
 7. Return preparation data to the adapter so its payment client may create the credential.
@@ -276,9 +280,9 @@ Policy is resolved once when the wrapper is created.
 - A currency-denominated `maxPayment` requires matching `currency` metadata and known `decimals`.
 - Currency comparison is case-insensitive.
 - A display-value limit fails closed when it cannot be evaluated.
-- `sameCurrencyOnly`, `maxSlippageBps`, and `deadlineSeconds` are passed to sources.
-- The included EVM source enforces all three funding controls.
-- A custom source is responsible for applying the resolved funding controls it receives.
+- `sameCurrencyOnly`, `maxSlippageBps`, and `deadlineSeconds` are passed to funding sources.
+- The included EVM funding source enforces all three funding controls.
+- A custom funding source is responsible for applying the resolved funding controls it receives.
 
 Payment amounts cannot be negative. Slippage must be an integer from zero through 10,000 basis
 points. Funding deadlines must be positive whole seconds.
@@ -287,7 +291,7 @@ points. Funding deadlines must be positive whole seconds.
 
 ### Mppx
 
-`mppxFetch(options)` creates a paid Fetch function from Mppx methods plus machine-fetch sources,
+`mppxFetch(options)` creates a paid Fetch function from Mppx methods plus machine-fetch funding sources,
 policy, and events.
 
 ```ts
@@ -305,12 +309,12 @@ Mppx selects native MPP or x402 challenges, creates their credentials, and retri
 `machine-fetch` observes the selected challenge through Mppx's rejecting challenge hook, allowing
 policy or funding failures to stop credential creation.
 
-`extension(options?)` exposes the same policy and source pipeline as a method-agnostic Mppx CLI
+`extension(options?)` exposes the same policy and funding-source pipeline as a method-agnostic Mppx CLI
 extension. Mppx selects and displays the challenge, obtains optional user confirmation, then calls
 the extension immediately before credential creation. Extensions run only when explicitly listed
 in `mppx.config.ts`; `machine-fetch` does not install a separate CLI. Rejection aborts signing.
 When both Mppx and a funding source provide object credential contexts, they are shallow-merged
-with source fields taking precedence. `composeCredentialContext(current, prepared)` defines the
+with funding-source fields taking precedence. `composeCredentialContext(current, prepared)` defines the
 combination for non-object contexts or custom merge semantics.
 
 Native MPP request bodies are method-defined. The adapter normalizes their common amount, asset,
@@ -332,7 +336,7 @@ active. The adapter runs preparation through the client's pre-credential hook an
 Fetch wrapper for challenge and retry behavior.
 
 One active machine-fetch binding is allowed per x402 client. Call `dispose()` before rebinding the
-same client. x402 sources cannot provide credential context because credential construction remains
+same client. x402 funding sources cannot provide credential context because credential construction remains
 fully owned by the registered x402 scheme.
 
 ## Stablecoin funding
@@ -346,32 +350,32 @@ transaction.
 ```ts
 const fetchPaid = mppxFetch({
   methods: [tempo({ account })],
-  sources: [tempoStablecoinDex({ payWith: [ousd] })],
+  fundingSources: [tempoStablecoinDex({ sourceTokens: [ousd] })],
   policy: { maxPayment: { amount: '0.25', currency: 'USD' }, maxSlippageBps: 50 },
 })
 ```
 
-The source supplies Mppx credential context immediately before signing. `maxSlippageBps` is
+The funding source supplies Mppx credential context immediately before signing. `maxSlippageBps` is
 converted to Mppx's percent unit, so machine-fetch policy is authoritative even when the method has
 its own auto-swap configuration. The default input and output allowlist is canonical pathUSD and
-Tempo USDC. Applications add OUSD or another trusted TIP-20 through `payWith`.
+Tempo USDC. Applications add OUSD or another trusted TIP-20 through `sourceTokens`.
 
 ### Viem-backed EVM funding
 
-`evmPayWith(options)` creates a `PaymentSource` for EVM requirements whose network is expressed as
+`evmPayWith(options)` creates a `FundingSource` for EVM requirements whose network is expressed as
 `eip155:<chainId>`.
 
 ```ts
 const source = evmPayWith({
-  tokens: [requestedToken],
-  payWith: [ousd],
+  paymentTokens: [requestedToken],
+  sourceTokens: [ousd],
   routes: [trustedRoute],
   getClient,
 })
 ```
 
-- `tokens` are Viem token definitions for assets a server may request.
-- `payWith` are Viem token definitions the account may spend.
+- `paymentTokens` are Viem token definitions for assets a server may request.
+- `sourceTokens` are Viem token definitions the account may spend.
 - `routes` are exact-output integrations trusted and configured by the caller.
 - `getClient` resolves the Viem client for a chain.
 - `account` optionally overrides the account address exposed by the client.
@@ -380,7 +384,7 @@ const source = evmPayWith({
 Token definitions resolve the challenged address into chain-specific decimals and optional
 reference currency. Symbols are descriptive only.
 
-The source performs this algorithm:
+The funding source performs this algorithm:
 
 1. Resolve the requested token for the challenged EVM chain.
 2. Read the payer's requested-token balance.
@@ -404,7 +408,7 @@ and payment remain separate operations unless the upstream payment client provid
 ### Cross-network relay funding
 
 `relayPayWith()` prepares an exact payment across networks through explicitly configured
-`RelayProvider` values. For example, it can acquire Base USDC from OUSD held on Tempo:
+`RelayRoute` values. For example, it can acquire Base USDC from OUSD held on Tempo:
 
 ```text
 Base USDC x402 challenge
@@ -414,22 +418,22 @@ Base USDC x402 challenge
     -> create x402 credential
 ```
 
-`tempoOusd({ account, asset })` and `baseUsd(account)` construct the source and destination account
+`tempoOusdAccount({ account, asset })` and `baseUsdcAccount(account)` construct the source and destination account
 records. OUSD's deployed Tempo address remains explicit; Base USDC is taken from Viem's canonical
-token registry. Relay providers receive exact output, slippage, deadline, destination, source,
+token registry. Relay routes receive exact output, slippage, deadline, destination, source,
 abort signal, and stable operation ID in `RelayQuoteRequest`.
 
-All providers are quoted independently with at most `quoteConcurrency` active calls (default four)
-and a per-provider timeout (default ten seconds). A provider rejection, timeout, or malformed quote
-affects only that provider. Quotes are revalidated after collection and immediately before
+All routes are quoted independently with at most `quoteConcurrency` active calls (default four)
+and a per-route timeout (default ten seconds). A route rejection, timeout, or malformed quote
+affects only that route. Quotes are revalidated after collection and immediately before
 execution. The cheapest live quote is executed once; execution never falls through to another
-provider because submission can be ambiguous. The destination balance is then independently
+route because submission can be ambiguous. The destination balance is then independently
 verified.
 
 `relayProtocol({ executeQuoteAndWait })` is the named Relay Protocol adapter. It requests
 `EXACT_OUTPUT` from Relay's v2 API and validates accounts, assets, chains, and amounts. The
 application-supplied callback owns wallet validation, signing, step submission, and terminal status
-confirmation, preserving explicit provider trust. Any execution error is ambiguous and exposes a
+confirmation, preserving explicit Relay service trust. Any execution error is ambiguous and exposes a
 stable operation ID that must be reconciled before retrying.
 
 ### EVM route contract
@@ -502,25 +506,25 @@ Non-Error preparation failures are replaced with a bounded generic error.
 - Relay funding preserves the configured challenged destination and confirms its balance before
   credential creation.
 - Exact output is fixed by the payment; input is bounded by quote and slippage policy.
-- Only application-configured sources, routes, and relay providers may execute.
+- Only application-configured funding sources and routes may execute.
 - Paid-server metadata cannot introduce executable contracts, programs, spenders, or calldata.
 - Plain payment data is copied and frozen at trust boundaries. Opaque clients and wallet contexts
   retain their runtime identity.
 - A route is successful only when a post-execution balance check covers the payment.
-- Direct payment remains available when no source is configured or funding is unnecessary.
+- Direct payment remains available when no funding source is configured or funding is unnecessary.
 - Observer failures cannot permit or deny a payment.
 
 ## Failure semantics
 
-- Policy failure occurs before source preparation or credential creation.
+- Policy failure occurs before funding-source preparation or credential creation.
 - Failure before route execution leaves balances unchanged except for work performed by custom
-  source implementations.
+  funding-source implementations.
 - Failure after a non-atomic EVM acquisition may leave the requested token in the payer's wallet.
   A retry rechecks that balance before quoting another acquisition.
 - Quotes are revalidated after concurrent collection and immediately before execution; an expired
   quote is not executed.
 - Route and relay quote failures are isolated; execution failures are not retried through another
-  provider.
+  route.
 - A completed route that fails the post-balance check is a funding failure.
 - Payment failure after funding does not reverse the funding operation.
 - `deadlineSeconds` bounds route execution data and quote timeouts. It is not a general HTTP or RPC
@@ -529,7 +533,7 @@ Non-Error preparation failures are replaced with a bounded generic error.
 ## Security model
 
 Payment challenges, protocol metadata, RPC responses, quotes, and HTTP responses are untrusted.
-Applications configure the payment clients, accounts, tokens, sources, routes, and relay providers
+Applications configure the payment clients, accounts, tokens, funding sources, and routes
 they trust. Importing a named adapter does not make server-supplied execution data trusted.
 
 - Set `maxPayment` for production use.
@@ -547,7 +551,7 @@ An implementation conforms to this specification when:
 - Free responses pass through without invoking a payment hook.
 - A selected payment is normalized before policy and preparation.
 - Policy rejection prevents credential creation.
-- Sources are selected in configuration order and only the first match prepares funds.
+- Funding sources are selected in configuration order and only the first match prepares funds.
 - Directly funded payments do not execute an acquisition route.
 - Currency-denominated limits fail closed without matching currency and decimal metadata.
 - Mppx and x402 adapters preserve their upstream clients' payment responsibilities.

@@ -39,10 +39,10 @@ const aggregator = defineEvmRoute({
 
 const x402 = new x402Client().register('eip155:8453', new ExactEvmScheme(account))
 const fetchPaid = x402Fetch(x402, {
-  sources: [
+  fundingSources: [
     evmPayWith({
-      tokens: [cash],
-      payWith: [usdc],
+      paymentTokens: [cash],
+      sourceTokens: [usdc],
       routes: [aggregator],
       getClient: (chainId) => (chainId === base.id ? client : undefined),
     }),

@@ -1,19 +1,14 @@
 import type { Address } from 'viem'
 import { describe, expect, test, vi } from 'vitest'
 import { FundingError, NoRouteError, RelayReconciliationError } from './errors.js'
-import { baseUsd, tempoOusd } from './presets.js'
-import {
-  type RelayProvider,
-  type RelayQuote,
-  type RelayQuoteRequest,
-  relayPayWith,
-} from './relay.js'
-import type { PaymentRequirement, PaymentSourceContext } from './types.js'
+import { baseUsdcAccount, tempoOusdAccount } from './presets.js'
+import { type RelayQuote, type RelayQuoteRequest, type RelayRoute, relayPayWith } from './relay.js'
+import type { FundingSourceContext, PaymentRequirement } from './types.js'
 
 const account = '0x0000000000000000000000000000000000000001' as Address
 const ousd = '0x0000000000000000000000000000000000000002' as Address
-const sourceAccount = tempoOusd({ account, asset: ousd })
-const destinationAccount = baseUsd(account)
+const sourceAccount = tempoOusdAccount({ account, asset: ousd })
+const destinationAccount = baseUsdcAccount(account)
 const requirement: PaymentRequirement = {
   protocol: 'x402',
   method: 'exact',
@@ -22,11 +17,11 @@ const requirement: PaymentRequirement = {
   asset: destinationAccount.asset,
   amount: 100n,
 }
-const context: PaymentSourceContext = {
+const context: FundingSourceContext = {
   policy: { sameCurrencyOnly: true, maxSlippageBps: 50, deadlineSeconds: 30 },
 }
 
-function provider(name: string, overrides: Partial<RelayProvider> = {}): RelayProvider {
+function route(name: string, overrides: Partial<RelayRoute> = {}): RelayRoute {
   return {
     name,
     quoteExactOutput: (request) => quote(name, request),
@@ -43,7 +38,7 @@ function quote(
   return {
     amountIn: 50n,
     operationId: request.operationId,
-    provider: name,
+    route: name,
     reference: `${name}-quote`,
     ...overrides,
   }
@@ -54,7 +49,7 @@ describe('relayPayWith', () => {
     const relay = relayPayWith({
       source: sourceAccount,
       destination: destinationAccount,
-      providers: [provider('relay')],
+      routes: [route('relay')],
       readDestinationBalance: () => 100n,
     })
 
@@ -68,32 +63,32 @@ describe('relayPayWith', () => {
   })
 
   test('returns without quoting when the destination balance is available', async () => {
-    const quoteExactOutput = vi.fn<RelayProvider['quoteExactOutput']>()
+    const quoteExactOutput = vi.fn<RelayRoute['quoteExactOutput']>()
     const relay = relayPayWith({
       source: sourceAccount,
       destination: destinationAccount,
-      providers: [provider('relay', { quoteExactOutput })],
+      routes: [route('relay', { quoteExactOutput })],
       readDestinationBalance: () => 100n,
     })
 
     await expect(relay.prepare(requirement, context)).resolves.toMatchObject({
-      funding: { amountOut: 100n, source: 'relay-pay-with', status: 'available' },
+      funding: { amountOut: 100n, status: 'available', fundingSource: 'relay-pay-with' },
     })
     expect(quoteExactOutput).not.toHaveBeenCalled()
   })
 
-  test('isolates quote failures and executes the cheapest valid provider', async () => {
+  test('isolates quote failures and executes the cheapest valid route', async () => {
     const balances = [0n, 100n]
     const execute = vi.fn(() => ({ reference: 'fill', status: 'confirmed' as const }))
     const relay = relayPayWith({
       source: sourceAccount,
       destination: destinationAccount,
-      providers: [
-        provider('offline', { quoteExactOutput: () => Promise.reject(new Error('offline')) }),
-        provider('expensive', {
+      routes: [
+        route('offline', { quoteExactOutput: () => Promise.reject(new Error('offline')) }),
+        route('expensive', {
           quoteExactOutput: (request) => quote('expensive', request, { amountIn: 60n }),
         }),
-        provider('cheap', {
+        route('cheap', {
           quoteExactOutput: (request) => quote('cheap', request, { amountIn: 40n }),
           execute,
         }),
@@ -107,7 +102,8 @@ describe('relayPayWith', () => {
         amountIn: 40n,
         amountOut: 100n,
         reference: 'fill',
-        source: 'cheap',
+        route: 'cheap',
+        fundingSource: 'relay-pay-with',
         status: 'acquired',
       },
     })
@@ -122,7 +118,7 @@ describe('relayPayWith', () => {
     )
   })
 
-  test('bounds concurrent provider quotes', async () => {
+  test('bounds concurrent route quotes', async () => {
     let active = 0
     let maximum = 0
     let started = 0
@@ -130,8 +126,8 @@ describe('relayPayWith', () => {
     const relay = relayPayWith({
       source: sourceAccount,
       destination: destinationAccount,
-      providers: Array.from({ length: 5 }, (_, index) =>
-        provider(`relay-${index}`, {
+      routes: Array.from({ length: 5 }, (_, index) =>
+        route(`relay-${index}`, {
           quoteExactOutput: async (request) => {
             active++
             started++
@@ -158,14 +154,14 @@ describe('relayPayWith', () => {
     expect(maximum).toBe(2)
   })
 
-  test('keeps provider order when quote inputs tie', async () => {
+  test('keeps route order when quote inputs tie', async () => {
     const balances = [0n, 100n]
     const first = vi.fn(() => ({ reference: 'first', status: 'confirmed' as const }))
     const second = vi.fn(() => ({ reference: 'second', status: 'confirmed' as const }))
     const relay = relayPayWith({
       source: sourceAccount,
       destination: destinationAccount,
-      providers: [provider('first', { execute: first }), provider('second', { execute: second })],
+      routes: [route('first', { execute: first }), route('second', { execute: second })],
       readDestinationBalance: () => balances.shift() ?? 100n,
     })
 
@@ -180,12 +176,12 @@ describe('relayPayWith', () => {
     const relay = relayPayWith({
       source: sourceAccount,
       destination: destinationAccount,
-      providers: [
-        provider('lower', {
+      routes: [
+        route('lower', {
           execute: lower,
           quoteExactOutput: (request) => quote('lower', request, { amountIn: 40n }),
         }),
-        provider('higher', {
+        route('higher', {
           quoteExactOutput: (request) => quote('higher', request, { amountIn: 60n }),
         }),
       ],
@@ -197,7 +193,7 @@ describe('relayPayWith', () => {
   })
 
   test.each([
-    ['provider name', (request: RelayQuoteRequest) => quote('wrong', request)],
+    ['route name', (request: RelayQuoteRequest) => quote('wrong', request)],
     [
       'operation id',
       (request: RelayQuoteRequest) => quote('relay', request, { operationId: 'wrong' }),
@@ -208,8 +204,8 @@ describe('relayPayWith', () => {
       (request: RelayQuoteRequest) => quote('relay', request, { amountIn: 1 as unknown as bigint }),
     ],
     [
-      'provider type',
-      (request: RelayQuoteRequest) => quote('relay', request, { provider: 1 as unknown as string }),
+      'route type',
+      (request: RelayQuoteRequest) => quote('relay', request, { route: 1 as unknown as string }),
     ],
     [
       'operation ID type',
@@ -228,7 +224,7 @@ describe('relayPayWith', () => {
     const relay = relayPayWith({
       source: sourceAccount,
       destination: destinationAccount,
-      providers: [provider('relay', { quoteExactOutput })],
+      routes: [route('relay', { quoteExactOutput })],
       readDestinationBalance: () => 0n,
     })
     await expect(relay.prepare(requirement, context)).rejects.toThrow(NoRouteError)
@@ -238,7 +234,7 @@ describe('relayPayWith', () => {
     const relay = relayPayWith({
       source: { ...sourceAccount, currency: 'EUR' },
       destination: destinationAccount,
-      providers: [provider('relay')],
+      routes: [route('relay')],
       readDestinationBalance: () => 0n,
     })
     await expect(relay.prepare({ ...requirement, asset: ousd }, context)).rejects.toThrow(
@@ -256,7 +252,7 @@ describe('relayPayWith', () => {
     const relay = relayPayWith({
       source: sourceAccount,
       destination: destinationAccount,
-      providers: [provider('relay')],
+      routes: [route('relay')],
       readDestinationBalance: () => 0n,
     })
     await expect(relay.prepare(requirement, context)).rejects.toThrow('reconcile operation')
@@ -267,7 +263,7 @@ describe('relayPayWith', () => {
     const relay = relayPayWith({
       source: sourceAccount,
       destination: destinationAccount,
-      providers: [provider('relay', { execute: () => new Promise(() => undefined) })],
+      routes: [route('relay', { execute: () => new Promise(() => undefined) })],
       createOperationId: () => 'stable-operation',
       readDestinationBalance: () => 0n,
     })
@@ -280,7 +276,7 @@ describe('relayPayWith', () => {
     vi.useRealTimers()
   })
 
-  test('drops quotes that expire while slower providers finish', async () => {
+  test('drops quotes that expire while slower routes finish', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-09-02T18:00:00Z'))
     const balances = [0n, 100n]
@@ -289,13 +285,13 @@ describe('relayPayWith', () => {
     const relay = relayPayWith({
       source: sourceAccount,
       destination: destinationAccount,
-      providers: [
-        provider('expiring', {
+      routes: [
+        route('expiring', {
           execute: expiredExecute,
           quoteExactOutput: (request) =>
             quote('expiring', request, { amountIn: 1n, expiresAt: 1_788_372_001 }),
         }),
-        provider('slow-live', {
+        route('slow-live', {
           execute: liveExecute,
           quoteExactOutput: async (request) => {
             await new Promise((resolve) => setTimeout(resolve, 1_500))
@@ -308,22 +304,24 @@ describe('relayPayWith', () => {
 
     const preparation = relay.prepare(requirement, context)
     await vi.advanceTimersByTimeAsync(1_500)
-    await expect(preparation).resolves.toMatchObject({ funding: { source: 'slow-live' } })
+    await expect(preparation).resolves.toMatchObject({
+      funding: { route: 'slow-live', fundingSource: 'relay-pay-with' },
+    })
     expect(expiredExecute).not.toHaveBeenCalled()
     expect(liveExecute).toHaveBeenCalledOnce()
     vi.useRealTimers()
   })
 
-  test('times out one hung quote and still tries queued providers', async () => {
+  test('times out one hung quote and still tries queued routes', async () => {
     vi.useFakeTimers()
     const balances = [0n, 100n]
     const healthyExecute = vi.fn(() => ({ reference: 'healthy', status: 'confirmed' as const }))
     const relay = relayPayWith({
       source: sourceAccount,
       destination: destinationAccount,
-      providers: [
-        provider('hung', { quoteExactOutput: () => new Promise(() => undefined) }),
-        provider('healthy', { execute: healthyExecute }),
+      routes: [
+        route('hung', { quoteExactOutput: () => new Promise(() => undefined) }),
+        route('healthy', { execute: healthyExecute }),
       ],
       quoteConcurrency: 1,
       quoteTimeoutSeconds: 1,
@@ -332,7 +330,9 @@ describe('relayPayWith', () => {
 
     const preparation = relay.prepare(requirement, context)
     await vi.advanceTimersByTimeAsync(1_000)
-    await expect(preparation).resolves.toMatchObject({ funding: { source: 'healthy' } })
+    await expect(preparation).resolves.toMatchObject({
+      funding: { route: 'healthy', fundingSource: 'relay-pay-with' },
+    })
     expect(healthyExecute).toHaveBeenCalledOnce()
     vi.useRealTimers()
   })
@@ -341,7 +341,7 @@ describe('relayPayWith', () => {
     const relay = relayPayWith({
       source: sourceAccount,
       destination: destinationAccount,
-      providers: [provider('relay', { execute: () => Promise.reject(new Error('submitted')) })],
+      routes: [route('relay', { execute: () => Promise.reject(new Error('submitted')) })],
       createOperationId: () => 'durable-operation',
       readDestinationBalance: () => 0n,
     })
@@ -358,7 +358,7 @@ describe('relayPayWith', () => {
     const relay = relayPayWith({
       source: sourceAccount,
       destination: destinationAccount,
-      providers: [provider('relay')],
+      routes: [route('relay')],
       createOperationId: () => 'durable-operation',
       readDestinationBalance: () => {
         if (reads++ === 0) return 0n
@@ -383,9 +383,9 @@ describe('relayPayWith', () => {
     const relay = relayPayWith({
       source: sourceAccount,
       destination: destinationAccount,
-      providers: [
-        provider('relay', {
-          execute: (() => result) as RelayProvider['execute'],
+      routes: [
+        route('relay', {
+          execute: (() => result) as RelayRoute['execute'],
         }),
       ],
       readDestinationBalance: () => 0n,
@@ -400,7 +400,7 @@ describe('relayPayWith', () => {
       const relay = relayPayWith({
         source: sourceAccount,
         destination: destinationAccount,
-        providers: [provider('relay')],
+        routes: [route('relay')],
         createOperationId: () => operationId,
         readDestinationBalance: () => 0n,
       })
@@ -409,14 +409,14 @@ describe('relayPayWith', () => {
     },
   )
 
-  test('aborts an active provider quote at the overall deadline', async () => {
+  test('aborts an active route quote at the overall deadline', async () => {
     vi.useFakeTimers()
     const aborted = vi.fn()
     const relay = relayPayWith({
       source: sourceAccount,
       destination: destinationAccount,
-      providers: [
-        provider('hung', {
+      routes: [
+        route('hung', {
           quoteExactOutput: (request) => {
             request.signal.addEventListener('abort', aborted)
             return new Promise(() => undefined)
@@ -437,9 +437,9 @@ describe('relayPayWith', () => {
     vi.useRealTimers()
   })
 
-  test('passes immutable account and request snapshots to providers', async () => {
+  test('passes immutable account and request snapshots to routes', async () => {
     const balances = [0n, 100n]
-    const inspect = provider('relay', {
+    const inspect = route('relay', {
       quoteExactOutput: (request) => {
         expect(Object.isFrozen(request)).toBe(true)
         expect(Object.isFrozen(request.source)).toBe(true)
@@ -450,7 +450,7 @@ describe('relayPayWith', () => {
     const relay = relayPayWith({
       source: { ...sourceAccount },
       destination: { ...destinationAccount },
-      providers: [inspect],
+      routes: [inspect],
       readDestinationBalance: () => balances.shift() ?? 100n,
     })
 
@@ -458,13 +458,13 @@ describe('relayPayWith', () => {
   })
 
   test.each([
-    [{ providers: [] }, 'At least one trusted relay provider'],
+    [{ routes: [] }, 'At least one trusted relay route'],
     [{ quoteConcurrency: 0 }, 'quoteConcurrency must be a positive integer'],
     [{ quoteConcurrency: 1.5 }, 'quoteConcurrency must be a positive integer'],
     [{ quoteTimeoutSeconds: 0 }, 'quoteTimeoutSeconds must be a positive number'],
-    [{ providers: [provider('')] }, 'provider name must be a non-empty string'],
-    [{ providers: [provider(1 as unknown as string)] }, 'provider name must be a non-empty string'],
-    [{ providers: [provider('same'), provider('same')] }, 'Duplicate relay provider'],
+    [{ routes: [route('')] }, 'route name must be a non-empty string'],
+    [{ routes: [route(1 as unknown as string)] }, 'route name must be a non-empty string'],
+    [{ routes: [route('same'), route('same')] }, 'Duplicate relay route'],
     [{ source: { ...sourceAccount, chainId: 0 } }, 'chainId must be a positive safe integer'],
     [{ source: { ...sourceAccount, network: 'eip155:1' as const } }, 'network must match chainId'],
     [
@@ -486,7 +486,7 @@ describe('relayPayWith', () => {
       relayPayWith({
         source: sourceAccount,
         destination: destinationAccount,
-        providers: [provider('relay')],
+        routes: [route('relay')],
         readDestinationBalance: () => 0n,
         ...overrides,
       }),
@@ -495,7 +495,7 @@ describe('relayPayWith', () => {
       relayPayWith({
         source: sourceAccount,
         destination: destinationAccount,
-        providers: [provider('relay')],
+        routes: [route('relay')],
         readDestinationBalance: () => 0n,
         ...overrides,
       }),
@@ -508,7 +508,7 @@ describe('relayPayWith', () => {
       const relay = relayPayWith({
         source: sourceAccount,
         destination: destinationAccount,
-        providers: [provider('relay')],
+        routes: [route('relay')],
         readDestinationBalance: () => balance,
       })
 

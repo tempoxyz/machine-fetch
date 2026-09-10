@@ -1,6 +1,6 @@
 import { type Address, getAddress } from 'viem'
 import { describe, expect, test } from 'vitest'
-import type { PaymentRequirement, PaymentSourceContext } from '../types.js'
+import type { FundingSourceContext, PaymentRequirement } from '../types.js'
 import { tempoStablecoinDex } from './tempo.js'
 
 const ousd = '0x0000000000000000000000000000000000000001' as Address
@@ -16,7 +16,7 @@ const requirement: PaymentRequirement = {
 
 describe('tempoStablecoinDex', () => {
   test('resolves canonical Tempo USD metadata', async () => {
-    const source = tempoStablecoinDex({ payWith: [ousd] })
+    const source = tempoStablecoinDex({ sourceTokens: [ousd] })
     expect(source.resolve?.(requirement)).toMatchObject({
       asset: getAddress(pathUsd),
       currency: 'USD',
@@ -25,8 +25,8 @@ describe('tempoStablecoinDex', () => {
   })
 
   test('wires machine-fetch slippage into Mppx auto-swap context', async () => {
-    const source = tempoStablecoinDex({ payWith: [ousd] })
-    const context: PaymentSourceContext = {
+    const source = tempoStablecoinDex({ sourceTokens: [ousd] })
+    const context: FundingSourceContext = {
       policy: { sameCurrencyOnly: true, maxSlippageBps: 50, deadlineSeconds: 30 },
     }
     expect(source.prepare(requirement, context)).toEqual({
@@ -36,7 +36,7 @@ describe('tempoStablecoinDex', () => {
 
   test('defaults to canonical Tempo stablecoins', () => {
     const source = tempoStablecoinDex()
-    const context: PaymentSourceContext = {
+    const context: FundingSourceContext = {
       policy: { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineSeconds: 30 },
     }
     expect(source.prepare(requirement, context)).toEqual({
@@ -54,7 +54,7 @@ describe('tempoStablecoinDex', () => {
     [{ ...requirement, network: 'eip155:42431' }, 'network'],
     [{ ...requirement, asset: ousd }, 'token'],
   ])('declines unsupported %s requirements', async (unsupported) => {
-    const source = tempoStablecoinDex({ payWith: [ousd] })
+    const source = tempoStablecoinDex({ sourceTokens: [ousd] })
     expect(source.resolve?.(unsupported)).toBeUndefined()
   })
 })

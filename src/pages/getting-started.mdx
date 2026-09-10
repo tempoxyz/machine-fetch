@@ -37,7 +37,7 @@ const ousd = getAddress(process.env.OUSD_ADDRESS as `0x${string}`)
 
 const fetchPaid = mppxFetch({
   methods: [tempo({ account })],
-  sources: [tempoStablecoinDex({ payWith: [ousd] })], // [!code hl]
+  fundingSources: [tempoStablecoinDex({ sourceTokens: [ousd] })], // [!code hl]
   policy: { // [!code hl:start]
     maxPayment: { amount: '0.25', currency: 'USD' },
     maxSlippageBps: 50,
@@ -82,5 +82,5 @@ fetchPaid.dispose() // [!code hl]
 
 - Add a [Tempo stablecoin DEX route](/reference/tempo-stablecoin-dex) for atomic same-chain funding.
 - Add [trusted EVM routes](/reference/evm) for separate same-chain acquisition.
-- Add a [relay source](/reference/relay) for exact-output cross-chain funding.
+- Add a [relay funding source](/reference/relay) for exact-output cross-chain funding.
 - Review the [control flow](/concepts/control-flow) before implementing a custom adapter.

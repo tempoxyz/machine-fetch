@@ -4,11 +4,11 @@ import { readContract } from 'viem/actions'
 import { defineToken, type Token } from 'viem/tokens'
 import { FundingError, InsufficientFundsError, NoRouteError } from './errors.js'
 import type {
+  FundingSource,
+  FundingSourceContext,
   MaybePromise,
   PaymentPreparation,
   PaymentRequirement,
-  PaymentSource,
-  PaymentSourceContext,
 } from './types.js'
 
 /** Viem client shape accepted by EVM funding sources and routes. */
@@ -48,7 +48,7 @@ export type EvmRouteQuoteParameters = EvmRouteSupportParameters &
   }>
 
 /** Parameters used to execute a previously returned quote. */
-export type EvmRouteExecutionParameters = Omit<EvmRouteQuoteParameters, 'signal'> &
+export type EvmRouteExecutionParameters = Omit<EvmRouteQuoteParameters, 'deadline' | 'signal'> &
   Readonly<{
     account: Address
     quote: EvmRouteQuote
@@ -66,10 +66,10 @@ export type EvmRoute = Readonly<{
   ): MaybePromise<Readonly<{ reference?: string }> | undefined>
 }>
 
-/** Options for the Viem-backed EVM payment source. */
+/** Options for the Viem-backed EVM funding source. */
 export type EvmPayWithOptions = Readonly<{
-  tokens: readonly Token[]
-  payWith: readonly Token[]
+  paymentTokens: readonly Token[]
+  sourceTokens: readonly Token[]
   routes: readonly EvmRoute[]
   getClient(chainId: number): MaybePromise<EvmClient | undefined>
   account?: Address
@@ -115,15 +115,15 @@ export function defineEvmRoute<const route extends EvmRoute>(route: route): rout
   }) as route
 }
 
-/** Creates a source that acquires exact EVM payment assets through caller-trusted routes. */
-export function evmPayWith(options: EvmPayWithOptions): PaymentSource {
+/** Creates a funding source that acquires exact EVM payment assets through caller-trusted routes. */
+export function evmPayWith(options: EvmPayWithOptions): FundingSource {
   const configured = optionsSnapshot(options)
   validateOptions(configured)
   const locks = new Map<string, Promise<void>>()
   return Object.freeze({
     name: 'evm-pay-with',
     resolve(requirement) {
-      const resolved = resolveRequirement(requirement, configured.tokens)
+      const resolved = resolveRequirement(requirement, configured.paymentTokens)
       if (!resolved) return undefined
       return Object.freeze({
         ...requirement,
@@ -138,7 +138,7 @@ export function evmPayWith(options: EvmPayWithOptions): PaymentSource {
       })
     },
     async prepare(requirement, context) {
-      const resolved = resolveRequirement(requirement, configured.tokens)
+      const resolved = resolveRequirement(requirement, configured.paymentTokens)
       if (!resolved) throw new FundingError('EVM payment token is not configured')
       const client = await configured.getClient(resolved.chainId)
       if (!client) throw new FundingError(`No Viem client configured for chain ${resolved.chainId}`)
@@ -154,7 +154,7 @@ export function evmPayWith(options: EvmPayWithOptions): PaymentSource {
 
 async function prepare(
   options: EvmPayWithOptions,
-  context: PaymentSourceContext,
+  context: FundingSourceContext,
   client: EvmClient,
   account: Address,
   requirement: PaymentRequirement,
@@ -165,7 +165,7 @@ async function prepare(
   if (targetBalance >= requirement.amount)
     return Object.freeze({
       funding: Object.freeze({
-        source: 'evm-pay-with',
+        fundingSource: 'evm-pay-with',
         status: 'available',
         network: requirement.network,
         assetOut: resolved.token.address,
@@ -175,7 +175,7 @@ async function prepare(
   const amountOut = requirement.amount - targetBalance
 
   const { sameCurrencyOnly, maxSlippageBps: slippageBps } = context.policy
-  const tokenInputs = resolveTokens(options.payWith, resolved.chainId).filter(
+  const tokenInputs = resolveTokens(options.sourceTokens, resolved.chainId).filter(
     (token) => token.address.toLowerCase() !== resolved.token.address.toLowerCase(),
   )
   const eligible = sameCurrencyOnly
@@ -253,7 +253,8 @@ async function prepare(
     throw new FundingError('Route completed without acquiring the required payment balance')
   return Object.freeze({
     funding: Object.freeze({
-      source: selected.route.name,
+      route: selected.route.name,
+      fundingSource: 'evm-pay-with',
       status: 'acquired',
       network: requirement.network,
       assetIn: selected.tokenIn.address,
@@ -402,8 +403,10 @@ function nowSeconds(): number {
 }
 
 function validateOptions(options: EvmPayWithOptions): void {
-  if (options.tokens.length === 0) throw new FundingError('At least one payment token is required')
-  if (options.payWith.length === 0) throw new FundingError('At least one source token is required')
+  if (options.paymentTokens.length === 0)
+    throw new FundingError('At least one payment token is required')
+  if (options.sourceTokens.length === 0)
+    throw new FundingError('At least one source token is required')
   if (options.routes.length === 0) throw new FundingError('At least one trusted route is required')
   if (
     options.quoteConcurrency !== undefined &&
@@ -415,7 +418,7 @@ function validateOptions(options: EvmPayWithOptions): void {
     (!Number.isFinite(options.quoteTimeoutSeconds) || options.quoteTimeoutSeconds <= 0)
   )
     throw new FundingError('quoteTimeoutSeconds must be a positive number')
-  for (const token of [...options.tokens, ...options.payWith]) {
+  for (const token of [...options.paymentTokens, ...options.sourceTokens]) {
     if (!Number.isSafeInteger(token.decimals) || token.decimals < 0 || token.decimals > 255)
       throw new FundingError('Token decimals must be an integer from 0 to 255')
   }
@@ -424,9 +427,9 @@ function validateOptions(options: EvmPayWithOptions): void {
 function optionsSnapshot(options: EvmPayWithOptions): EvmPayWithOptions {
   return Object.freeze({
     ...options,
-    payWith: Object.freeze(options.payWith.map(tokenSnapshot)),
+    paymentTokens: Object.freeze(options.paymentTokens.map(tokenSnapshot)),
     routes: Object.freeze(options.routes.map(defineEvmRoute)),
-    tokens: Object.freeze(options.tokens.map(tokenSnapshot)),
+    sourceTokens: Object.freeze(options.sourceTokens.map(tokenSnapshot)),
   })
 }
 

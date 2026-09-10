@@ -1,5 +1,5 @@
 ---
-description: "Reference the protocol-neutral machine-fetch constructor, policy, sources, plans, events, and errors."
+description: "Reference the protocol-neutral machine-fetch constructor, policy, funding sources, plans, events, and errors."
 showSearch: false
 ---
 
@@ -13,8 +13,8 @@ Creates a Fetch-compatible client. The payment adapter selects a challenge; mach
 import { machineFetch } from 'machine-fetch'
 
 const fetchPaid = machineFetch({
-  payment,
-  sources,
+  paymentClient,
+  fundingSources,
   policy: { maxPayment: 100_000n }, // [!code hl]
   onEvent(event) {
     console.log(event.type)
@@ -26,8 +26,8 @@ const fetchPaid = machineFetch({
 
 ```ts
 type MachineFetchOptions = Readonly<{
-  payment: PaymentClient
-  sources?: readonly PaymentSource[]
+  paymentClient: PaymentClient
+  fundingSources?: readonly FundingSource[]
   policy?: PaymentPolicy
   onEvent?(event: MachineFetchEvent): void | Promise<void>
 }>
@@ -103,17 +103,17 @@ type BoundPaymentClient = Readonly<{
 
 Call `beforePayment` after challenge selection and immediately before credential creation. Propagate rejection so policy failures stop signing.
 
-## `PaymentSource`
+## `FundingSource`
 
 ```ts
-type PaymentSource = Readonly<{
+type FundingSource = Readonly<{
   name: string
   resolve?(
     requirement: PaymentRequirement,
   ): PaymentRequirement | undefined | Promise<PaymentRequirement | undefined>
   prepare(
     requirement: PaymentRequirement,
-    context: PaymentSourceContext,
+    context: FundingSourceContext,
   ): PaymentPreparation | undefined | Promise<PaymentPreparation | undefined>
 }>
 ```
@@ -126,14 +126,14 @@ type PaymentPreparation = Readonly<{
   funding?: FundingReceipt
 }>
 
-type PaymentSourceContext = Readonly<{
+type FundingSourceContext = Readonly<{
   policy: ResolvedPaymentPolicy
 }>
 ```
 
 ## Payment plans
 
-`createPaymentPlan` performs immutable source selection and policy validation without moving funds. `executePaymentPlan` executes the selected source. Direct plans do nothing.
+`createPaymentPlan` performs immutable funding-source selection and policy validation without moving funds. `executePaymentPlan` executes the selected funding source. Direct plans do nothing.
 
 ```ts
 type PaymentPlan =
@@ -143,10 +143,10 @@ type PaymentPlan =
       policy: ResolvedPaymentPolicy
     }>
   | Readonly<{
-      kind: 'source'
+      kind: 'funding'
+      fundingSource: FundingSource
       requirement: PaymentRequirement
       policy: ResolvedPaymentPolicy
-      source: PaymentSource
     }>
 ```
 
@@ -154,7 +154,8 @@ type PaymentPlan =
 
 ```ts
 type FundingReceipt = Readonly<{
-  source: string
+  fundingSource: string
+  route?: string
   status: 'available' | 'acquired'
   network: string
   assetIn?: string
@@ -164,6 +165,8 @@ type FundingReceipt = Readonly<{
   reference?: string
 }>
 ```
+
+`fundingSource` is the selected `FundingSource.name`. `route` identifies the optional concrete executor selected within that funding source.
 
 ## Events
 
@@ -175,7 +178,7 @@ type FundingReceipt = Readonly<{
 | --- | --- |
 | `MachineFetchError` | Base machine-fetch error |
 | `PaymentPolicyError` | Local policy rejected the payment |
-| `FundingError` | A source could not prepare the asset |
+| `FundingError` | A funding source could not prepare the asset |
 | `NoRouteError` | No trusted route produced an executable quote |
 | `InsufficientFundsError` | Configured funding assets have no usable balance |
 | `RelayReconciliationError` | Relay execution may have moved funds; reconcile `operationId` before retrying |

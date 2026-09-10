@@ -3,7 +3,7 @@ description: "Configure spend limits, trusted routes, relay reconciliation, and 
 showSearch: false
 ---
 
-# Security [Keep signing authority and provider trust explicit]
+# Security [Keep signing authority and route trust explicit]
 
 ## Set a payment ceiling
 
@@ -20,7 +20,7 @@ policy: { // [!code hl:start]
 
 ## Trust adapters explicitly
 
-`machine-fetch` never enables a swap route or relay provider implicitly. Import a named adapter, configure it, and pass it in the relevant array. Treat custom routes as signing authority: they own router allowlists, approvals, simulations, and transaction submission.
+`machine-fetch` never enables a swap or relay route implicitly. Import a named adapter, configure it, and pass it in the relevant array. Treat custom routes as signing authority: they own router allowlists, approvals, simulations, and transaction submission.
 
 The included Relay Protocol adapter fetches and validates quotes, but requires `executeQuoteAndWait`. Your application retains wallet selection, signing, step submission, and terminal confirmation.
 
@@ -28,7 +28,7 @@ The included Relay Protocol adapter fetches and validates quotes, but requires `
 
 Quote failures are safe to isolate because no funds moved. Execution failures are different. If relay execution throws, confirmation is invalid, or the final balance check fails, machine-fetch throws `RelayReconciliationError` with a stable `operationId`.
 
-Do not automatically try another provider. Reconcile that operation with the provider before retrying.
+Do not automatically try another route. Reconcile that operation with the relay service before retrying.
 
 ## Preserve the signing boundary
 

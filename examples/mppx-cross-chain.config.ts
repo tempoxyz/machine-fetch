@@ -14,7 +14,7 @@ const account = privateKeyToAccount(privateKey as `0x${string}`)
 const baseUsdc = usdc.addresses[base.id]
 if (!baseUsdc) throw new Error('Base USDC is not defined')
 
-// Construct this with the trusted relay provider selected by your application.
+// Construct this with the trusted relay route selected by your application.
 declare const relay: TempoBaseRelay
 const baseClient = createPublicClient({ chain: base, transport: http() })
 const source = tempoOusdToBaseUsdc({
@@ -34,7 +34,7 @@ const source = tempoOusdToBaseUsdc({
 export default {
   extensions: [
     Mppx.extension({
-      sources: [source],
+      fundingSources: [source],
       policy: {
         maxPayment: { amount: '0.25', currency: 'USD' },
         maxSlippageBps: 50,

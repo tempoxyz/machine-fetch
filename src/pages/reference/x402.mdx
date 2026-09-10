@@ -13,12 +13,12 @@ Creates a paid Fetch function from an existing official `x402Client`.
 import { x402Fetch } from 'machine-fetch/x402'
 
 const fetchPaid = x402Fetch(x402, {
-  sources, // [!code hl]
+  fundingSources, // [!code hl]
   policy: { maxPayment: 100_000n }, // [!code hl]
 })
 ```
 
-`X402FetchOptions` contains machine-fetch `sources`, `policy`, and `onEvent`.
+`X402FetchOptions` contains machine-fetch `fundingSources`, `policy`, and `onEvent`.
 
 ## `fromX402`
 
@@ -42,7 +42,7 @@ Only one active machine-fetch binding is allowed per x402 client. Call `fetchPai
 
 Converts x402's selected `PaymentCreationContext` to the common `PaymentRequirement`. The adapter calls it immediately before payment creation.
 
-An x402 source may acquire funds, but it cannot provide credential context. Returning credential context aborts payment creation.
+An x402 funding source may acquire funds, but it cannot provide credential context. Returning credential context aborts payment creation.
 
 ## Types
 

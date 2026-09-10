@@ -24,7 +24,7 @@ export type MppxExtension = Readonly<{
 
 /** Machine-fetch options accepted by {@link extension}. */
 export type MppxExtensionOptions = Readonly<
-  Omit<MachineFetchOptions, 'payment'> & {
+  Omit<MachineFetchOptions, 'paymentClient'> & {
     /** Combines existing method context with context returned by a funding source. */
     composeCredentialContext?(current: unknown, prepared: unknown): unknown
   }
@@ -57,7 +57,7 @@ export type MppxFetchOptions<
   transport extends Transport.AnyTransport = Transport.Transport,
 > = Readonly<
   Omit<Mppx.create.Config<methods, transport>, 'onChallenge' | 'polyfill'> &
-    Omit<MachineFetchOptions, 'payment'>
+    Omit<MachineFetchOptions, 'paymentClient'>
 >
 
 /** Creates a paid Fetch function from Mppx methods and machine-fetch policy. */
@@ -65,12 +65,12 @@ export function mppxFetch<
   const methods extends Mppx.Methods,
   const transport extends Transport.AnyTransport = Transport.Transport,
 >(options: MppxFetchOptions<methods, transport>): MachineFetch {
-  const { onEvent, policy, sources, ...mppx } = options
+  const { fundingSources, onEvent, policy, ...mppx } = options
   return machineFetch({
-    payment: createMppxPayment(mppx),
+    paymentClient: createMppxPayment(mppx),
+    ...(fundingSources ? { fundingSources } : {}),
     ...(onEvent ? { onEvent } : {}),
     ...(policy ? { policy } : {}),
-    ...(sources ? { sources } : {}),
   })
 }
 
@@ -90,7 +90,7 @@ export function fromMppx<
   })
 }
 
-/** Creates an Mppx CLI extension backed by machine-fetch policy and payment sources. */
+/** Creates an Mppx CLI extension backed by machine-fetch policy and funding sources. */
 export function extension(options: MppxExtensionOptions = {}): MppxExtension {
   const { composeCredentialContext, ...machineFetchOptions } = options
   const beforePayment = createBeforePayment(machineFetchOptions)

@@ -1,6 +1,6 @@
 import { FundingError } from '../errors.js'
 import { immutableSnapshot } from '../immutable.js'
-import type { RelayProvider, RelayQuote, RelayQuoteRequest } from '../relay.js'
+import type { RelayQuote, RelayQuoteRequest, RelayRoute } from '../relay.js'
 import type { MaybePromise } from '../types.js'
 
 /** Transaction fields returned in a Relay Protocol step. Execution must validate them before use. */
@@ -47,7 +47,7 @@ type RelayProtocolCurrencyAmount = Readonly<{
   currency?: Readonly<{ address?: string; chainId?: number }>
 }>
 
-/** Configuration for the explicitly trusted Relay Protocol adapter. */
+/** Configuration for the explicitly trusted Relay Protocol route. */
 export type RelayProtocolOptions = Readonly<{
   /** Executes every step and waits for Relay to report terminal success. */
   executeQuoteAndWait(
@@ -61,12 +61,12 @@ export type RelayProtocolOptions = Readonly<{
 }>
 
 /**
- * Creates the Relay Protocol provider for `relayPayWith`.
+ * Creates the Relay Protocol route for `relayPayWith`.
  *
  * This adapter fetches and validates exact-output quotes. The required `executeQuoteAndWait`
- * callback keeps wallet/provider trust, signing, and terminal status confirmation explicit.
+ * callback keeps wallet and service trust, signing, and terminal status confirmation explicit.
  */
-export function relayProtocol(options: RelayProtocolOptions): RelayProvider {
+export function relayProtocol(options: RelayProtocolOptions): RelayRoute {
   const fetchQuote = options.fetch ?? globalThis.fetch
   const apiUrl = (options.apiUrl ?? 'https://api.relay.link').replace(/\/$/, '')
   const providerQuotes = new WeakMap<RelayQuote, RelayProtocolQuote>()
@@ -102,7 +102,7 @@ export function relayProtocol(options: RelayProtocolOptions): RelayProvider {
         data: providerQuote,
         expiresAt: request.deadline,
         operationId: request.operationId,
-        provider: 'relay-protocol',
+        route: 'relay-protocol',
         reference,
       })
       providerQuotes.set(quote, providerQuote)
@@ -111,7 +111,7 @@ export function relayProtocol(options: RelayProtocolOptions): RelayProvider {
     async execute({ quote, request }) {
       const providerQuote = providerQuotes.get(quote)
       if (!providerQuote)
-        throw new FundingError('Relay Protocol can execute only quotes created by this provider')
+        throw new FundingError('Relay Protocol can execute only quotes created by this route')
       if (request.signal.aborted) throw new FundingError('Relay Protocol execution was aborted')
       const result = await options.executeQuoteAndWait(
         providerQuote,

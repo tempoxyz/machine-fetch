@@ -79,7 +79,7 @@ describe('fromX402', () => {
 
     await expect(fake.hook()?.(context)).resolves.toEqual({
       abort: true,
-      reason: 'x402 payment sources cannot provide credential context',
+      reason: 'x402 funding sources cannot provide credential context',
     })
   })
 

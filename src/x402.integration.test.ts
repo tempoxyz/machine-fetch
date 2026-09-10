@@ -130,7 +130,7 @@ describe('official x402 live HTTP integration', () => {
     })
     const fetch = x402Fetch(client, {
       policy: { maxPayment: 100n, maxSlippageBps: 50 },
-      sources: [source],
+      fundingSources: [source],
     })
 
     const response = await fetch(`${origin}/base-usdc`)
@@ -229,7 +229,7 @@ describe('official x402 live HTTP integration', () => {
         destinationAccount: payer,
         readBaseUsdcBalance: async () => balance,
       })
-      const fetch = x402Fetch(client, { policy: { maxPayment: 100n }, sources: [source] })
+      const fetch = x402Fetch(client, { policy: { maxPayment: 100n }, fundingSources: [source] })
 
       await expect(fetch(`${origin}/base-usdc`)).rejects.toThrow(message)
 

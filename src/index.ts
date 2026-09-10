@@ -7,7 +7,7 @@ export type * from './types.js'
 
 /** Creates a Fetch-compatible client that prepares funds before payment signing. */
 export function machineFetch(options: MachineFetchOptions): MachineFetch {
-  const bound = options.payment.bind({
+  const bound = options.paymentClient.bind({
     beforePayment: createBeforePayment(options),
   })
 

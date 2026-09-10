@@ -7,13 +7,14 @@ showSearch: false
 
 ## `relayProtocol`
 
-Creates the included named Relay Protocol provider. It requests exact-output quotes from Relay's v2 API and validates source and destination chains, assets, accounts, and amounts.
+Creates the included route backed by Relay Protocol. It requests exact-output quotes from Relay's
+v2 API and validates source and destination chains, assets, accounts, and amounts.
 
 ```ts
 import { relayPayWith } from 'machine-fetch/relay'
 import { relayProtocol } from 'machine-fetch/relay/relay-protocol'
 
-const provider = relayProtocol({
+const route = relayProtocol({
   // [!code hl:start]
   async executeQuoteAndWait(quote, { request, signal }) {
     const reference = await executeRelaySteps({ quote, request, signal })
@@ -26,7 +27,7 @@ const provider = relayProtocol({
 const source = relayPayWith({
   source,
   destination,
-  providers: [provider],
+  routes: [route],
   readDestinationBalance,
 })
 ```
@@ -52,7 +53,8 @@ type RelayProtocolOptions = Readonly<{
 
 `executeQuoteAndWait` is required. It is the application's trust boundary for wallet selection, signing, step submission, and terminal success confirmation. The adapter never executes provider-returned calldata by itself.
 
-Quotes are provider-bound in memory: this adapter executes only quote objects it created and validated. Returned quote, step, transaction, and currency data are immutable snapshots.
+Quotes are route-bound in memory: this adapter executes only quote objects it created and
+validated. Returned quote, step, transaction, and currency data are immutable snapshots.
 
 ## Exports
 

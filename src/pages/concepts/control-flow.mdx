@@ -11,9 +11,9 @@ showSearch: false
 
 1. The payment client makes the initial request and selects a supported payment challenge.
 2. The adapter normalizes that selection into an immutable `PaymentRequirement`.
-3. `createPaymentPlan` snapshots policy and sources, tries sources in order, resolves missing metadata, and validates the payment ceiling.
-4. `executePaymentPlan` runs at most one selected source. A direct plan performs no funding work.
-5. The source verifies balances and, when required, acquires the exact shortfall through caller-trusted routes or providers.
+3. `createPaymentPlan` snapshots policy and funding sources, tries them in order, resolves missing metadata, and validates the payment ceiling.
+4. `executePaymentPlan` runs at most one selected funding source. A direct plan performs no funding work.
+5. The funding source verifies balances and, when required, acquires the exact shortfall through caller-trusted routes.
 6. The adapter gives any prepared context back to the payment client.
 7. The payment client creates the credential and retries the request.
 
@@ -22,7 +22,7 @@ request
   -> protocol challenge selection
   -> immutable PaymentRequirement
   -> createPaymentPlan        (no funds move)
-       -> source resolution
+       -> funding-source resolution
        -> policy validation
   -> executePaymentPlan       (funds may move)
   -> credential creation      (owned by Mppx or x402)
@@ -38,21 +38,23 @@ import { createPaymentPlan, executePaymentPlan } from 'machine-fetch'
 
 const plan = await createPaymentPlan(requirement, { // [!code hl]
   policy: resolvedPolicy,
-  sources,
+  fundingSources,
 })
 
-if (plan.kind === 'source') {
-  console.log(plan.source.name)
+if (plan.kind === 'funding') {
+  console.log(plan.fundingSource.name)
 }
 
 const preparation = await executePaymentPlan(plan) // [!code hl]
 ```
 
-The plan, requirement, resolved policy, source adapters, receipts, and built-in configuration snapshots are frozen. Caller-owned nested metadata is copied into immutable snapshots before it crosses a control-flow boundary.
+The plan, requirement, resolved policy, funding sources, receipts, and built-in configuration snapshots are frozen. Caller-owned nested metadata is copied into immutable snapshots before it crosses a control-flow boundary.
 
-## Source selection
+## Funding-source selection
 
-Sources are tried in array order. A source with `resolve` returns `undefined` when unsupported. A source without `resolve` is a catch-all. The first matching source wins; machine-fetch never executes multiple funding sources for one selected payment.
+Funding sources are tried in array order. A funding source with `resolve` returns `undefined` when
+unsupported. A funding source without `resolve` is a catch-all. The first matching funding source wins;
+machine-fetch never executes multiple funding sources for one selected payment.
 
 Route and relay quote selection differs: every configured candidate is attempted independently with bounded concurrency and per-quote timeouts. Individual failures are isolated. Only one live quote executes.
 

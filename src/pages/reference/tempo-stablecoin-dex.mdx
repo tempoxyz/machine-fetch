@@ -7,7 +7,7 @@ showSearch: false
 
 ## `tempoStablecoinDex`
 
-Returns a frozen `PaymentSource` for Mppx's canonical Tempo stablecoin DEX path.
+Returns a frozen `FundingSource` for Mppx's canonical Tempo stablecoin DEX path.
 
 ```ts
 import { mppxFetch } from 'machine-fetch/mppx'
@@ -16,7 +16,7 @@ import { tempo } from 'mppx/client'
 
 const fetchPaid = mppxFetch({
   methods: [tempo({ account })],
-  sources: [tempoStablecoinDex({ payWith: [ousd] })], // [!code hl]
+  fundingSources: [tempoStablecoinDex({ sourceTokens: [ousd] })], // [!code hl]
   policy: { maxSlippageBps: 50 }, // [!code hl]
 })
 ```
@@ -29,9 +29,11 @@ Slippage comes only from machine-fetch `maxSlippageBps`; the source converts bas
 
 ```ts
 type TempoStablecoinDexOptions = Readonly<{
-  payWith?: readonly Address[]
-  tokens?: readonly Address[]
+  sourceTokens?: readonly Address[]
+  paymentTokens?: readonly Address[]
 }>
 ```
 
-`payWith` prepends source tokens to the canonical pathUSD and Tempo USDC defaults. `tokens` replaces the requested-token allowlist. With no options, both canonical assets are accepted and considered for funding.
+`sourceTokens` prepends source tokens to the canonical pathUSD and Tempo USDC defaults.
+`paymentTokens` replaces the requested-token allowlist. With no options, both canonical assets are
+accepted and considered for funding.
