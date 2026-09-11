@@ -1,6 +1,24 @@
 import { FundingError, NoRouteError, RelayReconciliationError } from './errors.js'
+import { immutableSnapshot } from './immutable.js'
+import { resolvePolicy } from './policy.js'
 import type { EvmAccount } from './presets.js'
-import type { Funder, MaybePromise } from './types.js'
+import {
+  type GuaranteedRelayQuote,
+  type RelayOperation,
+  type RelayOperationStore,
+  type ResumableRelayRoute,
+  settleOperation,
+} from './relay/lifecycle.js'
+import type { Funder, FundingReceipt, FundingSpend, MaybePromise, PaymentPolicy } from './types.js'
+
+export type {
+  GuaranteedRelayQuote,
+  RelayFee,
+  RelayOperation,
+  RelayOperationStore,
+  RelayStatus,
+  ResumableRelayRoute,
+} from './relay/lifecycle.js'
 
 /** Inputs shared by every quote for one exact-output relay operation. */
 export type RelayRequest = Readonly<{
@@ -44,7 +62,7 @@ export type RelayRoute = Readonly<{
 export type RelayFundOptions = Readonly<{
   balance(account: EvmAccount): MaybePromise<bigint>
   from: EvmAccount
-  routes: readonly RelayRoute[]
+  routes: readonly (RelayRoute | ResumableRelayRoute)[]
   to: EvmAccount
   /** Stable operation identity override for durable reconciliation. */
   id?(requirementKey: string): string
@@ -52,21 +70,70 @@ export type RelayFundOptions = Readonly<{
   concurrency?: number
   /** Maximum time allowed for one route quote. @default 10000 */
   timeoutMs?: number
+  /** Required for resumable routes; storage must survive process restarts. */
+  operations?: RelayOperationStore
+  /** Status polling interval; defaults to 1000 milliseconds. */
+  pollIntervalMs?: number
 }>
+
+/** Explicit replenishment settings for the funder's configured destination account. */
+export type EnsureBalanceOptions = Readonly<{
+  minimum: bigint
+  target: bigint
+  operationId: string
+  policy?: PaymentPolicy
+  signal?: AbortSignal
+}>
+
+/** Payment funding plus explicit, independently budgeted balance replenishment. */
+export type RelayFunder = Funder &
+  Readonly<{
+    ensureBalance(options: EnsureBalanceOptions): Promise<FundingReceipt | undefined>
+  }>
 
 const defaultConcurrency = 4
 const defaultTimeoutMs = 10_000
 
 /** Creates a funder that obtains an exact payment shortfall through trusted relay routes. */
-export function relayFund(options: RelayFundOptions): Funder {
+export function relayFund(options: RelayFundOptions): RelayFunder {
+  options = Object.freeze({ ...options })
   validateOptions(options)
   const from = accountSnapshot(options.from)
   const to = accountSnapshot(options.to)
   const routes = Object.freeze(options.routes.map(routeSnapshot))
   const concurrency = options.concurrency ?? defaultConcurrency
   const timeoutMs = options.timeoutMs ?? defaultTimeoutMs
+  const store = options.operations
+  const pollIntervalMs = options.pollIntervalMs ?? 1000
   return Object.freeze({
     name: 'relay',
+    supportsFundingSpend: true,
+    async ensureBalance(topUp) {
+      if (topUp.minimum < 0n || topUp.target < topUp.minimum || !topUp.operationId.trim())
+        throw new FundingError('Invalid balance replenishment settings')
+      topUp.signal?.throwIfAborted()
+      // An existing operation must be reconciled even if an unrelated deposit raised the balance.
+      const existing = await store?.get(topUp.operationId)
+      if (!existing && (await readBalance(options.balance, to)) >= topUp.minimum) return undefined
+      const prepared = await relayFund({
+        ...options,
+        from,
+        to,
+        routes,
+        id: () => topUp.operationId,
+      }).prepare(
+        {
+          protocol: 'funding',
+          method: 'balance',
+          intent: 'fund',
+          network: to.network,
+          asset: to.asset,
+          amount: topUp.target,
+        },
+        { policy: resolvePolicy(topUp.policy), ...(topUp.signal ? { signal: topUp.signal } : {}) },
+      )
+      return prepared?.funding
+    },
     resolve(requirement) {
       if (
         requirement.network !== to.network ||
@@ -80,7 +147,8 @@ export function relayFund(options: RelayFundOptions): Funder {
         decimals: to.decimals,
       })
     },
-    async prepare(requirement, { policy }) {
+    async prepare(requirement, { policy, signal: outerSignal }) {
+      outerSignal?.throwIfAborted()
       if (
         requirement.network !== to.network ||
         requirement.asset.toLowerCase() !== to.asset.toLowerCase()
@@ -89,18 +157,6 @@ export function relayFund(options: RelayFundOptions): Funder {
       if (policy.sameCurrencyOnly && from.currency.toUpperCase() !== to.currency.toUpperCase())
         throw new NoRouteError('Relay source and destination currencies do not match')
 
-      const balance = await readBalance(options.balance, to)
-      if (balance >= requirement.amount)
-        return Object.freeze({
-          funding: Object.freeze({
-            status: 'available',
-            network: to.network,
-            assetOut: to.asset,
-            amountOut: requirement.amount,
-          }),
-        })
-
-      const amountOut = requirement.amount - balance
       const requirementKey = [
         requirement.protocol,
         requirement.method,
@@ -115,7 +171,48 @@ export function relayFund(options: RelayFundOptions): Funder {
         throw new FundingError('Relay operation ID must be a non-empty string')
       const deadline = nowSeconds() + policy.deadlineSeconds
 
-      return beforeDeadline(deadline, operationId, async (signal) => {
+      return beforeDeadline(deadline, operationId, outerSignal, async (signal) => {
+        const existing = await store?.get(operationId)
+        if (existing) {
+          assertOperation(existing, requirementKey, from, to)
+          const route = routes.find((route) => route.name === existing.route)
+          if (!route || !('submit' in route) || !store)
+            throw new RelayReconciliationError(operationId)
+          const result = await settleOperation({
+            operation: existing,
+            route,
+            store,
+            signal,
+            submit: false,
+            pollIntervalMs,
+          })
+          const balance = await readBalance(options.balance, to)
+          if (balance < requirement.amount) throw new RelayReconciliationError(operationId)
+          return {
+            funding: {
+              route: route.name,
+              status: 'acquired' as const,
+              network: to.network,
+              assetIn: from.asset,
+              amountIn: existing.quote.amountIn,
+              assetOut: to.asset,
+              amountOut: existing.request.amountOut,
+              reference: result.reference,
+            },
+          }
+        }
+        const balance = await readBalance(options.balance, to)
+        signal.throwIfAborted()
+        if (balance >= requirement.amount)
+          return Object.freeze({
+            funding: Object.freeze({
+              status: 'available' as const,
+              network: to.network,
+              assetOut: to.asset,
+              amountOut: requirement.amount,
+            }),
+          })
+        const amountOut = requirement.amount - balance
         const failures: unknown[] = []
         const request: RelayRequest = Object.freeze({
           amountOut,
@@ -129,16 +226,25 @@ export function relayFund(options: RelayFundOptions): Funder {
         const candidates = (
           await mapConcurrent(routes, concurrency, async (route) => {
             try {
-              const quote = Object.freeze(await quoteRoute(route, request, timeoutMs))
-              return validQuote(quote, request) ? { quote, route } : undefined
+              signal.throwIfAborted()
+              const quoted = await quoteRoute(route, request, timeoutMs)
+              const quote = 'submit' in route ? immutableSnapshot(quoted) : Object.freeze(quoted)
+              return validQuote(quote, request) &&
+                validGuarantees(quote, request, 'submit' in route, policy.maxFundingSpend)
+                ? { quote, route }
+                : undefined
             } catch (cause) {
               failures.push(cause)
               return undefined
             }
           })
         ).filter(
-          (candidate): candidate is Readonly<{ quote: RelayQuote; route: RelayRoute }> =>
-            candidate !== undefined,
+          (
+            candidate,
+          ): candidate is Readonly<{
+            quote: RelayQuote
+            route: RelayRoute | ResumableRelayRoute
+          }> => candidate !== undefined,
         )
         const liveCandidates = candidates.filter(({ quote }) => validQuote(quote, request))
         const selected = liveCandidates.sort((left, right) =>
@@ -156,14 +262,39 @@ export function relayFund(options: RelayFundOptions): Funder {
 
         let result: RelayResult
         try {
-          const candidate: unknown = await selected.route.execute(
-            Object.freeze({ quote: selected.quote, request }),
-          )
+          signal.throwIfAborted()
+          let candidate: unknown
+          if ('submit' in selected.route) {
+            const { signal: _signal, ...savedRequest } = request
+            const operation: RelayOperation = immutableSnapshot({
+              id: operationId,
+              route: selected.route.name,
+              requirementKey,
+              request: savedRequest,
+              quote: selected.quote as GuaranteedRelayQuote,
+            })
+            const operations = store as RelayOperationStore
+            const claimed = await operations.claim(operation)
+            if (!claimed) throw new RelayReconciliationError(operationId)
+            candidate = await settleOperation({
+              operation,
+              route: selected.route,
+              store: operations,
+              signal,
+              submit: true,
+              pollIntervalMs,
+            })
+          } else {
+            candidate = await selected.route.execute(
+              Object.freeze({ quote: selected.quote, request }),
+            )
+          }
           if (!validExecutionResult(candidate)) throw new Error('Invalid relay execution result')
           result = candidate
         } catch (cause) {
           throw new RelayReconciliationError(operationId, { cause })
         }
+        signal.throwIfAborted()
         let fundedBalance: bigint
         try {
           fundedBalance = await readBalance(options.balance, to)
@@ -215,7 +346,7 @@ function validQuote(quote: RelayQuote, request: RelayRequest): boolean {
 }
 
 async function quoteRoute(
-  route: RelayRoute,
+  route: RelayRoute | ResumableRelayRoute,
   request: RelayRequest,
   timeoutMs: number,
 ): Promise<RelayQuote> {
@@ -250,6 +381,7 @@ function compareQuotes(left: RelayQuote, right: RelayQuote): number {
 async function beforeDeadline<result>(
   deadline: number,
   operationId: string,
+  outerSignal: AbortSignal | undefined,
   run: (signal: AbortSignal) => Promise<result>,
 ): Promise<result> {
   const controller = new AbortController()
@@ -257,6 +389,12 @@ async function beforeDeadline<result>(
   const expired = new Promise<never>((_resolve, reject) => {
     rejectExpired = reject
   })
+  const abort = () => {
+    controller.abort(outerSignal?.reason)
+    rejectExpired(new RelayReconciliationError(operationId, { cause: outerSignal?.reason }))
+  }
+  outerSignal?.addEventListener('abort', abort, { once: true })
+  if (outerSignal?.aborted) abort()
   const timeout = setTimeout(
     () => {
       controller.abort()
@@ -272,6 +410,7 @@ async function beforeDeadline<result>(
     return await Promise.race([run(controller.signal), expired])
   } finally {
     clearTimeout(timeout)
+    outerSignal?.removeEventListener('abort', abort)
   }
 }
 
@@ -298,6 +437,13 @@ function nowSeconds(): number {
 }
 
 function validateOptions(options: RelayFundOptions): void {
+  if (options.routes.some((route) => 'submit' in route) && (!options.operations || !options.id))
+    throw new FundingError('Resumable routes require operations storage and a stable id callback')
+  if (
+    options.pollIntervalMs !== undefined &&
+    (!Number.isFinite(options.pollIntervalMs) || options.pollIntervalMs <= 0)
+  )
+    throw new FundingError('pollIntervalMs must be positive')
   if (options.routes.length === 0)
     throw new FundingError('At least one trusted relay route is required')
   if (
@@ -335,12 +481,95 @@ function accountSnapshot(account: EvmAccount): EvmAccount {
   return Object.freeze({ ...account })
 }
 
-function routeSnapshot(route: RelayRoute): RelayRoute {
+function routeSnapshot(route: RelayRoute | ResumableRelayRoute): RelayRoute | ResumableRelayRoute {
+  if ('submit' in route)
+    return Object.freeze({
+      name: route.name,
+      quote: route.quote.bind(route),
+      submit: route.submit.bind(route),
+      status: route.status.bind(route),
+    })
   return Object.freeze({
     name: route.name,
     execute: route.execute.bind(route),
     quote: route.quote.bind(route),
   })
+}
+
+function assertOperation(
+  operation: RelayOperation,
+  key: string,
+  from: EvmAccount,
+  to: EvmAccount,
+): void {
+  if (
+    operation.requirementKey !== key ||
+    [operation.request.from, operation.request.to].some((account, index) => {
+      const expected = index === 0 ? from : to
+      return (
+        account.network !== expected.network ||
+        account.asset.toLowerCase() !== expected.asset.toLowerCase() ||
+        account.account.toLowerCase() !== expected.account.toLowerCase()
+      )
+    })
+  )
+    throw new FundingError('Operation ID belongs to a different funding intent')
+}
+
+function validGuarantees(
+  quote: RelayQuote,
+  request: RelayRequest,
+  required: boolean,
+  limits: readonly FundingSpend[] | undefined,
+): boolean {
+  const value = quote as Partial<GuaranteedRelayQuote>
+  if (value.amountOut === undefined && !required && limits === undefined) return true
+  if (
+    typeof value.amountOut !== 'bigint' ||
+    typeof value.minAmountOut !== 'bigint' ||
+    value.minAmountOut < request.amountOut ||
+    value.amountOut < value.minAmountOut ||
+    typeof value.maxAmountIn !== 'bigint' ||
+    value.maxAmountIn < quote.amountIn ||
+    value.maxAmountIn >
+      (quote.amountIn * BigInt(10000 + request.maxSlippageBps) + 9999n) / 10000n ||
+    !Number.isSafeInteger(value.expiresAt) ||
+    !Array.isArray(value.fees)
+  )
+    return false
+  const spend: FundingSpend[] = [
+    { network: request.from.network, asset: request.from.asset, amount: value.maxAmountIn },
+  ]
+  for (const fee of value.fees) {
+    if (
+      !fee.network ||
+      !fee.asset ||
+      typeof fee.amount !== 'bigint' ||
+      fee.amount < 0n ||
+      typeof fee.includedInAmountIn !== 'boolean' ||
+      !['provider', 'gas'].includes(fee.kind)
+    )
+      return false
+    if (fee.includedInAmountIn) {
+      if (
+        fee.network !== request.from.network ||
+        fee.asset.toLowerCase() !== request.from.asset.toLowerCase() ||
+        fee.amount > value.maxAmountIn
+      )
+        return false
+    } else spend.push(fee)
+  }
+  if (!limits) return true
+  const totals = new Map<string, bigint>()
+  for (const debit of spend) {
+    const key = `${debit.network}:${debit.asset.toLowerCase()}`
+    totals.set(key, (totals.get(key) ?? 0n) + debit.amount)
+  }
+  return [...totals].every(([key, amount]) =>
+    limits.some(
+      (limit) => `${limit.network}:${limit.asset.toLowerCase()}` === key && amount <= limit.amount,
+    ),
+  )
 }
 
 async function readBalance(

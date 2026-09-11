@@ -31,6 +31,7 @@ is no longer needed.
 ```ts
 type PaymentPolicy = {
   maxPayment?: bigint | { amount: string; currency: string }
+  maxFundingSpend?: readonly FundingSpend[]
   sameCurrencyOnly?: boolean // default true
   maxSlippageBps?: number // default 100
   deadlineSeconds?: number // default 30
@@ -93,6 +94,7 @@ type FundingReceipt = {
 
 type FundContext = {
   policy: ResolvedPaymentPolicy
+  signal?: AbortSignal
 }
 
 type BoundPaymentClient = {
@@ -144,7 +146,8 @@ protocol-specific credential context.
 moving funds. Resolution may add missing currency and decimals or enrich metadata, but cannot change
 the selected protocol, method, intent, network, asset, amount, recipient, resource, or existing
 currency metadata. The returned requirement, policy, and plan are immutable snapshots.
-`runPlan` performs the selected plan.
+`runPlan(plan, { signal? }?)` performs the selected plan. `BeforePayment` also accepts an
+optional second argument `{ signal? }`, which adapters use to forward request cancellation.
 `machineFetch` composes both; they are exported for adapters and callers that need an inspectable
 control-flow boundary.
 
@@ -343,11 +346,13 @@ The subpath also exports `TempoDexOptions`.
 type RelayFundOptions = {
   from: EvmAccount
   to: EvmAccount
-  routes: readonly RelayRoute[]
+  routes: readonly (RelayRoute | ResumableRelayRoute)[]
   balance(account: EvmAccount): MaybePromise<bigint>
   id?(requirementKey: string): string
   concurrency?: number // default 4
   timeoutMs?: number // default 10000
+  operations?: RelayOperationStore // required for resumable routes
+  pollIntervalMs?: number // default 1000
 }
 
 type RelayRoute = {
@@ -369,6 +374,78 @@ another route and require operation-ID reconciliation before retrying.
 Also exported: `RelayRequest`, `RelayQuote`, `RelayExec`, `RelayResult`, `RelayRoute`, and
 `RelayFundOptions`.
 
+### Resumable routes and funding budgets
+
+```ts
+type FundingSpend = { network: string; asset: string; amount: bigint }
+type RelayFee = FundingSpend & {
+  kind: 'provider' | 'gas'
+  includedInAmountIn: boolean
+}
+type GuaranteedRelayQuote = RelayQuote & {
+  amountOut: bigint
+  minAmountOut: bigint
+  maxAmountIn: bigint
+  expiresAt: number // Unix seconds
+  fees: readonly RelayFee[]
+}
+type ResumableRelayRoute = {
+  name: string
+  quote(request: RelayRequest): MaybePromise<GuaranteedRelayQuote>
+  submit(input: RelayExec & { quote: GuaranteedRelayQuote }): MaybePromise<{ reference: string }>
+  status(operation: RelayOperation, context: { signal: AbortSignal }): MaybePromise<{
+    status: 'pending' | 'completed' | 'refunded' | 'actionRequired'
+  }>
+}
+type RelayOperation = {
+  id: string
+  route: string
+  requirementKey: string
+  request: Omit<RelayRequest, 'signal'>
+  quote: GuaranteedRelayQuote
+  reference?: string
+}
+type RelayOperationStore = {
+  get(id: string): MaybePromise<RelayOperation | undefined>
+  claim(operation: RelayOperation): MaybePromise<boolean>
+  setReference(id: string, reference: string): MaybePromise<void>
+}
+```
+
+`claim` must durably and atomically insert only when the ID is absent. `setReference` attaches
+the provider reference without overwriting a different one. Serialize bigint amounts explicitly
+in database adapters and restore them on read. Persist only validated public transaction/quote
+data, never credentials or private keys. The application owns storage and retention.
+
+Resumable routes require both `operations` and `id`. A retry with the same ID uses `status`
+without another quote or submission. Status must support recovery from the saved ID/quote when a
+submission response was lost. Only completion plus a sufficient destination balance permits payment.
+An unknown or unresolvable operation needs reconciliation, not a new ID and automatic retry.
+
+`maxFundingSpend` is a list of per-operation maximum debits in atomic units. All additional gas
+and provider fees are added to maximum source spend; included fees are not counted twice. Every
+asset spent needs an explicit limit. Quotes lacking complete accounting fail closed. Custom
+funders must declare `supportsFundingSpend: true` and enforce this policy; the existing EVM/Tempo
+DEX funders reject it. It is independent of `maxPayment` and is not a cumulative spending budget.
+
+The returned `RelayFunder` additionally exposes:
+
+```ts
+await funding.ensureBalance({
+  minimum: 5_000_000n,
+  target: 20_000_000n,
+  operationId: 'persisted-unique-top-up-id',
+  policy: { maxFundingSpend: limits },
+  signal,
+})
+```
+
+This uses the configured destination account and returns a `FundingReceipt`, or `undefined`
+when no top-up is needed. It reconciles existing operations first. Use a new ID for each new
+top-up and reuse it only for recovery. Scheduling and coordination across separate top-ups belong
+to the application. Also exported: `RelayFunder`, `EnsureBalanceOptions`, `GuaranteedRelayQuote`,
+`RelayFee`, `RelayOperation`, `RelayOperationStore`, `RelayStatus`, and `ResumableRelayRoute`.
+
 ## `machine-fetch/relay/protocol`
 
 ### `relayProtocol({ execute, fetch?, url? })`
@@ -379,3 +456,13 @@ validates source/destination chains, assets, accounts, and amounts. The required
 integration and waits for terminal Relay success. It returns `{ status: 'confirmed' }` only after
 destination completion. `fetch` and `url` are optional test/private-endpoint overrides.
 The subpath also exports `RelayApiQuote` and `RelayProtocolOptions`.
+
+### `resumableRelayProtocol({ guarantees, submit, status, fetch?, url? })`
+
+Creates the same validated exact-output Relay v2 quotes with the resumable route contract.
+`guarantees(quote, request)` returns `{ maxAmountIn, fees, expiresAt }` after validating the
+executable input bounds, all gas/approval fee maxima, and expiry. `submit(quote, request)` returns
+`{ reference }` after application-owned signing/submission. `status(operation, { signal })`
+verifies provider state, using `operation.quote.reference` when no submission reference exists.
+The adapter never signs, infers missing gas costs, or automatically re-submits a saved operation.
+Also exported: `ResumableRelayProtocolOptions`.

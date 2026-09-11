@@ -56,6 +56,17 @@ type RelayProtocolOptions = Readonly<{
 Quotes are route-bound in memory: this adapter executes only quote objects it created and
 validated. Returned quote, step, transaction, and currency data are immutable snapshots.
 
-## Exports
+## `resumableRelayProtocol`
+
+Uses Relay v2 quoting with the resumable funding contract. Supply `guarantees(quote, request)`
+to validate and return `{ maxAmountIn, fees, expiresAt }`, `submit(quote, request)` to sign and
+submit, and `status(operation, { signal })` to verify provider state. The adapter provides exact
+`amountOut` and `minAmountOut` from the validated response.
+
+The guarantees callback must bound source debits and every gas/approval cost. The status callback
+must support recovery via `operation.quote.reference` even if the submission reference was never
+saved. These callbacks are application-owned; the adapter never signs or automatically resubmits.
+
+Also exported: `resumableRelayProtocol` and `ResumableRelayProtocolOptions`.
 
 The subpath exports `RelayApiQuote`, `RelayProtocolOptions`, and `relayProtocol`.

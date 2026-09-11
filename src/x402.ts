@@ -11,6 +11,8 @@ import type {
 
 type ClientState = {
   handler: BeforePayment | undefined
+  signal: AbortSignal | undefined
+  pending: Promise<void>
 }
 
 const states = new WeakMap<x402Client, ClientState>()
@@ -37,7 +39,41 @@ export function fromX402(client: x402Client, options: FromX402Options = {}): Pay
       if (state.handler) throw new TypeError('This x402 client is already bound to machine-fetch')
       state.handler = beforePayment
       return {
-        fetch: wrapFetchWithPayment(raw, client),
+        fetch: (input, init) => {
+          const signal =
+            init?.signal === null
+              ? undefined
+              : (init?.signal ?? (input instanceof Request ? input.signal : undefined))
+          signal?.throwIfAborted()
+          // The upstream hook has no request context. Serialize only credential creation so
+          // concurrent HTTP requests cannot lend one another an abort signal.
+          const scoped = new Proxy(client, {
+            get(target, key) {
+              if (key === 'createPaymentPayload')
+                return (...args: Parameters<x402Client['createPaymentPayload']>) => {
+                  const run = state.pending.then(async () => {
+                    signal?.throwIfAborted()
+                    state.signal = signal ?? undefined
+                    try {
+                      const result = await target.createPaymentPayload(...args)
+                      signal?.throwIfAborted()
+                      return result
+                    } finally {
+                      state.signal = undefined
+                    }
+                  })
+                  state.pending = run.then(
+                    () => undefined,
+                    () => undefined,
+                  )
+                  return run
+                }
+              const value = Reflect.get(target, key)
+              return typeof value === 'function' ? value.bind(target) : value
+            },
+          })
+          return wrapFetchWithPayment(raw, scoped)(input, init)
+        },
         raw,
         dispose: () => {
           if (state.handler === beforePayment) state.handler = undefined
@@ -66,12 +102,17 @@ export function x402Requirement(context: PaymentCreationContext): PaymentRequire
 function getState(client: x402Client): ClientState {
   const existing = states.get(client)
   if (existing) return existing
-  const state: ClientState = { handler: undefined }
+  const state: ClientState = { handler: undefined, signal: undefined, pending: Promise.resolve() }
   states.set(client, state)
   client.onBeforePaymentCreation(async (context) => {
     try {
       if (state.handler) {
-        const prepared = await state.handler(x402Requirement(context))
+        state.signal?.throwIfAborted()
+        const prepared = await state.handler(
+          x402Requirement(context),
+          state.signal ? { signal: state.signal } : {},
+        )
+        state.signal?.throwIfAborted()
         if (prepared?.context !== undefined)
           throw new TypeError('x402 funders cannot provide credential context')
       }

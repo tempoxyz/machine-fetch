@@ -18,6 +18,7 @@ export type MppxExtension = Readonly<{
     context: Readonly<{
       challenge: Challenge.Challenge
       credentialContext?: unknown
+      signal?: AbortSignal
     }>,
   ): MaybePromise<Readonly<{ credentialContext?: unknown }> | undefined>
 }>
@@ -95,8 +96,8 @@ export function extension(options: MppxExtensionOptions = {}): MppxExtension {
   const { compose, ...machineFetchOptions } = options
   const beforePayment = createBeforePayment(machineFetchOptions)
   return Object.freeze({
-    async preparePayment({ challenge, credentialContext }) {
-      const prepared = await beforePayment(mppxRequirement(challenge))
+    async preparePayment({ challenge, credentialContext, signal }) {
+      const prepared = await beforePayment(mppxRequirement(challenge), signal ? { signal } : {})
       if (!prepared || !Object.hasOwn(prepared, 'context')) return
       if (credentialContext === undefined)
         return Object.freeze({ credentialContext: prepared.context })
@@ -122,15 +123,30 @@ function createMppxPayment<
     bind({ beforePayment }) {
       // Mppx event listeners are observational and intentionally swallow listener errors. A new
       // wrapper with onChallenge keeps policy rejection fail-closed before credential creation.
-      const wrapped = Mppx.create({
-        ...config,
-        polyfill: false,
-        async onChallenge(challenge, { createCredential }) {
-          const prepared = await beforePayment(mppxRequirement(challenge))
-          return createCredential(prepared?.context as never)
-        },
-      })
-      return Object.freeze({ fetch: wrapped.fetch, raw: wrapped.rawFetch })
+      const wrap = (signal?: AbortSignal) =>
+        Mppx.create({
+          ...config,
+          polyfill: false,
+          async onChallenge(challenge, { createCredential }) {
+            signal?.throwIfAborted()
+            const prepared = await beforePayment(
+              mppxRequirement(challenge),
+              signal ? { signal } : {},
+            )
+            signal?.throwIfAborted()
+            return createCredential(prepared?.context as never)
+          },
+        })
+      const wrapped = wrap()
+      const fetch: typeof globalThis.fetch = (input, init) => {
+        const signal =
+          init?.signal === null
+            ? undefined
+            : (init?.signal ?? (input instanceof Request ? input.signal : undefined))
+        signal?.throwIfAborted()
+        return (signal ? wrap(signal) : wrapped).fetch(input, init)
+      }
+      return Object.freeze({ fetch, raw: wrapped.rawFetch })
     },
   })
 }

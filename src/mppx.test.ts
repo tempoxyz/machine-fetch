@@ -39,6 +39,59 @@ function challenge(overrides: Partial<Challenge.Challenge> = {}) {
 }
 
 describe('fromMppx', () => {
+  test('keeps concurrent request abort signals separate and stops before signing', async () => {
+    const controller = new AbortController()
+    const seen: AbortSignal[] = []
+    const raw = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(
+        init?.headers ?? (input instanceof Request ? input.headers : undefined),
+      )
+      if (headers.has('Authorization')) return new Response('paid')
+      return new Response(null, {
+        status: 402,
+        headers: { 'WWW-Authenticate': Challenge.serialize(challenge()) },
+      })
+    })
+    const fetch = mppxFetch({
+      methods: [paymentMethod],
+      fetch: raw,
+      funders: [
+        {
+          name: 'test',
+          prepare(_requirement, context) {
+            if (context.signal) seen.push(context.signal)
+            if (context.signal === controller.signal) controller.abort(new Error('stopped'))
+            return { context: { source: 'funded' } }
+          },
+        },
+      ],
+    })
+    const healthy = new Request('https://api.example.com/healthy')
+    const results = await Promise.allSettled([
+      fetch('https://api.example.com/stopped', { signal: controller.signal }),
+      fetch(healthy),
+    ])
+    expect(results.map((result) => result.status)).toEqual(['rejected', 'fulfilled'])
+    expect(seen).toContain(controller.signal)
+    expect(seen).toContain(healthy.signal)
+    expect(() => fetch('https://api.example.com', { signal: controller.signal })).toThrow('stopped')
+    await expect(
+      fetch(new Request('https://api.example.com/reset', { signal: controller.signal }), {
+        signal: null,
+      }),
+    ).resolves.toBeInstanceOf(Response)
+  })
+
+  test('passes the CLI cancellation context to preparation', async () => {
+    const controller = new AbortController()
+    const prepare = vi.fn(() => ({ context: { source: 'funded' } }))
+    const plugin = extension({ funders: [{ name: 'test', prepare }] })
+    await plugin.preparePayment({ challenge: challenge(), signal: controller.signal })
+    expect(prepare).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ signal: controller.signal }),
+    )
+  })
   test('creates a paid Fetch wrapper directly from Mppx methods', async () => {
     const raw = vi.fn(async () => new Response('ok'))
 
@@ -90,6 +143,7 @@ describe('fromMppx', () => {
     expect(await response.text()).toBe('paid')
     expect(beforePayment).toHaveBeenCalledWith(
       expect.objectContaining({ amount: 100n, asset: 'USD', protocol: 'mpp' }),
+      {},
     )
     expect(createCredential).toHaveBeenCalledWith(
       expect.objectContaining({ context: { source: 'wallet' } }),

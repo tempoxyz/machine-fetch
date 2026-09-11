@@ -28,11 +28,13 @@ const source = relayFund({
 type RelayFundOptions = Readonly<{
   from: EvmAccount
   to: EvmAccount
-  routes: readonly RelayRoute[]
+  routes: readonly (RelayRoute | ResumableRelayRoute)[]
   balance(account: EvmAccount): MaybePromise<bigint>
   id?(requirementKey: string): string
   concurrency?: number       // default 4
   timeoutMs?: number         // default 10000
+  operations?: RelayOperationStore
+  pollIntervalMs?: number    // default 1000
 }>
 ```
 
@@ -69,6 +71,34 @@ type RelayResult = Readonly<{
 
 If execution throws, confirmation is invalid, or the final balance read fails, machine-fetch throws `RelayReconciliationError`. It preserves the underlying `cause`; persist and reconcile its `operationId` before retrying. Use `id` to connect operations to durable application state.
 
-## Exports
+## Resumable routes
+
+`ResumableRelayRoute` separates `submit` from `status`. Its quotes additionally require
+`amountOut`, `minAmountOut`, `maxAmountIn`, `expiresAt`, and complete `fees`, including gas and
+approval costs. Minimum delivery must cover the shortfall; maximum input must respect slippage.
+
+Configure both `operations` and a stable `id` callback. The durable store exposes `get`, atomic
+insert-if-absent `claim`, and `setReference`. An operation is saved before submission. Retrying its
+ID checks status without submitting again, including when the provider accepted a transfer but
+the submission response was lost. A status callback must recover from that saved identity.
+
+Only `completed` followed by a sufficient destination balance permits payment. `refunded` and
+`actionRequired` require reconciliation; `pending` is polled until deadline or cancellation.
+Local claims do not guarantee exactly-once execution by arbitrary providers.
+
+`policy.maxFundingSpend` supplies per-operation `{ network, asset, amount }` limits in atomic
+units, independent of `maxPayment`. Every debited asset, including gas, needs a ceiling. Legacy
+quotes without complete accounting cannot satisfy this policy. The existing EVM and Tempo DEX
+funders reject it; custom funders must declare and implement `supportsFundingSpend`.
+
+The funder also exposes `ensureBalance({ minimum, target, operationId, policy?, signal? })` for
+explicit top-ups of its configured destination. It checks existing operations first and otherwise
+funds to `target` only below `minimum`. Scheduling, durable storage, and wallet coordination belong
+to the application. Reuse an operation ID for recovery only.
+
+## Additional exports
+
+`RelayFunder`, `EnsureBalanceOptions`, `GuaranteedRelayQuote`, `RelayFee`, `RelayOperation`,
+`RelayOperationStore`, `RelayStatus`, and `ResumableRelayRoute`.
 
 The subpath exports `RelayRequest`, `RelayQuote`, `RelayExec`, `RelayResult`, `RelayRoute`, and `RelayFundOptions`.

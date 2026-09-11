@@ -15,6 +15,19 @@ const requirement: PaymentRequirement = {
 }
 
 describe('tempoDex', () => {
+  test('rejects an unsupported funding ceiling before returning auto-swap context', () => {
+    expect(() =>
+      tempoDex().prepare(requirement, {
+        policy: {
+          sameCurrencyOnly: true,
+          maxSlippageBps: 100,
+          deadlineSeconds: 30,
+          maxFundingSpend: [],
+        },
+        signal: new AbortController().signal,
+      }),
+    ).toThrow('does not support maxFundingSpend')
+  })
   test('resolves canonical Tempo USD metadata', async () => {
     const source = tempoDex({ inputs: [ousd] })
     expect(source.resolve?.(requirement)).toMatchObject({

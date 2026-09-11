@@ -21,6 +21,20 @@ and operation identity. Execution callbacks own wallet signing and must validate
 submit. Never retry through another provider after ambiguous submission; reconcile the stable
 operation ID first.
 
+Resumable routes require durable atomic operation claims before submission. The store and route
+implementations are trusted application code: keep saved identities immutable and make provider
+status lookup work even when the submission response was lost. A local claim cannot guarantee
+exactly-once effects at an arbitrary provider. Never delete an ambiguous operation to retry it.
+
+Funding caps are per-operation, asset-denominated maximum debits, including all gas and approval
+costs. A route must validate those maxima against the transactions it signs; an estimate is not
+a bound. Missing accounting fails closed when caps are enabled. Payment price limits do not cap
+bridge fees. Replenishment leaves wallet inventory, and separate operation IDs do not reserve
+that inventory or provide a cumulative spending budget.
+
+Cancellation prevents later library submissions and credential creation when observed, but cannot
+undo transactions already broadcast. Executors must check the signal before each external write.
+
 Configure only trusted origins, networks, and methods on the upstream payment client, and set a
 `maxPayment` ceiling in production. Keep the default same-currency constraint unless explicit
 price-risk handling exists. Prefer narrowly scoped wallet accounts and allowances.

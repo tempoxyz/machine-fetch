@@ -49,6 +49,7 @@ export type EvmExec = Omit<EvmQuoteRequest, 'deadline' | 'signal'> &
     quote: EvmQuote
     maxAmountIn: bigint
     deadline: number
+    signal?: AbortSignal
   }>
 
 /** Trusted swap or acquisition integration configured entirely by the caller. */
@@ -126,6 +127,9 @@ export function evmFund(options: EvmFundOptions): Funder {
       })
     },
     async prepare(requirement, context) {
+      context.signal?.throwIfAborted()
+      if (context.policy.maxFundingSpend)
+        throw new FundingError('EVM funder does not support maxFundingSpend')
       const resolved = resolveRequirement(requirement, configured.outputs)
       if (!resolved) throw new FundingError('EVM payment token is not configured')
       const client = await configured.client(resolved.chainId)
@@ -148,6 +152,7 @@ async function prepare(
   requirement: PaymentRequirement,
   resolved: Resolved,
 ): Promise<PaymentPreparation> {
+  context.signal?.throwIfAborted()
   const operationDeadline = nowSeconds() + context.policy.deadlineSeconds
   const targetBalance = await balanceOf(options, client, account, resolved.token)
   if (targetBalance >= requirement.amount)
@@ -203,6 +208,7 @@ async function prepare(
             tokenOut: resolved.token,
           },
           options.timeoutMs ?? defaultTimeoutMs,
+          context.signal,
         )
         if (!quoted) return undefined
         const quote = Object.freeze(quoted)
@@ -219,6 +225,7 @@ async function prepare(
       }
     })
   ).filter((candidate): candidate is Candidate => candidate !== undefined)
+  context.signal?.throwIfAborted()
   const selected = candidates.filter(isLiveCandidate).sort(compareCandidates)[0]
   if (!selected || operationDeadline <= nowSeconds())
     throw new NoRouteError('No trusted route can acquire the required payment asset', {
@@ -242,6 +249,7 @@ async function prepare(
       quote: selected.quote,
       maxAmountIn: selected.maxAmountIn,
       deadline,
+      ...(context.signal ? { signal: context.signal } : {}),
     }),
   )
   const fundedBalance = await balanceOf(options, client, account, resolved.token)
@@ -265,7 +273,9 @@ async function quoteRoute(
   route: EvmRoute,
   parameters: Omit<EvmQuoteRequest, 'signal'>,
   timeoutMs: number,
+  outerSignal?: AbortSignal,
 ): Promise<EvmQuote | undefined> {
+  outerSignal?.throwIfAborted()
   const controller = new AbortController()
   const immutableParameters = Object.freeze({ ...parameters, signal: controller.signal })
   const timeoutMilliseconds = Math.max(
@@ -276,6 +286,11 @@ async function quoteRoute(
   const timedOut = new Promise<never>((_resolve, reject) => {
     rejectTimeout = reject
   })
+  const abort = () => {
+    controller.abort(outerSignal?.reason)
+    rejectTimeout(outerSignal?.reason)
+  }
+  outerSignal?.addEventListener('abort', abort, { once: true })
   const timeout = setTimeout(() => {
     controller.abort()
     rejectTimeout(new FundingError(`EVM route ${route.name} quote timed out`))
@@ -284,6 +299,7 @@ async function quoteRoute(
     return await Promise.race([route.quote(immutableParameters), timedOut])
   } finally {
     clearTimeout(timeout)
+    outerSignal?.removeEventListener('abort', abort)
   }
 }
 

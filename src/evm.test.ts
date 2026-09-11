@@ -64,6 +64,56 @@ const crossCurrencyContext: FundContext = {
 
 vi.mock('viem/actions', () => ({ readContract: vi.fn() }))
 
+test('passes the request signal to EVM execution', async () => {
+  const controller = new AbortController()
+  let funded = false
+  const funder = evmFund({
+    outputs: [target],
+    inputs: [usdc],
+    client: () => client,
+    balance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1000n),
+    routes: [
+      route({
+        execute: ({ signal }) => {
+          expect(signal).toBe(controller.signal)
+          funded = true
+        },
+      }),
+    ],
+  })
+  await expect(
+    funder.prepare(requirement, { ...context, signal: controller.signal }),
+  ).resolves.toBeDefined()
+})
+
+test('cancels EVM quotes before submission and rejects unsupported funding budgets', async () => {
+  const controller = new AbortController()
+  const execute = vi.fn()
+  const funder = evmFund({
+    outputs: [target],
+    inputs: [usdc],
+    client: () => client,
+    balance: ({ token }) => (token.address === targetAddress ? 0n : 1000n),
+    routes: [
+      route({
+        quote: async ({ signal }) => {
+          controller.abort(new Error('cancelled'))
+          expect(signal.aborted).toBe(true)
+          return { amountIn: 50n }
+        },
+        execute,
+      }),
+    ],
+  })
+  await expect(
+    funder.prepare(requirement, { ...context, signal: controller.signal }),
+  ).rejects.toThrow('cancelled')
+  expect(execute).not.toHaveBeenCalled()
+  await expect(
+    funder.prepare(requirement, { policy: { ...context.policy, maxFundingSpend: [] } }),
+  ).rejects.toThrow('does not support')
+})
+
 function route(overrides: Partial<EvmRoute> = {}): EvmRoute {
   return evmRoute({
     name: 'dex',

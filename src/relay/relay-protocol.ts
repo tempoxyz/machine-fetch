@@ -2,6 +2,7 @@ import { FundingError } from '../errors.js'
 import { immutableSnapshot } from '../immutable.js'
 import type { RelayQuote, RelayRequest, RelayRoute } from '../relay.js'
 import type { MaybePromise } from '../types.js'
+import type { GuaranteedRelayQuote, RelayOperation, ResumableRelayRoute } from './lifecycle.js'
 
 /** Transaction fields returned in a Relay Protocol step. Execution must validate them before use. */
 type RelayTx = Readonly<Record<string, unknown>> &
@@ -60,6 +61,48 @@ export type RelayProtocolOptions = Readonly<{
   fetch?: typeof globalThis.fetch
 }>
 
+/** Wallet-owned spending bounds and recoverable execution for Relay Protocol. */
+export type ResumableRelayProtocolOptions = Pick<RelayProtocolOptions, 'fetch' | 'url'> &
+  Readonly<{
+    /** Validate executable source debits, gas maxima, and quote validity before submission. */
+    guarantees(
+      quote: RelayApiQuote,
+      request: RelayRequest,
+    ): MaybePromise<Pick<GuaranteedRelayQuote, 'maxAmountIn' | 'fees' | 'expiresAt'>>
+    submit(quote: RelayApiQuote, request: RelayRequest): MaybePromise<{ reference: string }>
+    /** Recover via operation.quote.reference even when no submission reference was saved. */
+    status: ResumableRelayRoute['status']
+  }>
+
+/** Creates a resumable Relay route with application-supplied signing and status lookup. */
+export function resumableRelayProtocol(
+  options: ResumableRelayProtocolOptions,
+): ResumableRelayRoute {
+  return Object.freeze({
+    name: 'relay-protocol',
+    async quote(request) {
+      const quote = await fetchRelayQuote(options, request)
+      const guarantees = await options.guarantees(quote.data as RelayApiQuote, request)
+      return immutableSnapshot({
+        ...guarantees,
+        ...quote,
+        expiresAt: guarantees.expiresAt,
+        amountOut: request.amountOut,
+        minAmountOut: request.amountOut,
+      })
+    },
+    async submit({ quote, request }) {
+      request.signal.throwIfAborted()
+      const providerQuote = quote.data as RelayApiQuote
+      validateProviderQuote(providerQuote, request)
+      return options.submit(providerQuote, request)
+    },
+    status(operation: RelayOperation, context) {
+      return options.status(operation, context)
+    },
+  })
+}
+
 /**
  * Creates the Relay Protocol route for `relayFund`.
  *
@@ -67,43 +110,12 @@ export type RelayProtocolOptions = Readonly<{
  * callback keeps wallet and service trust, signing, and terminal status confirmation explicit.
  */
 export function relayProtocol(options: RelayProtocolOptions): RelayRoute {
-  const fetchQuote = options.fetch ?? globalThis.fetch
-  const url = (options.url ?? 'https://api.relay.link').replace(/\/$/, '')
   const providerQuotes = new WeakMap<RelayQuote, RelayApiQuote>()
   return Object.freeze({
     name: 'relay-protocol',
     async quote(request) {
-      const response = await fetchQuote(`${url}/quote/v2`, {
-        body: JSON.stringify({
-          amount: request.amountOut.toString(),
-          destinationChainId: request.to.chainId,
-          destinationCurrency: request.to.asset,
-          enableTrueExactOutput: true,
-          originChainId: request.from.chainId,
-          originCurrency: request.from.asset,
-          recipient: request.to.account,
-          refundTo: request.from.account,
-          slippageTolerance: request.maxSlippageBps.toString(),
-          tradeType: 'EXACT_OUTPUT',
-          user: request.from.account,
-        }),
-        headers: { 'content-type': 'application/json' },
-        method: 'POST',
-        signal: request.signal,
-      })
-      if (!response.ok)
-        throw new FundingError(`Relay Protocol quote request failed with HTTP ${response.status}`)
-      const providerQuote = immutableSnapshot((await response.json()) as RelayApiQuote)
-      const amountIn = validateProviderQuote(providerQuote, request)
-      const reference = providerQuote.steps?.find((step) => step.requestId)?.requestId
-      if (!reference) throw new FundingError('Relay Protocol quote has no request ID')
-      const quote = Object.freeze({
-        amountIn,
-        data: providerQuote,
-        expiresAt: request.deadline,
-        reference,
-      })
-      providerQuotes.set(quote, providerQuote)
+      const quote = await fetchRelayQuote(options, request)
+      providerQuotes.set(quote, quote.data as RelayApiQuote)
       return quote
     },
     async execute({ quote, request }) {
@@ -122,6 +134,44 @@ export function relayProtocol(options: RelayProtocolOptions): RelayRoute {
         status: 'confirmed' as const,
       })
     },
+  })
+}
+
+async function fetchRelayQuote(
+  options: Pick<RelayProtocolOptions, 'fetch' | 'url'>,
+  request: RelayRequest,
+): Promise<RelayQuote> {
+  const fetchQuote = options.fetch ?? globalThis.fetch
+  const url = (options.url ?? 'https://api.relay.link').replace(/\/$/, '')
+  const response = await fetchQuote(`${url}/quote/v2`, {
+    body: JSON.stringify({
+      amount: request.amountOut.toString(),
+      destinationChainId: request.to.chainId,
+      destinationCurrency: request.to.asset,
+      enableTrueExactOutput: true,
+      originChainId: request.from.chainId,
+      originCurrency: request.from.asset,
+      recipient: request.to.account,
+      refundTo: request.from.account,
+      slippageTolerance: request.maxSlippageBps.toString(),
+      tradeType: 'EXACT_OUTPUT',
+      user: request.from.account,
+    }),
+    headers: { 'content-type': 'application/json' },
+    method: 'POST',
+    signal: request.signal,
+  })
+  if (!response.ok)
+    throw new FundingError(`Relay Protocol quote request failed with HTTP ${response.status}`)
+  const providerQuote = immutableSnapshot((await response.json()) as RelayApiQuote)
+  const amountIn = validateProviderQuote(providerQuote, request)
+  const reference = providerQuote.steps?.find((step) => step.requestId)?.requestId
+  if (!reference) throw new FundingError('Relay Protocol quote has no request ID')
+  return Object.freeze({
+    amountIn,
+    data: providerQuote,
+    expiresAt: request.deadline,
+    reference,
   })
 }
 
