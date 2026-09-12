@@ -13,12 +13,13 @@ Creates a paid Fetch function from an existing official `x402Client`.
 import { x402Fetch } from 'machine-fetch/x402'
 
 const fetchPaid = x402Fetch(x402, {
+  fetch: customFetch,
   funders, // [!code hl]
   policy: { maxPayment: 100_000n }, // [!code hl]
 })
 ```
 
-`X402FetchOptions` contains machine-fetch `funders`, `policy`, and `onEvent`.
+`X402FetchOptions` contains machine-fetch `funders`, `policy`, `onEvent`, and an optional `fetch` transport used for initial requests and paid retries.
 
 ## `fromX402`
 
@@ -36,7 +37,7 @@ const fetchPaid = machineFetch({
 fetchPaid.dispose() // [!code hl]
 ```
 
-Only one active machine-fetch binding is allowed per x402 client. Call `fetchPaid.dispose()` before rebinding it.
+Only one active machine-fetch binding is allowed per x402 client. Call `fetchPaid.dispose()` before rebinding it, after pending requests finish. Never reuse a disposed wrapper.
 
 ## `x402Requirement`
 
@@ -48,3 +49,9 @@ An x402 funder may acquire funds, but it cannot provide credential context. Retu
 
 - `FromX402Options` accepts an optional raw Fetch implementation.
 - `X402FetchOptions` contains core machine-fetch options except `payment`.
+
+## Typed errors
+
+Preparation errors retain their identity through Fetch rejection. Catch `RelayReconciliationError`
+and reconcile its `operationId` before retrying. The hook throws before credential creation and
+outside upstream credential recovery. Non-Error failures become generic errors.

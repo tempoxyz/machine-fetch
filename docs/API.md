@@ -140,12 +140,19 @@ Funders are tried in order. `resolve` returns `undefined` when unsupported. A
 funder without `resolve` is a catch-all. `prepare` may acquire funds and/or return
 protocol-specific credential context.
 
-### `plan(requirement, options)` / `runPlan(plan)`
+### `plan(requirement, options?)` / `runPlan(plan)`
 
 `plan` resolves metadata, chooses at most one funder, and enforces policy without
 moving funds. Resolution may add missing currency and decimals or enrich metadata, but cannot change
 the selected protocol, method, intent, network, asset, amount, recipient, resource, or existing
 currency metadata. The returned requirement, policy, and plan are immutable snapshots.
+The options object and its `policy` may be omitted. Options accept partial `PaymentPolicy` values
+and `funders?: readonly Funder[]`; defaults are resolved internally.
+
+```ts
+const paymentPlan = await plan(requirement, { policy: { maxPayment: 100_000n } })
+```
+
 `runPlan(plan, { signal? }?)` performs the selected plan. `BeforePayment` also accepts an
 optional second argument `{ signal? }`, which adapters use to forward request cancellation.
 `machineFetch` composes both; they are exported for adapters and callers that need an inspectable
@@ -173,6 +180,11 @@ type MachineFetchEvent =
 
 `MachineFetchError`, `PaymentPolicyError`, `FundingError`, `NoRouteError`,
 `InsufficientFundsError`, and `RelayReconciliationError`.
+
+Mppx and official x402 Fetch wrappers preserve preparation `Error` instances, including the
+`operationId` on `RelayReconciliationError`. Non-Error failures become a generic `Error`.
+The x402 hook throws before signing and outside upstream credential recovery, so recovery hooks
+cannot bypass rejected preparation. See [client integrations](./INTEGRATIONS.md) for typed handling.
 
 `NoRouteError.cause` preserves a sole route quote failure or aggregates multiple failures.
 `RelayReconciliationError` exposes the stable `operationId` and preserves the underlying `cause`
@@ -254,7 +266,8 @@ Also exported: `MppxExtension` and `MppxExtensionOptions`.
 ### `x402Fetch(client, options?)`
 
 Creates a paid Fetch function directly from an existing official x402 client. It accepts `policy`,
-`funders`, and `onEvent`.
+`funders`, `onEvent`, and `fetch`. The optional `fetch` transport is used for the initial request and
+paid retry, and exposed unchanged as `raw`.
 
 ```ts
 const fetchPaid = x402Fetch(x402, { policy: { maxPayment: 100_000n } })
@@ -335,7 +348,7 @@ corresponding Viem token definition for `evmFund`. The subpath also exports `Evm
 Returns a `Funder` for Mppx's atomic canonical Tempo stablecoin DEX. It supports Tempo
 mainnet MPP payments in canonical pathUSD and Tempo USDC, uses those tokens as default funding
 inputs, and converts machine-fetch `maxSlippageBps` into Mppx auto-swap context. `inputs`
-prepends explicit source tokens such as OUSD; `outputs` replaces the requested-token allowlist.
+replaces default funding inputs with explicit tokens such as OUSD; `outputs` replaces the requested-token allowlist.
 The subpath also exports `TempoDexOptions`.
 
 ## `machine-fetch/relay`

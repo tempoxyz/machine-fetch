@@ -1,42 +1,19 @@
 import { mppxFetch } from 'machine-fetch/mppx'
-import { evm } from 'mppx/client'
-import { createPublicClient, erc20Abi, getAddress, http } from 'viem'
-import { privateKeyToAccount } from 'viem/accounts'
-import { base } from 'viem/chains'
-import { usdc } from 'viem/tokens'
-import { type TempoBaseRelay, tempoOusdToBaseUsdc } from './tempo-base-relay.js'
+import type { evm } from 'mppx/client'
+import { type TempoBaseRelaySourceOptions, tempoOusdToBaseUsdc } from './tempo-base-relay.js'
 
-const account = privateKeyToAccount(process.env.EVM_PRIVATE_KEY as `0x${string}`)
-const ousdAddress = process.env.TEMPO_OUSD_ADDRESS
-if (!ousdAddress) throw new Error('TEMPO_OUSD_ADDRESS is required')
-const baseUsdc = usdc.addresses[base.id]
-if (!baseUsdc) throw new Error('Base USDC is not defined')
-
-// Construct this with the trusted relay route selected by your application.
-declare const relay: TempoBaseRelay
-const baseClient = createPublicClient({ chain: base, transport: http() })
-const source = tempoOusdToBaseUsdc({
-  relay,
-  ousd: getAddress(ousdAddress),
-  sourceAccount: account.address,
-  destinationAccount: account.address,
-  readBaseUsdcBalance: (owner) =>
-    baseClient.readContract({
-      address: baseUsdc,
-      abi: erc20Abi,
-      functionName: 'balanceOf',
-      args: [owner],
-    }),
-})
-
-const fetchPaid = mppxFetch({
-  methods: [evm({ account })],
-  funders: [source],
-  policy: {
-    maxPayment: { amount: '0.25', currency: 'USD' },
-    maxSlippageBps: 50,
-    deadlineSeconds: 20,
-  },
-})
-
-await fetchPaid('https://api.example.com/base-usdc-resource')
+/** Creates Mppx's x402 transport; funding.destinationAccount must match the method's payer. */
+export function createCrossChainMppxFetch(
+  method: ReturnType<typeof evm>,
+  funding: TempoBaseRelaySourceOptions,
+) {
+  return mppxFetch({
+    methods: [method],
+    funders: [tempoOusdToBaseUsdc(funding)],
+    policy: {
+      maxPayment: { amount: '0.25', currency: 'USD' },
+      maxSlippageBps: 50,
+      deadlineSeconds: 20,
+    },
+  })
+}

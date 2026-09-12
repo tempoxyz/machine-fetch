@@ -136,7 +136,7 @@ const fetchPaid = mppxFetch({
 `inputs` makes OUSD the preferred funding asset. Mppx checks the requested TIP-20 balance first;
 when it is short, it quotes the exact output on Tempo's stablecoin DEX and batches approval, swap,
 and payment in one transaction. The route derives Mppx slippage from `maxSlippageBps`, so there is
-one policy value. With no `inputs`, canonical pathUSD and Tempo USDC are used.
+one policy value. `inputs` replaces the input allowlist. With no `inputs`, canonical pathUSD and Tempo USDC are used.
 
 For non-Tempo EVM clients, acquisition can instead be a separate pre-funding transaction:
 
@@ -194,7 +194,7 @@ The returned funder also offers explicit `ensureBalance({ minimum, target, opera
 top-ups. See the [resumable funding API](./docs/API.md#resumable-routes-and-funding-budgets) for
 the complete contracts and compatibility requirements.
 
-See the complete flows for an [existing x402 client](./examples/cross-chain-x402.ts) and an
+See the dependency-injected factories for an [existing x402 client](./examples/cross-chain-x402.ts) and an
 [Mppx client speaking x402](./examples/cross-chain-mppx.ts).
 
 The same source can extend Mppx's existing curl-like CLI; `machine-fetch` does not add another
@@ -221,12 +221,18 @@ Mppx keeps challenge selection, accounts, signing, sessions, output, and exit be
 extension applies machine-fetch policy and prepares Base USDC immediately before Mppx signs the
 x402 credential. Existing object credential context is preserved and merged with any context from
 the funder. Use `compose` when a payment method needs custom composition.
-See the [complete Tempo OUSD configuration](./examples/mppx-cross-chain.config.ts).
+See the [Tempo OUSD configuration factory](./examples/mppx-cross-chain.config.ts).
 
 ## Examples
 
+Start with the [client integration guide](./docs/INTEGRATIONS.md) for transport injection, typed
+errors, lifecycle handling, and cross-chain composition. Cross-chain and custom funding examples
+export factories that accept your trusted wallet/provider dependencies.
+
+
 | Example | Purpose |
 | --- | --- |
+| [`client-transport.ts`](./examples/client-transport.ts) | Inject a Fetch transport into an existing x402 client |
 | [`tempo-autoswap.ts`](./examples/tempo-autoswap.ts) | Atomic OUSD-to-payment-token swap on Tempo |
 | [`mppx-x402.ts`](./examples/mppx-x402.ts) | OUSD-funded Tempo MPP plus x402 in one Mppx client |
 | [`existing-x402.ts`](./examples/existing-x402.ts) | Wrap an official x402 client |

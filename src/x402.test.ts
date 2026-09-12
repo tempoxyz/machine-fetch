@@ -1,6 +1,8 @@
 import { type PaymentCreationContext, x402Client } from '@x402/core/client'
 import { encodePaymentRequiredHeader } from '@x402/core/http'
+import type { SchemeNetworkClient } from '@x402/core/types'
 import { describe, expect, test, vi } from 'vitest'
+import { PaymentPolicyError, RelayReconciliationError } from './errors.js'
 import { fromX402, x402Fetch, x402Requirement } from './x402.js'
 
 const context = {
@@ -48,6 +50,16 @@ describe('x402Requirement', () => {
 })
 
 describe('fromX402', () => {
+  test('passes an injected transport through the convenience wrapper', async () => {
+    const fake = fakeClient()
+    const transport = vi.fn(async () => new Response('free'))
+    const fetch = x402Fetch(fake.client, { fetch: transport })
+    expect(fetch.raw).toBe(transport)
+    expect(await (await fetch('https://api.example.com')).text()).toBe('free')
+    expect(transport).toHaveBeenCalledOnce()
+    fetch.dispose()
+  })
+
   test('propagates a malformed client error without running funding', async () => {
     const prepare = vi.fn()
     const bound = fromX402(fakeClient().client, {
@@ -203,10 +215,7 @@ describe('fromX402', () => {
       },
     })
 
-    await expect(fake.hook()?.(context)).resolves.toEqual({
-      abort: true,
-      reason: 'blocked by policy',
-    })
+    await expect(fake.hook()?.(context)).rejects.toThrow('blocked by policy')
   })
 
   test('rejects unsupported credential context', async () => {
@@ -215,10 +224,9 @@ describe('fromX402', () => {
       beforePayment: () => ({ context: { unsupported: true } }),
     })
 
-    await expect(fake.hook()?.(context)).resolves.toEqual({
-      abort: true,
-      reason: 'x402 funders cannot provide credential context',
-    })
+    await expect(fake.hook()?.(context)).rejects.toThrow(
+      'x402 funders cannot provide credential context',
+    )
   })
 
   test('binds once, disposes, and reuses one client hook', async () => {
@@ -245,9 +253,9 @@ describe('fromX402', () => {
   })
 
   test.each([
-    [new Error('x'.repeat(250)), 'x'.repeat(200)],
+    [new Error('x'.repeat(250)), 'x'.repeat(250)],
     ['not an error', 'Payment preparation failed'],
-  ])('returns a bounded safe abort reason', async (failure, reason) => {
+  ])('preserves Error messages and normalizes non-Error failures', async (failure, reason) => {
     const fake = fakeClient()
     fromX402(fake.client, { fetch: async () => new Response() }).bind({
       beforePayment: () => {
@@ -255,6 +263,83 @@ describe('fromX402', () => {
       },
     })
 
-    await expect(fake.hook()?.(context)).resolves.toEqual({ abort: true, reason })
+    await expect(fake.hook()?.(context)).rejects.toThrow(reason)
   })
+})
+
+describe('x402 structured preparation failures', () => {
+  test('preserves concurrent error identities without invoking recovery or signing', async () => {
+    const failures = [
+      new PaymentPolicyError('blocked'),
+      new RelayReconciliationError('operation-2'),
+    ]
+    const createPaymentPayload = vi.fn<SchemeNetworkClient['createPaymentPayload']>()
+    const recover = vi.fn(async () => undefined)
+    const client = x402Client.fromConfig({
+      schemes: [{ network: 'eip155:8453', client: { scheme: 'exact', createPaymentPayload } }],
+      spendControls: false,
+    })
+    client.onPaymentCreationFailure(recover)
+    const transport = vi.fn<typeof globalThis.fetch>(async (input) => {
+      const resource = { url: input instanceof Request ? input.url : String(input) }
+      return new Response(null, {
+        status: 402,
+        headers: {
+          'payment-required': encodePaymentRequiredHeader({
+            x402Version: 2,
+            resource,
+            accepts: [
+              {
+                amount: '100',
+                extra: {},
+                asset: '0x0000000000000000000000000000000000000001',
+                network: 'eip155:8453',
+                scheme: 'exact',
+                maxTimeoutSeconds: 60,
+                payTo: '0x0000000000000000000000000000000000000002',
+              },
+            ],
+          }),
+        },
+      })
+    })
+    const fetch = x402Fetch(client, {
+      fetch: transport,
+      funders: [
+        {
+          name: 'failure',
+          async prepare(requirement) {
+            if (requirement.resource?.endsWith('/0')) {
+              throw failures[0]
+            }
+            throw failures[1]
+          },
+        },
+      ],
+    })
+    const results = await Promise.allSettled([
+      fetch('https://api.example.com/0'),
+      fetch('https://api.example.com/1'),
+    ])
+    results.forEach((result, index) => {
+      expect(result.status).toBe('rejected')
+      if (result.status === 'rejected') expect(result.reason).toBe(failures[index])
+    })
+    expect(failures[1]).toHaveProperty('operationId', 'operation-2')
+    expect(transport).toHaveBeenCalledTimes(2)
+    expect(createPaymentPayload).not.toHaveBeenCalled()
+    expect(recover).not.toHaveBeenCalled()
+    fetch.dispose()
+  })
+})
+
+test('preserves transport failures before credential creation', async () => {
+  const failure = new Error('transport unavailable')
+  const fetch = x402Fetch(fakeClient().client, {
+    fetch: async () => {
+      throw failure
+    },
+  })
+  await expect(fetch('https://api.example.com')).rejects.toBe(failure)
+  fetch.dispose()
 })

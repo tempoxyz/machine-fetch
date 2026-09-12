@@ -1,0 +1,115 @@
+# Client integrations
+
+Create one paid Fetch wrapper per configured client. Pass it anywhere a client accepts
+`typeof globalThis.fetch`; free endpoints retain ordinary Fetch behavior. The examples below
+assume your application has already configured its signer and trusted payment client.
+
+## Existing x402 client and custom transport
+
+```ts
+import { x402Fetch } from 'machine-fetch/x402'
+
+const fetchPaid = x402Fetch(x402, {
+  fetch: instrumentedFetch,
+  policy: { maxPayment: 100_000n },
+})
+
+try {
+  const response = await fetchPaid('https://api.example.com/data')
+  if (!response.ok) throw new Error(`HTTP ${response.status}`)
+  const data = await response.json()
+} finally {
+  fetchPaid.dispose()
+}
+```
+
+`instrumentedFetch` is your Fetch-compatible transport. Omit `fetch` to use global Fetch.
+The ceiling is in the selected asset's atomic units; it is not a universal dollar limit.
+For a long-lived service, dispose during shutdown after pending requests finish. One active
+wrapper is allowed per x402 client. Never reuse a disposed wrapper.
+
+[Typed factory](../examples/client-transport.ts).
+
+## Tempo Mppx with one slippage policy
+
+```ts
+import { mppxFetch } from 'machine-fetch/mppx'
+import { tempoDex } from 'machine-fetch/tempo'
+import { tempo } from 'mppx/client'
+
+const fetchPaid = mppxFetch({
+  methods: [tempo({ account })],
+  funders: [tempoDex({ inputs: [ousd] })],
+  policy: {
+    maxPayment: { amount: '0.25', currency: 'USD' },
+    maxSlippageBps: 50,
+  },
+})
+
+const response = await fetchPaid('https://api.example.com/data')
+```
+
+`inputs` replaces the default input tokens. The funder resolves trusted USD metadata for eligible
+Tempo tokens and supplies policy-derived swap context. Mppx handles the atomic swap and payment.
+A display-value ceiling fails closed when the selected payment lacks currency or decimal metadata.
+
+For an existing Mppx client, use `machineFetch({ client: fromMppx(client, options), policy })`.
+Re-supply create-time settings in `options`; original event listeners are not transferred.
+
+[Complete signer setup](../examples/tempo-autoswap.ts).
+
+## Cross-chain funding
+
+```ts
+import { baseUsdc, tempoOusd } from 'machine-fetch/presets'
+import { relayFund } from 'machine-fetch/relay'
+import { relayProtocol } from 'machine-fetch/relay/protocol'
+import { x402Fetch } from 'machine-fetch/x402'
+
+const fetchPaid = x402Fetch(x402, {
+  funders: [relayFund({
+    from: tempoOusd({ account: tempoAccount.address, asset: ousd }),
+    to: baseUsdc(baseAccount.address),
+    routes: [relayProtocol({ execute: executeQuoteAndWait })],
+    balance: readDestinationBalance,
+  })],
+  policy: {
+    maxPayment: { amount: '0.25', currency: 'USD' },
+    maxSlippageBps: 50,
+  },
+})
+```
+
+The application's `executeQuoteAndWait` validates and signs trusted provider steps, then waits for
+terminal success. `readDestinationBalance` independently reads atomic USDC balance on Base. The
+x402 payer must match `baseAccount`. Funding orchestration, shortfall calculations, quote selection,
+deadlines, and post-balance verification are provided by `relayFund`.
+
+Factories for [x402](../examples/cross-chain-x402.ts), [Mppx](../examples/cross-chain-mppx.ts), and
+[Mppx CLI config](../examples/mppx-cross-chain.config.ts) accept these dependencies as arguments.
+The CLI factory's result should be the default export of your config file; it requires an upstream
+Mppx CLI version supporting extensions, beyond the installed direct-client baseline of 0.9.1.
+
+## Typed failures
+
+```ts
+import { PaymentPolicyError, RelayReconciliationError } from 'machine-fetch'
+
+try {
+  await fetchPaid('https://api.example.com/data')
+} catch (error) {
+  if (error instanceof RelayReconciliationError) {
+    await reconcileOperation(error.operationId)
+  } else if (error instanceof PaymentPolicyError) {
+    // Surface the rejected payment to the application without retrying it.
+    throw error
+  } else {
+    throw error
+  }
+}
+```
+
+`reconcileOperation` is application-owned durable reconciliation. Do not submit another funding
+operation merely because a request failed: a timed-out relay may already have moved funds.
+Both adapters preserve typed preparation errors. Error messages and event metadata may contain
+upstream data; keep credentials and unbounded upstream errors out of logs.

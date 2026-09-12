@@ -6,8 +6,9 @@ import type { Address } from 'viem'
 import { base, tempo } from 'viem/chains'
 import { usdc } from 'viem/tokens'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { type TempoBaseRelay, tempoOusdToBaseUsdc } from '../examples/tempo-base-relay.js'
+import { tempoOusdToBaseUsdc } from '../examples/tempo-base-relay.js'
 import { mppxFetch } from './mppx.js'
+import type { RelayRequest } from './relay.js'
 
 const servers: Server[] = []
 
@@ -109,13 +110,13 @@ describe('Mppx live HTTP integration', () => {
 
   test('speaks Base x402 through Mppx after relaying Tempo OUSD', async () => {
     let requests = 0
-    let baseUsdcBalance = 0n
+    let baseUsdccBalance = 0n
     let tempoOusdBalance = 101n
     const steps: string[] = []
     const payer = '0x0000000000000000000000000000000000000004' as Address
     const ousd = '0x0000000000000000000000000000000000000003' as Address
-    const baseUsdc = usdc.addresses[base.id]
-    if (!baseUsdc) throw new Error('Base USDC is not defined')
+    const baseUsdcc = usdc.addresses[base.id]
+    if (!baseUsdcc) throw new Error('Base USDC is not defined')
     const { origin } = await listen((request, response) => {
       requests++
       if (request.headers[X402.paymentSignatureHeader.toLowerCase()]) {
@@ -126,7 +127,7 @@ describe('Mppx live HTTP integration', () => {
         accepts: [
           {
             amount: '100',
-            asset: baseUsdc,
+            asset: baseUsdcc,
             maxTimeoutSeconds: 60,
             network: `eip155:${base.id}`,
             payTo: '0x0000000000000000000000000000000000000002',
@@ -143,30 +144,43 @@ describe('Mppx live HTTP integration', () => {
         .end()
     })
     const requirements: string[] = []
-    const fundExactOutput = vi.fn<TempoBaseRelay['fundExactOutput']>(async (request) => {
+    const fundExactOutput = vi.fn<
+      (request: RelayRequest) => Promise<{ amountIn: bigint; reference: string }>
+    >(async (request) => {
       steps.push('relay')
       expect(request).toMatchObject({
-        source: { network: `eip155:${tempo.id}`, asset: ousd, account: payer },
-        destination: {
+        from: { network: `eip155:${tempo.id}`, asset: ousd, account: payer },
+        to: {
           network: `eip155:${base.id}`,
-          asset: baseUsdc,
+          asset: baseUsdcc,
           account: payer,
         },
         amountOut: 100n,
       })
       if (tempoOusdBalance < 101n) throw new Error('Tempo OUSD balance is insufficient')
       tempoOusdBalance -= 101n
-      baseUsdcBalance += request.amountOut
+      baseUsdccBalance += request.amountOut
       return { amountIn: 101n, reference: 'base-fill-1' }
     })
     const source = tempoOusdToBaseUsdc({
-      relay: { name: 'tempo-base-relay', fundExactOutput },
+      relay: {
+        name: 'tempo-base-relay',
+        quote: (_request) => ({
+          amountIn: 101n,
+
+          reference: 'quote-1',
+        }),
+        execute: async ({ request }) => ({
+          reference: (await fundExactOutput(request)).reference,
+          status: 'confirmed',
+        }),
+      },
       ousd,
       sourceAccount: payer,
       destinationAccount: payer,
       readBaseUsdcBalance: async () => {
-        steps.push(`balance:${baseUsdcBalance}`)
-        return baseUsdcBalance
+        steps.push(`balance:${baseUsdccBalance}`)
+        return baseUsdccBalance
       },
     })
     const fetch = mppxFetch({

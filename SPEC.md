@@ -213,7 +213,9 @@ type PaymentPlan =
 
 `plan` resolves funders, selects exactly one, validates the normalized requirement,
 and applies policy without moving funds. `prepare` performs the selected plan's funding
-work. The explicit union prevents direct payments from carrying an executable funder.
+work. The options object is optional and accepts `policy?: PaymentPolicy` plus
+`funders?: readonly Funder[]`. Partial policy values receive the standard defaults internally.
+The explicit union prevents direct payments from carrying an executable funder.
 
 ### `FundingReceipt`
 
@@ -326,6 +328,7 @@ public x402 schema before normalization.
 ### Official x402 client
 
 `x402Fetch(client, options?)` creates a paid Fetch function from an existing official x402 client.
+Its optional `fetch` transport is used for initial requests and paid retries and exposed as `raw`.
 `fromX402(client, options?)` exposes that client as a `PaymentClient` for the core constructor.
 
 ```ts
@@ -360,7 +363,7 @@ const fetchPaid = mppxFetch({
 The funder supplies Mppx credential context immediately before signing. `maxSlippageBps` is
 converted to Mppx's percent unit, so machine-fetch policy is authoritative even when the method has
 its own auto-swap configuration. The default input and output allowlist is canonical pathUSD and
-Tempo USDC. Applications add OUSD or another trusted TIP-20 through `inputs`.
+Tempo USDC. Supplying `inputs` replaces the default funding inputs, for example with OUSD.
 
 ### Viem-backed EVM funding
 
@@ -563,6 +566,10 @@ MachineFetchError
   exposes the stable operation ID and preserves the underlying cause for diagnostics.
 
 Protocol-client and route errors may propagate unchanged when they are already `Error` values.
+Both Mppx and official x402 preserve preparation Error identity, including typed reconciliation
+errors and their operation IDs. The x402 pre-credential hook throws outside upstream credential
+recovery, preventing recovery hooks from bypassing preparation failures. Capture of the original
+error is request-local and preserves the existing serialization of credential creation and signals.
 Non-Error preparation failures are replaced with a bounded generic error.
 
 ## Invariants

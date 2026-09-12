@@ -34,6 +34,6 @@ type TempoDexOptions = Readonly<{
 }>
 ```
 
-`inputs` prepends source tokens to the canonical pathUSD and Tempo USDC defaults.
+`inputs` replaces the canonical pathUSD and Tempo USDC funding defaults with the supplied tokens.
 `outputs` replaces the requested-token allowlist. With no options, both canonical assets are
 accepted and considered for funding.

@@ -75,7 +75,10 @@ export function mppxFetch<
   })
 }
 
-/** Adapts an existing Mppx client without replacing its methods, transport, or raw fetch. */
+/**
+ * Adapts an existing Mppx client, reusing its methods, transport, and raw fetch.
+ * Re-supply create-time settings in options; original event listeners are not transferred.
+ */
 export function fromMppx<
   const methods extends Mppx.Methods,
   const transport extends Transport.AnyTransport,
