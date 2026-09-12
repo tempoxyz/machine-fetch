@@ -143,6 +143,7 @@ type PaymentClient = {
 
 type BeforePayment = (
   requirement: PaymentRequirement,
+  context?: { signal?: AbortSignal },
 ) => PaymentPreparation | undefined | Promise<PaymentPreparation | undefined>
 
 type BoundPaymentClient = {
@@ -175,6 +176,7 @@ type Funder = {
 
 type FundContext = {
   policy: ResolvedPaymentPolicy
+  signal?: AbortSignal
 }
 
 type PaymentPreparation = {
@@ -257,6 +259,7 @@ Observer failures are ignored. An `onEvent` callback cannot change payment contr
 ```ts
 type PaymentPolicy = {
   maxPayment?: bigint | { amount: string; currency: string }
+  maxFundingSpend?: readonly { network: string; asset: string; amount: bigint }[]
   sameCurrencyOnly?: boolean
   maxSlippageBps?: number
   deadlineSeconds?: number
@@ -435,7 +438,67 @@ application-supplied callback owns wallet validation, signing, step submission, 
 confirmation, preserving explicit Relay service trust. Any execution error is ambiguous and exposes a
 stable operation ID that must be reconciled before retrying.
 
-### EVM route contract
+### Resumable relay funding
+
+`relayFund` also accepts `ResumableRelayRoute`: `quote`, `submit`, and `status` instead of
+`quote` and `execute`. Existing `RelayRoute` implementations remain supported. Resumable routes
+require an application-owned durable `RelayOperationStore` and stable `id` callback.
+
+`GuaranteedRelayQuote` requires `amountOut`, `minAmountOut`, `maxAmountIn`, `expiresAt`, and
+complete itemized `fees`. Minimum delivery must cover the requested shortfall; overdelivery is
+allowed. Maximum input cannot exceed the quoted input plus policy slippage. Each fee identifies
+its network, asset, maximum atomic amount, kind (`provider` or `gas`), and whether it is already
+included in `maxAmountIn`. The route must validate these guarantees against executable actions.
+
+`maxFundingSpend` caps the maximum debit in each asset for one funding operation. The input
+maximum and all additional fees are summed per network/asset; included fees are not added twice.
+Every debited asset needs a ceiling. No exchange rate or gas price is inferred. Quotes missing
+accounting are ineligible when a cap is configured. The core rejects capped funding through a
+funder that does not declare `supportsFundingSpend: true`; custom funders making that declaration
+must enforce the limits. The existing EVM and Tempo DEX funders reject this policy because their
+contracts cannot currently bound all gas fees. Payment-only `maxPayment` remains independent.
+
+Before submitting, the orchestrator atomically claims and persists the operation ID, route,
+funding intent, request, and validated quote. Only the successful claimant may submit. It saves
+the returned provider reference even if cancellation arrived during submission. On retry, an
+existing operation is reconciled before checking balance or requesting quotes; reuse for a
+different intent or account is rejected. A lost claim never authorizes another submission.
+
+`status` returns `pending`, `completed`, `refunded`, or `actionRequired`. Only `completed` followed
+by an independent destination balance check allows payment. Pending operations are polled until
+the local deadline or cancellation. All ambiguous outcomes preserve `RelayReconciliationError`.
+Recovery must work using the operation ID and saved quote even when no submission reference was
+saved. Providers unable to recover that identity require operator reconciliation, never blind
+resubmission. This is not an exactly-once guarantee from an arbitrary external provider.
+
+`relayFund(...).ensureBalance({ minimum, target, operationId, policy?, signal? })` explicitly
+replenishes the configured `to` account. With no existing operation and a balance at least
+`minimum`, it does nothing. Otherwise it obtains the shortfall to `target`, using the same
+funding machinery and an independent policy. Callers schedule it; the library starts no background
+worker. Reuse its ID for recovery only; each new replenishment needs a new ID. Limits apply per
+operation, not as a cumulative wallet budget. Separate operations do not reserve wallet balances.
+
+`resumableRelayProtocol` provides Relay v2 quoting with required application callbacks for
+`guarantees`, `submit`, and `status`. The guarantees callback bounds wallet-side gas, approvals,
+input spend, and executable expiry; the library does not invent those values from a quote estimate.
+Signing and provider status verification remain application responsibilities. The existing
+`relayProtocol({ execute })` retains its in-memory legacy contract.
+
+### Cancellation
+
+`BeforePayment` accepts an optional request context containing `signal`, passed into `runPlan`
+and `FundContext`. Mppx uses request-local challenge hooks. The x402 adapter serializes credential
+creation for its shared client to associate hooks with the correct request; HTTP requests remain
+concurrent. Avoid independently invoking credential creation on that client while it is bound.
+CLI extensions forward a signal when supplied by their host.
+
+The pipeline checks cancellation before funding and before returning for signing. Relay funding
+stops waiting and aborts active quote/status work; queued work checks cancellation before submission.
+EVM quote signals are linked to request cancellation and EVM execution receives an optional signal.
+Custom funders/executors must honor the signal before each external submission. Aborting cannot
+reverse a submitted transaction; durable operations remain available for reconciliation.
+
+### EVM route shape
 
 ```ts
 type EvmRoute = {

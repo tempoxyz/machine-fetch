@@ -22,9 +22,18 @@ export type Money = Readonly<{
   currency: string
 }>
 
+/** An asset-denominated maximum debit, including any gas paid in that asset. */
+export type FundingSpend = Readonly<{
+  network: string
+  asset: string
+  amount: bigint
+}>
+
 /** Safety policy applied before any payment credential is created. */
 export type PaymentPolicy = Readonly<{
   maxPayment?: bigint | Money
+  /** Per-funding-operation ceilings; every debited asset needs a limit. */
+  maxFundingSpend?: readonly FundingSpend[]
   sameCurrencyOnly?: boolean
   maxSlippageBps?: number
   deadlineSeconds?: number
@@ -33,6 +42,7 @@ export type PaymentPolicy = Readonly<{
 /** Fully resolved policy passed to funders. */
 export type ResolvedPaymentPolicy = Readonly<{
   maxPayment?: bigint | Money
+  maxFundingSpend?: readonly FundingSpend[]
   sameCurrencyOnly: boolean
   maxSlippageBps: number
   deadlineSeconds: number
@@ -59,11 +69,14 @@ export type PaymentPreparation = Readonly<{
 /** Context available while a funder prepares funds. */
 export type FundContext = Readonly<{
   policy: ResolvedPaymentPolicy
+  signal?: AbortSignal
 }>
 
 /** Resolves payment metadata and makes the requested asset available. */
 export type Funder = Readonly<{
   name: string
+  /** Declares that preparation enforces every configured funding spend ceiling. */
+  supportsFundingSpend?: true
   resolve?(requirement: PaymentRequirement): MaybePromise<PaymentRequirement | undefined>
   prepare(
     requirement: PaymentRequirement,
@@ -88,6 +101,7 @@ export type PaymentPlan =
 /** Hook called immediately before a protocol client creates a credential. */
 export type BeforePayment = (
   requirement: PaymentRequirement,
+  context?: Readonly<{ signal?: AbortSignal }>,
 ) => MaybePromise<PaymentPreparation | undefined>
 
 /** A payment client bound to machine-fetch's pre-payment hook. */

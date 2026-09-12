@@ -1,5 +1,6 @@
 import { type Address, getAddress, isAddress } from 'viem'
 import { tempo } from 'viem/chains'
+import { FundingError } from '../errors.js'
 import type { Funder } from '../types.js'
 
 const pathUsd = '0x20c0000000000000000000000000000000000000' as Address
@@ -45,7 +46,10 @@ export function tempoDex(options: TempoDexOptions = {}): Funder {
         decimals: 6,
       })
     },
-    prepare(_requirement, { policy }) {
+    prepare(_requirement, { policy, signal }) {
+      signal?.throwIfAborted()
+      if (policy.maxFundingSpend)
+        throw new FundingError('Tempo DEX funder does not support maxFundingSpend')
       return Object.freeze({
         context: Object.freeze({
           autoSwap: Object.freeze({

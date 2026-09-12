@@ -187,6 +187,13 @@ retrying. `execute` is deliberately required because it controls
 wallet signing, step submission, and terminal status confirmation; it is the application's explicit
 Relay Protocol trust boundary.
 
+For transfers that must survive process restarts, use `resumableRelayProtocol` with a durable
+operation store, a stable operation ID, and separate submission/status callbacks. Add
+`policy.maxFundingSpend` to cap source spend and gas independently of the API payment price.
+The returned funder also offers explicit `ensureBalance({ minimum, target, operationId, policy })`
+top-ups. See the [resumable funding API](./docs/API.md#resumable-routes-and-funding-budgets) for
+the complete contracts and compatibility requirements.
+
 See the complete flows for an [existing x402 client](./examples/cross-chain-x402.ts) and an
 [Mppx client speaking x402](./examples/cross-chain-mppx.ts).
 

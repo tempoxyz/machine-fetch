@@ -3,7 +3,12 @@ import { describe, expect, test, vi } from 'vitest'
 import { FundingError } from '../errors.js'
 import { baseUsdc, tempoOusd } from '../presets.js'
 import type { RelayRequest } from '../relay.js'
-import { type RelayApiQuote, type RelayProtocolOptions, relayProtocol } from './relay-protocol.js'
+import {
+  type RelayApiQuote,
+  type RelayProtocolOptions,
+  relayProtocol,
+  resumableRelayProtocol,
+} from './relay-protocol.js'
 
 const account = '0x0000000000000000000000000000000000000001' as Address
 const ousd = '0x0000000000000000000000000000000000000002' as Address
@@ -42,6 +47,36 @@ function response(quote: RelayApiQuote, status = 200): Response {
 }
 
 describe('relayProtocol', () => {
+  test('provides persistent Relay quotes and delegates recoverable submission and status', async () => {
+    const submit = vi.fn(() => ({ reference: 'transfer' }))
+    const status = vi.fn(() => ({ status: 'completed' as const }))
+    const route = resumableRelayProtocol({
+      fetch: () => Promise.resolve(response(providerQuote())),
+      guarantees: () => ({ maxAmountIn: 106n, expiresAt: request.deadline, fees: [] }),
+      submit,
+      status,
+    })
+    const quoted = await route.quote(request)
+    expect(quoted).toMatchObject({
+      amountOut: 100n,
+      minAmountOut: 100n,
+      maxAmountIn: 106n,
+      fees: [],
+    })
+    await expect(route.submit({ quote: structuredClone(quoted), request })).resolves.toEqual({
+      reference: 'transfer',
+    })
+    const { signal, ...savedRequest } = request
+    const operation = {
+      id: request.id,
+      route: route.name,
+      requirementKey: 'key',
+      request: savedRequest,
+      quote: quoted,
+    }
+    expect(await route.status(operation, { signal })).toEqual({ status: 'completed' })
+    expect(status).toHaveBeenCalledWith(operation, { signal })
+  })
   test('requests and validates exact output before explicit execution', async () => {
     const fetchQuote = vi.fn<typeof fetch>(() => Promise.resolve(response(providerQuote())))
     const execute = vi.fn<RelayProtocolOptions['execute']>(() => ({

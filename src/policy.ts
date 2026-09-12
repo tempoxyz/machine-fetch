@@ -27,6 +27,21 @@ export function resolvePolicy(policy: PaymentPolicy = {}): ResolvedPaymentPolicy
     throw new PaymentPolicyError('deadlineSeconds must be a positive integer')
   if (typeof resolved.maxPayment === 'bigint' && resolved.maxPayment < 0n)
     throw new PaymentPolicyError('maxPayment cannot be negative')
+  if (resolved.maxFundingSpend) {
+    const keys = new Set<string>()
+    for (const limit of resolved.maxFundingSpend) {
+      if (
+        !limit.network.trim() ||
+        !limit.asset.trim() ||
+        typeof limit.amount !== 'bigint' ||
+        limit.amount < 0n
+      )
+        throw new PaymentPolicyError('Invalid maxFundingSpend limit')
+      const key = `${limit.network}:${limit.asset.toLowerCase()}`
+      if (keys.has(key)) throw new PaymentPolicyError('Duplicate maxFundingSpend limit')
+      keys.add(key)
+    }
+  }
   return resolved
 }
 

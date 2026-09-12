@@ -78,9 +78,17 @@ function isEvmAddress(value: string): boolean {
 }
 
 /** Executes a validated payment plan. Direct plans perform no funding work. */
-export async function runPlan(plan: PaymentPlan): Promise<PaymentPreparation | undefined> {
+export async function runPlan(
+  plan: PaymentPlan,
+  context: Readonly<{ signal?: AbortSignal }> = {},
+): Promise<PaymentPreparation | undefined> {
+  context.signal?.throwIfAborted()
   if (plan.kind === 'direct') return undefined
-  return plan.funder.prepare(plan.requirement, { policy: plan.policy })
+  if (plan.policy.maxFundingSpend && !plan.funder.supportsFundingSpend)
+    throw new PaymentPolicyError('Funder does not support maxFundingSpend')
+  const prepared = await plan.funder.prepare(plan.requirement, { policy: plan.policy, ...context })
+  context.signal?.throwIfAborted()
+  return prepared
 }
 
 /** Builds the shared fail-closed policy and funding pipeline. */
@@ -96,13 +104,14 @@ export function createBeforePayment(options: PrepareOptions): BeforePayment {
     }
   }
 
-  return async (initial) => {
+  return async (initial, context = {}) => {
     let requirement = immutableSnapshot(initial)
     await emit(Object.freeze({ type: 'payment.challenge', requirement }))
     try {
+      context.signal?.throwIfAborted()
       const paymentPlan = await plan(initial, { funders, policy })
       requirement = paymentPlan.requirement
-      const prepared = await runPlan(paymentPlan)
+      const prepared = await runPlan(paymentPlan, context)
       if (prepared?.funding && paymentPlan.kind === 'fund')
         await emit(
           Object.freeze({
@@ -113,6 +122,7 @@ export function createBeforePayment(options: PrepareOptions): BeforePayment {
           }),
         )
       await emit(Object.freeze({ type: 'payment.ready', requirement }))
+      context.signal?.throwIfAborted()
       return prepared
     } catch (cause) {
       const error = cause instanceof Error ? cause : new Error('Payment preparation failed')
@@ -128,6 +138,7 @@ function funderSnapshots(funders: readonly Funder[] = []): readonly Funder[] {
       const resolve = funder.resolve?.bind(funder)
       return Object.freeze({
         name: funder.name,
+        ...(funder.supportsFundingSpend ? { supportsFundingSpend: true as const } : {}),
         ...(resolve ? { resolve } : {}),
         prepare: funder.prepare.bind(funder),
       })

@@ -1,5 +1,6 @@
-import type { PaymentCreationContext, x402Client } from '@x402/core/client'
-import { describe, expect, test } from 'vitest'
+import { type PaymentCreationContext, x402Client } from '@x402/core/client'
+import { encodePaymentRequiredHeader } from '@x402/core/http'
+import { describe, expect, test, vi } from 'vitest'
 import { fromX402, x402Fetch, x402Requirement } from './x402.js'
 
 const context = {
@@ -47,6 +48,143 @@ describe('x402Requirement', () => {
 })
 
 describe('fromX402', () => {
+  test('propagates a malformed client error without running funding', async () => {
+    const prepare = vi.fn()
+    const bound = fromX402(fakeClient().client, {
+      fetch: async () =>
+        new Response(null, {
+          status: 402,
+          headers: {
+            'payment-required': encodePaymentRequiredHeader({
+              ...context.paymentRequired,
+              extensions: {},
+            }),
+          },
+        }),
+    }).bind({ beforePayment: prepare })
+    await expect(bound.fetch('https://api.example.com')).rejects.toThrow()
+    expect(prepare).not.toHaveBeenCalled()
+  })
+  test('isolates concurrent cancellation contexts while retaining existing client hooks', async () => {
+    const controller = new AbortController()
+    const signed: string[] = []
+    const client = x402Client.fromConfig({
+      spendControls: false,
+      schemes: [
+        {
+          network: 'eip155:8453',
+          client: {
+            scheme: 'exact',
+            async createPaymentPayload(x402Version, requirement) {
+              signed.push(requirement.amount)
+              return { x402Version, payload: { proof: 'paid' } }
+            },
+          },
+        },
+      ],
+    })
+    const raw: typeof fetch = async (input) => {
+      const request = input as Request
+      if (request.headers.has('payment-signature')) return new Response('paid')
+      return new Response(null, {
+        status: 402,
+        headers: {
+          'payment-required': encodePaymentRequiredHeader({
+            x402Version: 2,
+            resource: { url: request.url },
+            accepts: [
+              {
+                ...context.selectedRequirements,
+                asset: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913',
+                amount: request.url.endsWith('cancel') ? '1' : '2',
+              },
+            ],
+          }),
+        },
+      })
+    }
+    const seen: (AbortSignal | undefined)[] = []
+    const bound = fromX402(client, { fetch: raw }).bind({
+      beforePayment: async (_requirement, context) => {
+        seen.push(context?.signal)
+        if (context?.signal === controller.signal) controller.abort(new Error('cancelled'))
+        await Promise.resolve()
+      },
+    })
+    const request = new Request('https://api.example.com/healthy')
+    const results = await Promise.allSettled([
+      bound.fetch('https://api.example.com/cancel', { signal: controller.signal }),
+      bound.fetch(request),
+      bound.fetch('https://api.example.com/other'),
+    ])
+    expect(results.map((result) => result.status)).toEqual(['rejected', 'fulfilled', 'fulfilled'])
+    expect(signed).toEqual(['2', '2'])
+    expect(seen).toEqual([controller.signal, request.signal, undefined])
+    expect(() => bound.fetch(request, { signal: controller.signal })).toThrow('cancelled')
+    await expect(
+      bound.fetch(new Request('https://api.example.com/reset', { signal: controller.signal }), {
+        signal: null,
+      }),
+    ).resolves.toBeInstanceOf(Response)
+    bound.dispose?.()
+  })
+
+  test('does not sign a queued payment cancelled while another credential is being prepared', async () => {
+    const controller = new AbortController()
+    let release!: () => void
+    const entered = vi.fn()
+    const client = x402Client.fromConfig({
+      spendControls: false,
+      schemes: [
+        {
+          network: 'eip155:8453',
+          client: {
+            scheme: 'exact',
+            async createPaymentPayload(x402Version) {
+              return { x402Version, payload: {} }
+            },
+          },
+        },
+      ],
+    })
+    const raw: typeof fetch = async (input) => {
+      const request = input as Request
+      if (request.headers.has('payment-signature')) return new Response('paid')
+      return new Response(null, {
+        status: 402,
+        headers: {
+          'payment-required': encodePaymentRequiredHeader({
+            x402Version: 2,
+            resource: { url: request.url },
+            accepts: [
+              {
+                ...context.selectedRequirements,
+                asset: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913',
+              },
+            ],
+          }),
+        },
+      })
+    }
+    const bound = fromX402(client, { fetch: raw }).bind({
+      beforePayment: async () => {
+        entered()
+        await new Promise<void>((resolve) => {
+          release = resolve
+        })
+      },
+    })
+    const first = bound.fetch('https://api.example.com/first')
+    await vi.waitFor(() => expect(entered).toHaveBeenCalledOnce())
+    const second = bound.fetch('https://api.example.com/second', { signal: controller.signal })
+    const rejected = expect(second).rejects.toThrow()
+    controller.abort()
+    release()
+    await first
+    await rejected
+    expect(entered).toHaveBeenCalledOnce()
+    bound.dispose?.()
+  })
   test('creates a paid Fetch wrapper directly from an x402 client', async () => {
     const fake = fakeClient()
 
