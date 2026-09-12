@@ -187,6 +187,30 @@ describe('machineFetch', () => {
 })
 
 describe('payment plans', () => {
+  test.each([undefined, {}, { policy: {} }, { policy: { maxPayment: requirement.amount } }])(
+    'accepts omitted or partial policy options %#',
+    async (options) => {
+      const paymentPlan = await plan(requirement, options)
+      expect(paymentPlan.policy).toMatchObject({
+        sameCurrencyOnly: true,
+        maxSlippageBps: 100,
+        deadlineSeconds: 30,
+      })
+      expect(paymentPlan.kind).toBe('direct')
+    },
+  )
+
+  test('rejects an unresolved policy limit before preparing funds', async () => {
+    const prepare = vi.fn()
+    await expect(
+      plan(requirement, {
+        policy: { maxPayment: 0n },
+        funders: [{ name: 'blocked', prepare }],
+      }),
+    ).rejects.toThrow('maxPayment')
+    expect(prepare).not.toHaveBeenCalled()
+  })
+
   test('makes direct and funding control flow explicit before execution', async () => {
     const policy = resolvePolicy({ maxPayment: 100_000n })
     const direct = await plan(requirement, { policy })

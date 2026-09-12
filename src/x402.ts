@@ -19,15 +19,17 @@ const states = new WeakMap<x402Client, ClientState>()
 
 /** Options for adapting an existing official x402 client. */
 export type FromX402Options = Readonly<{
+  /** Unwrapped transport used for both the initial request and paid retry. @default globalThis.fetch */
   fetch?: typeof globalThis.fetch
 }>
 
 /** Core machine-fetch options for the x402 convenience wrapper. */
-export type X402FetchOptions = Omit<MachineFetchOptions, 'client'>
+export type X402FetchOptions = Omit<MachineFetchOptions, 'client'> & FromX402Options
 
 /** Wraps an existing official x402 client as a paid Fetch function. */
 export function x402Fetch(client: x402Client, options: X402FetchOptions = {}): MachineFetch {
-  return machineFetch({ ...options, client: fromX402(client) })
+  const { fetch, ...core } = options
+  return machineFetch({ ...core, client: fromX402(client, fetch ? { fetch } : {}) })
 }
 
 /** Adapts an existing official x402 client and preserves all registered schemes and policies. */
@@ -47,6 +49,7 @@ export function fromX402(client: x402Client, options: FromX402Options = {}): Pay
           signal?.throwIfAborted()
           // The upstream hook has no request context. Serialize only credential creation so
           // concurrent HTTP requests cannot lend one another an abort signal.
+          let failure: { error: unknown } | undefined
           const scoped = new Proxy(client, {
             get(target, key) {
               if (key === 'createPaymentPayload')
@@ -66,13 +69,21 @@ export function fromX402(client: x402Client, options: FromX402Options = {}): Pay
                     () => undefined,
                     () => undefined,
                   )
-                  return run
+                  return run.catch((error) => {
+                    failure = { error }
+                    throw error
+                  })
                 }
               const value = Reflect.get(target, key)
               return typeof value === 'function' ? value.bind(target) : value
             },
           })
-          return wrapFetchWithPayment(raw, scoped)(input, init)
+          // Upstream replaces credential failures with generic errors. Restore the original
+          // captured by this request without mixing failures between concurrent requests.
+          return wrapFetchWithPayment(raw, scoped)(input, init).catch((error) => {
+            if (failure) throw failure.error
+            throw error
+          })
         },
         raw,
         dispose: () => {
@@ -117,13 +128,9 @@ function getState(client: x402Client): ClientState {
           throw new TypeError('x402 funders cannot provide credential context')
       }
     } catch (cause) {
-      return { abort: true, reason: safeMessage(cause) }
+      // This hook runs outside upstream credential recovery, so rejection cannot be bypassed.
+      throw cause instanceof Error ? cause : new Error('Payment preparation failed')
     }
   })
   return state
-}
-
-function safeMessage(cause: unknown): string {
-  const message = cause instanceof Error ? cause.message : 'Payment preparation failed'
-  return message.slice(0, 200)
 }

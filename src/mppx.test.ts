@@ -2,6 +2,7 @@ import { Challenge, Credential, Method, z } from 'mppx'
 import { Mppx } from 'mppx/client'
 import { Types as X402 } from 'mppx/x402'
 import { describe, expect, test, vi } from 'vitest'
+import { PaymentPolicyError, RelayReconciliationError } from './errors.js'
 import { extension, fromMppx, mppxFetch, mppxRequirement } from './mppx.js'
 
 const paymentMethod = Method.toClient(
@@ -150,7 +151,10 @@ describe('fromMppx', () => {
     )
   })
 
-  test('fails closed when policy rejects a challenge', async () => {
+  test.each([
+    new PaymentPolicyError('blocked by policy'),
+    new RelayReconciliationError('operation-1'),
+  ])('preserves typed preparation failure %#', async (failure) => {
     const createCredential = vi.fn(paymentMethod.createCredential)
     const paymentChallenge = challenge()
     const raw = vi.fn(
@@ -167,11 +171,11 @@ describe('fromMppx', () => {
     })
     const bound = fromMppx(client).bind({
       beforePayment: () => {
-        throw new Error('blocked by policy')
+        throw failure
       },
     })
 
-    await expect(bound.fetch('https://api.example.com')).rejects.toThrow('blocked by policy')
+    await expect(bound.fetch('https://api.example.com')).rejects.toBe(failure)
     expect(createCredential).not.toHaveBeenCalled()
     expect(raw).toHaveBeenCalledTimes(1)
   })

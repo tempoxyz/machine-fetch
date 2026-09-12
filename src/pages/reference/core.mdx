@@ -43,7 +43,7 @@ type MachineFetch = {
 }
 ```
 
-`raw` bypasses payment handling. `dispose` releases adapter state when supported.
+`raw` bypasses payment handling. `dispose` releases adapter state when supported. Wait for pending requests to finish and never reuse a disposed wrapper.
 
 ## `PaymentPolicy`
 
@@ -133,7 +133,7 @@ type FundContext = Readonly<{
 
 ## Payment plans
 
-`plan` performs immutable funder selection and policy validation without moving funds. `runPlan` executes the selected funder. Direct plans do nothing.
+`plan` performs immutable funder selection and policy validation without moving funds. `runPlan` executes the selected funder. Direct plans do nothing. The options object and its `policy` are optional; partial `PaymentPolicy` values receive standard defaults internally.
 
 ```ts
 type PaymentPlan =

@@ -37,7 +37,7 @@ Use the planning functions when you need to inspect or authorize a decision befo
 import { plan, runPlan } from 'machine-fetch'
 
 const paymentPlan = await plan(requirement, { // [!code hl]
-  policy: resolvedPolicy,
+  policy: { maxPayment: 100_000n },
   funders,
 })
 

@@ -26,6 +26,7 @@ export class InsufficientFundsError extends FundingError {
 /** Relay submission may have moved funds and must be reconciled before retrying. */
 export class RelayReconciliationError extends FundingError {
   override readonly name: string = 'RelayReconciliationError'
+  /** Identity of the ambiguous funding operation; reconcile it before submitting another. */
   readonly operationId: string
 
   constructor(operationId: string, options: Readonly<{ cause?: unknown; message?: string }> = {}) {

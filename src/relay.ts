@@ -1,3 +1,4 @@
+import { mapConcurrent } from './concurrent.js'
 import { FundingError, NoRouteError, RelayReconciliationError } from './errors.js'
 import { immutableSnapshot } from './immutable.js'
 import { resolvePolicy } from './policy.js'
@@ -22,19 +23,26 @@ export type {
 
 /** Inputs shared by every quote for one exact-output relay operation. */
 export type RelayRequest = Readonly<{
+  /** Exact destination shortfall in atomic units of the destination asset. */
   amountOut: bigint
+  /** Unix timestamp in seconds bounding the funding operation. */
   deadline: number
   from: EvmAccount
   maxSlippageBps: number
+  /** Stable operation identity shared by quoting and execution. */
   id: string
+  /** Cooperative cancellation signal; abort does not prove funds have not moved. */
   signal: AbortSignal
   to: EvmAccount
 }>
 
 /** A route-bound exact-output quote. */
 export type RelayQuote = Readonly<{
+  /** Quoted input in atomic units of the source asset. */
   amountIn: bigint
+  /** Opaque provider-owned quote data; execution must independently validate it. */
   data?: unknown
+  /** Unix timestamp in seconds; an expired quote cannot execute. */
   expiresAt?: number
   reference: string
 }>
@@ -60,6 +68,7 @@ export type RelayRoute = Readonly<{
 
 /** Options for exact-output cross-network payment funding. */
 export type RelayFundOptions = Readonly<{
+  /** Read the destination balance independently of the relay; return atomic units. */
   balance(account: EvmAccount): MaybePromise<bigint>
   from: EvmAccount
   routes: readonly (RelayRoute | ResumableRelayRoute)[]
@@ -80,6 +89,7 @@ export type RelayFundOptions = Readonly<{
 export type EnsureBalanceOptions = Readonly<{
   minimum: bigint
   target: bigint
+  /** Identity shared by quoting and execution; persist it to reconcile ambiguous submission. */
   operationId: string
   policy?: PaymentPolicy
   signal?: AbortSignal
@@ -412,24 +422,6 @@ async function beforeDeadline<result>(
     clearTimeout(timeout)
     outerSignal?.removeEventListener('abort', abort)
   }
-}
-
-async function mapConcurrent<input, output>(
-  values: readonly input[],
-  concurrency: number,
-  map: (value: input) => Promise<output>,
-): Promise<output[]> {
-  const results = new Array<output>(values.length)
-  let next = 0
-  await Promise.all(
-    Array.from({ length: Math.min(concurrency, values.length) }, async () => {
-      while (next < values.length) {
-        const index = next++
-        results[index] = await map(values[index] as input)
-      }
-    }),
-  )
-  return results
 }
 
 function nowSeconds(): number {

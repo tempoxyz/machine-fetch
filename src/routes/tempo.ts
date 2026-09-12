@@ -8,7 +8,7 @@ const tempoUsdc = '0x20C000000000000000000000b9537d11c60E8b50' as Address
 
 /** Options for Mppx's canonical Tempo stablecoin DEX route. */
 export type TempoDexOptions = Readonly<{
-  /** Source tokens considered before the canonical pathUSD and USDC defaults. */
+  /** Allowed funding tokens. Replaces the canonical pathUSD and USDC defaults when supplied. */
   inputs?: readonly Address[]
   /** Requested Tempo USD tokens eligible for automatic acquisition. */
   outputs?: readonly Address[]

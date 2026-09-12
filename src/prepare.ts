@@ -7,9 +7,9 @@ import type {
   MachineFetchEvent,
   MachineFetchOptions,
   PaymentPlan,
+  PaymentPolicy,
   PaymentPreparation,
   PaymentRequirement,
-  ResolvedPaymentPolicy,
 } from './types.js'
 
 type PrepareOptions = Pick<MachineFetchOptions, 'funders' | 'onEvent' | 'policy'>
@@ -18,9 +18,10 @@ type PrepareOptions = Pick<MachineFetchOptions, 'funders' | 'onEvent' | 'policy'
 export async function plan(
   initial: PaymentRequirement,
   options: Readonly<{
-    policy: ResolvedPaymentPolicy
+    /** Partial policy; omitted fields receive the standard funding defaults. */
+    policy?: PaymentPolicy
     funders?: readonly Funder[]
-  }>,
+  }> = {},
 ): Promise<PaymentPlan> {
   const selected = immutableSnapshot(initial)
   const policy = resolvePolicy(options.policy)

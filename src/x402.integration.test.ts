@@ -7,7 +7,8 @@ import type { Address } from 'viem'
 import { base, tempo } from 'viem/chains'
 import { usdc } from 'viem/tokens'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { type TempoBaseRelay, tempoOusdToBaseUsdc } from '../examples/tempo-base-relay.js'
+import { tempoOusdToBaseUsdc } from '../examples/tempo-base-relay.js'
+import type { RelayRequest } from './relay.js'
 import { x402Fetch } from './x402.js'
 
 const servers: Server[] = []
@@ -40,13 +41,13 @@ describe('official x402 live HTTP integration', () => {
   test('funds a Base USDC challenge from Tempo OUSD before creating a credential', async () => {
     let requests = 0
     let paidPayload: unknown
-    let baseUsdcBalance = 0n
+    let baseUsdccBalance = 0n
     let tempoOusdBalance = 101n
     const steps: string[] = []
     const payer = '0x0000000000000000000000000000000000000004' as Address
     const ousd = '0x0000000000000000000000000000000000000003' as Address
-    const baseUsdc = usdc.addresses[base.id]
-    if (!baseUsdc) throw new Error('Base USDC is not defined')
+    const baseUsdcc = usdc.addresses[base.id]
+    if (!baseUsdcc) throw new Error('Base USDC is not defined')
     let relayRequest: unknown
     let relayRequests = 0
     const { origin: relayOrigin } = await listen(async (request, response) => {
@@ -59,7 +60,7 @@ describe('official x402 live HTTP integration', () => {
       }
       steps.push('relay')
       tempoOusdBalance -= 101n
-      baseUsdcBalance += BigInt(amountOut)
+      baseUsdccBalance += BigInt(amountOut)
       response
         .writeHead(200, { 'content-type': 'application/json' })
         .end(JSON.stringify({ amountIn: '101', reference: 'base-fill-1' }))
@@ -76,7 +77,7 @@ describe('official x402 live HTTP integration', () => {
         accepts: [
           {
             amount: '100',
-            asset: baseUsdc,
+            asset: baseUsdcc,
             extra: { name: 'USDC', version: '2' },
             maxTimeoutSeconds: 60,
             network: `eip155:${base.id}`,
@@ -95,7 +96,7 @@ describe('official x402 live HTTP integration', () => {
       scheme: 'exact',
       async createPaymentPayload(x402Version) {
         steps.push('credential')
-        if (baseUsdcBalance < 100n) throw new Error('Base USDC was not funded')
+        if (baseUsdccBalance < 100n) throw new Error('Base USDC was not funded')
         return { x402Version, payload: { proof: 'paid' } }
       },
     } satisfies SchemeNetworkClient
@@ -103,8 +104,10 @@ describe('official x402 live HTTP integration', () => {
       schemes: [{ client: scheme, network: `eip155:${base.id}` }],
       spendControls: false,
     })
-    const fundExactOutput = vi.fn<TempoBaseRelay['fundExactOutput']>(async (relay) => {
-      const response = await fetch(`${relayOrigin}/fund`, {
+    const fundExactOutput = vi.fn<
+      (request: RelayRequest) => Promise<{ amountIn: bigint; reference: string }>
+    >(async (relay) => {
+      const response = await globalThis.fetch(`${relayOrigin}/fund`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
@@ -119,16 +122,29 @@ describe('official x402 live HTTP integration', () => {
       return { amountIn: BigInt(result.amountIn), reference: result.reference }
     })
     const source = tempoOusdToBaseUsdc({
-      relay: { name: 'tempo-base-relay', fundExactOutput },
+      relay: {
+        name: 'tempo-base-relay',
+        quote: (_request) => ({
+          amountIn: 101n,
+
+          reference: 'quote-1',
+        }),
+        execute: async ({ request }) => ({
+          reference: (await fundExactOutput(request)).reference,
+          status: 'confirmed',
+        }),
+      },
       ousd,
       sourceAccount: payer,
       destinationAccount: payer,
       readBaseUsdcBalance: async () => {
-        steps.push(`balance:${baseUsdcBalance}`)
-        return baseUsdcBalance
+        steps.push(`balance:${baseUsdccBalance}`)
+        return baseUsdccBalance
       },
     })
+    const transport = vi.fn(globalThis.fetch)
     const fetch = x402Fetch(client, {
+      fetch: transport,
       policy: { maxPayment: 100n, maxSlippageBps: 50 },
       funders: [source],
     })
@@ -136,20 +152,22 @@ describe('official x402 live HTTP integration', () => {
     const response = await fetch(`${origin}/base-usdc`)
 
     expect(await response.text()).toBe('paid with official x402')
+    expect(transport).toHaveBeenCalledTimes(2)
+    expect(fetch.raw).toBe(transport)
     expect(requests).toBe(2)
     expect(paidPayload).toMatchObject({
-      accepted: { asset: baseUsdc, extra: { name: 'USDC' }, network: `eip155:${base.id}` },
+      accepted: { asset: baseUsdcc, extra: { name: 'USDC' }, network: `eip155:${base.id}` },
       payload: { proof: 'paid' },
       x402Version: 2,
     })
     expect(fundExactOutput).toHaveBeenCalledOnce()
     expect(relayRequests).toBe(1)
     expect(relayRequest).toMatchObject({
-      operationId: expect.any(String),
-      source: { network: `eip155:${tempo.id}`, asset: ousd, account: payer },
-      destination: {
+      id: expect.any(String),
+      from: { network: `eip155:${tempo.id}`, asset: ousd, account: payer },
+      to: {
         network: `eip155:${base.id}`,
-        asset: baseUsdc,
+        asset: baseUsdcc,
         account: payer,
       },
       amountOut: '100',
@@ -167,13 +185,13 @@ describe('official x402 live HTTP integration', () => {
         throw new Error('relay unavailable')
       },
       fundedBalance: 0n,
-      message: 'relay unavailable',
+      message: 'Relay state is ambiguous',
     },
     {
       name: 'relay under-delivery',
       fund: async () => ({ amountIn: 101n, reference: 'short-fill' }),
       fundedBalance: 99n,
-      message: 'Relay completed without funding the required Base USDC balance',
+      message: 'Relay confirmation did not acquire the required balance',
     },
   ])(
     '$name prevents credential creation and HTTP retry',
@@ -183,15 +201,15 @@ describe('official x402 live HTTP integration', () => {
       let balance = 0n
       const payer = '0x0000000000000000000000000000000000000004' as Address
       const ousd = '0x0000000000000000000000000000000000000003' as Address
-      const baseUsdc = usdc.addresses[base.id]
-      if (!baseUsdc) throw new Error('Base USDC is not defined')
+      const baseUsdcc = usdc.addresses[base.id]
+      if (!baseUsdcc) throw new Error('Base USDC is not defined')
       const { origin } = await listen((request, response) => {
         requests++
         const paymentRequired = {
           accepts: [
             {
               amount: '100',
-              asset: baseUsdc,
+              asset: baseUsdcc,
               extra: {},
               maxTimeoutSeconds: 60,
               network: `eip155:${base.id}`,
@@ -217,13 +235,26 @@ describe('official x402 live HTTP integration', () => {
         schemes: [{ client: scheme, network: `eip155:${base.id}` }],
         spendControls: false,
       })
-      const fundExactOutput = vi.fn<TempoBaseRelay['fundExactOutput']>(async () => {
+      const fundExactOutput = vi.fn<
+        (request: RelayRequest) => Promise<{ amountIn: bigint; reference: string }>
+      >(async () => {
         const result = await fund()
         balance = fundedBalance
         return result
       })
       const source = tempoOusdToBaseUsdc({
-        relay: { name: 'tempo-base-relay', fundExactOutput },
+        relay: {
+          name: 'tempo-base-relay',
+          quote: (_request) => ({
+            amountIn: 101n,
+
+            reference: 'quote-1',
+          }),
+          execute: async ({ request }) => ({
+            reference: (await fundExactOutput(request)).reference,
+            status: 'confirmed',
+          }),
+        },
         ousd,
         sourceAccount: payer,
         destinationAccount: payer,
