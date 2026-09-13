@@ -642,14 +642,15 @@ An implementation conforms to this specification when:
 ## Runnable swap examples
 
 The four featured examples default to disposable local networks, not mainnet or public testnet.
-Anvil runs Tempo (31337) and EVM (31338) nodes without forks. Bootstrap creates TIP-20 tokens and
-seeds real Tempo DEX order books, deploys real Uniswap V3 contracts and liquidity, and deploys
-local ERC-20 fixtures with EIP-3009 verification. Payers and recipients are generated in memory.
+Docker Compose runs Anvil Tempo (31337) and EVM (31338) containers without forks. Shared fixtures
+in `test/e2e` seed a pathUSD/USDC Tempo order book and a USDT/USDC Uniswap V3 pool. USDC and USDT
+are local test tokens; the EVM payment token verifies EIP-3009 authorizations. Payers and recipients
+are generated in memory. Example clients contain only payment configuration and the paid request.
 
 `pnpm test:e2e` runs all four scenarios with real HTTP, signing, transactions, receipts, and
 balance assertions. The atomic scenario checks source spending and recipient delivery within
 the same transaction. The policy example verifies unchanged balances after rejection. EVM and
-cross-chain examples check exact settlement and funding balances. CI runs the same suite.
+cross-chain examples check settlement and funding transfers. CI runs the same Docker suite.
 
 The cross-chain example uses a local inventory relay with a fixed 1:1 exchange rate and real
 source/destination transfers. It emulates the relay boundary, not a production provider, bridge,

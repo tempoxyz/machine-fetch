@@ -234,10 +234,10 @@ server. No wallet setup, faucet, or public RPC is required. Run all four with `p
 
 | Level | Example | Purpose |
 | --- | --- | --- |
-| Basic | [Swap and pay on Tempo](./examples/swap-and-pay/) | Atomic local OUSD → PAY swap and payment |
+| Basic | [Swap and pay on Tempo](./examples/swap-and-pay/) | Atomic pathUSD → USDC swap and payment |
 | Basic | [Swap with spending limits](./examples/swap-with-limits/) | Successful swap and deterministic payment-policy rejection |
 | Intermediate | [Swap to pay an x402 API](./examples/swap-x402/) | Local Uniswap V3 swap followed by real x402 settlement |
-| Intermediate | [Cross-chain swap and pay](./examples/cross-chain-swap/) | Local Tempo OUSD → EVM USDC through an inventory relay |
+| Intermediate | [Cross-chain swap and pay](./examples/cross-chain-swap/) | Local Tempo pathUSD → EVM USDC through an inventory relay |
 
 Existing integration snippets and the [testnet inventory-relay demo](./examples/tempo-testnet-mpp-x402/)
 remain in `examples/`.

@@ -15,8 +15,7 @@ import {
 import { generatePrivateKey, mnemonicToAccount, privateKeyToAccount } from 'viem/accounts'
 import { foundry, tempo } from 'viem/chains'
 import { Actions, Addresses } from 'viem/tempo'
-import { defineToken } from 'viem/tokens'
-import { startNode } from './nodes.js'
+import { startNodes } from './nodes.js'
 
 const require = createRequire(import.meta.url)
 const mintAbi = parseAbi(['function mint(address to,uint256 value)'])
@@ -53,21 +52,19 @@ const artifacts = () => {
 
 /** Provisions real Tempo and EVM chains, tokens, liquidity, and disposable payer accounts. */
 export async function localnet() {
-  const tempoNode = await startNode(31337, true)
-  let evmNode: Awaited<ReturnType<typeof startNode>> | undefined
+  const nodes = await startNodes()
   try {
-    evmNode = await startNode(31338, false)
     const tempoChain = defineChain({
       ...tempo,
       id: 31337,
       name: 'Local Tempo',
-      rpcUrls: { default: { http: [tempoNode.url] } },
+      rpcUrls: { default: { http: [nodes.tempoUrl] } },
     })
     const evmChain = defineChain({
       ...foundry,
       id: 31338,
       name: 'Local EVM',
-      rpcUrls: { default: { http: [evmNode.url] } },
+      rpcUrls: { default: { http: [nodes.evmUrl] } },
     })
     const payer = privateKeyToAccount(generatePrivateKey())
     const recipient = privateKeyToAccount(generatePrivateKey())
@@ -75,30 +72,30 @@ export async function localnet() {
       account: maker,
       chain: tempoChain,
       pollingInterval: 50,
-      transport: http(tempoNode.url),
+      transport: http(nodes.tempoUrl),
     })
     const tempoPayer = createWalletClient({
       account: payer,
       chain: tempoChain,
       pollingInterval: 50,
-      transport: http(tempoNode.url),
+      transport: http(nodes.tempoUrl),
     })
     const evmMaker = createWalletClient({
       account: maker,
       chain: evmChain,
       pollingInterval: 50,
-      transport: http(evmNode.url),
+      transport: http(nodes.evmUrl),
     })
     const evmPayer = createWalletClient({
       account: payer,
       chain: evmChain,
       pollingInterval: 50,
-      transport: http(evmNode.url),
+      transport: http(nodes.evmUrl),
     })
     const evmPublic = createPublicClient({
       chain: evmChain,
       pollingInterval: 50,
-      transport: http(evmNode.url),
+      transport: http(nodes.evmUrl),
     })
     const confirmed = async (hash: Hex) => {
       const receipt = await evmPublic.waitForTransactionReceipt({ hash })
@@ -108,59 +105,30 @@ export async function localnet() {
     for (const to of [payer.address, recipient.address])
       await confirmed(await evmMaker.sendTransaction({ to, value: 10n ** 18n }))
 
-    const { token: ousd } = await Actions.token.createSync(tempoMaker, {
-      name: 'Local OUSD',
-      symbol: 'OUSD',
+    const { token: tempoUsdc } = await Actions.token.createSync(tempoMaker, {
+      name: 'USDC',
+      symbol: 'USDC',
       currency: 'USD',
       quoteToken: Addresses.pathUsd,
     })
     await Actions.token.grantRolesSync(tempoMaker, {
-      token: ousd,
+      token: tempoUsdc,
       to: maker.address,
       roles: ['issuer'],
     })
     await Actions.token.mintSync(tempoMaker, {
-      token: ousd,
-      to: payer.address,
-      amount: 10_000_000n,
-    })
-    await Actions.token.approveSync(tempoMaker, {
-      token: Addresses.pathUsd,
-      spender: Addresses.stablecoinDex,
-      amount: 100_000_000n,
-    })
-    await Actions.dex.createPairSync(tempoMaker, { base: ousd })
-    await Actions.dex.placeSync(tempoMaker, {
-      token: ousd,
-      amount: 100_000_000n,
-      type: 'buy',
-      tick: 0,
-    })
-
-    const { token: payUsd } = await Actions.token.createSync(tempoMaker, {
-      name: 'Local payment USD',
-      symbol: 'PAY',
-      currency: 'USD',
-      quoteToken: Addresses.pathUsd,
-    })
-    await Actions.token.grantRolesSync(tempoMaker, {
-      token: payUsd,
-      to: maker.address,
-      roles: ['issuer'],
-    })
-    await Actions.token.mintSync(tempoMaker, {
-      token: payUsd,
+      token: tempoUsdc,
       to: maker.address,
       amount: 100_000_000n,
     })
     await Actions.token.approveSync(tempoMaker, {
-      token: payUsd,
+      token: tempoUsdc,
       spender: Addresses.stablecoinDex,
       amount: 100_000_000n,
     })
-    await Actions.dex.createPairSync(tempoMaker, { base: payUsd })
+    await Actions.dex.createPairSync(tempoMaker, { base: tempoUsdc })
     await Actions.dex.placeSync(tempoMaker, {
-      token: payUsd,
+      token: tempoUsdc,
       amount: 100_000_000n,
       type: 'sell',
       tick: 0,
@@ -168,7 +136,7 @@ export async function localnet() {
     await Actions.token.transferSync(tempoMaker, {
       token: Addresses.pathUsd,
       to: payer.address,
-      amount: 1_000_000n,
+      amount: 10_000_000n,
     })
 
     const compiled = artifacts()
@@ -181,7 +149,7 @@ export async function localnet() {
       abi: compiled.token.abi,
       bytecode: `0x${compiled.token.evm.bytecode.object}` as Hex,
     }
-    const source = await deploy(tokenArtifact, ['Local USDbC', 'USDbC'])
+    const source = await deploy(tokenArtifact, ['USDT', 'USDT'])
     const usdc = await deploy(tokenArtifact, ['USDC', 'USDC'])
     const factory = await deploy(
       require('@uniswap/v3-core/artifacts/contracts/UniswapV3Factory.sol/UniswapV3Factory.json'),
@@ -259,8 +227,6 @@ export async function localnet() {
         args: [maker.address, 100_000_000n],
       }),
     )
-    const token = (address: Address, symbol: string) =>
-      defineToken({ addresses: { [evmChain.id]: address }, currency: 'USD', decimals: 6, symbol })
     return {
       payer,
       recipient,
@@ -272,17 +238,14 @@ export async function localnet() {
       evmMaker,
       evmPayer,
       evmPublic,
-      ousd,
-      payUsd,
+      tempoUsdc,
       source,
       usdc,
       pool,
       router,
       quoter,
-      sourceToken: token(source, 'USDbC'),
-      outputToken: token(usdc, 'USDC'),
-      tempoUrl: tempoNode.url,
-      evmUrl: evmNode.url,
+      tempoUrl: nodes.tempoUrl,
+      evmUrl: nodes.evmUrl,
       balance: (asset: Address, owner: Address) =>
         evmPublic.readContract({
           address: asset,
@@ -290,14 +253,10 @@ export async function localnet() {
           functionName: 'balanceOf',
           args: [owner],
         }),
-      close: async () => {
-        await evmNode?.close()
-        await tempoNode.close()
-      },
+      close: nodes.close,
     }
   } catch (error) {
-    await evmNode?.close()
-    await tempoNode.close()
+    await nodes.close()
     throw error
   }
 }

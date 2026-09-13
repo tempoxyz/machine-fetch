@@ -92,11 +92,11 @@
     "test:integration": "vitest run --config vitest.integration.config.ts",
     "audit": "pnpm audit --prod",
     "prepublishOnly": "pnpm check && pnpm test && pnpm build",
-    "example:swap-and-pay": "tsx --tsconfig examples/tsconfig.json examples/swap-and-pay/client.ts",
-    "example:swap-with-limits": "tsx --tsconfig examples/tsconfig.json examples/swap-with-limits/client.ts",
-    "example:swap-x402": "tsx --tsconfig examples/tsconfig.json examples/swap-x402/client.ts",
-    "example:cross-chain-swap": "tsx --tsconfig examples/tsconfig.json examples/cross-chain-swap/client.ts",
-    "test:e2e": "tsx --tsconfig examples/tsconfig.json examples/localnet/e2e.ts"
+    "example:swap-and-pay": "pnpm test:e2e swap-and-pay",
+    "example:swap-with-limits": "pnpm test:e2e swap-with-limits",
+    "example:swap-x402": "pnpm test:e2e swap-x402",
+    "example:cross-chain-swap": "pnpm test:e2e cross-chain-swap",
+    "test:e2e": "tsx --tsconfig examples/tsconfig.json test/e2e/run.ts"
   },
   "engines": {
     "node": ">=18"

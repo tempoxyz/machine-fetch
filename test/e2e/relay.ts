@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import type { RelayRequest, RelayRoute } from 'machine-fetch/relay'
 import { erc20Abi } from 'viem'
 import { Actions, Addresses } from 'viem/tempo'
-import type { Localnet } from '../localnet/setup.js'
+import type { Localnet } from './setup.js'
 
 /** Local inventory relay: real source deposit and destination transfer, with an explicit 1:1 test rate. */
 export function inventoryRelay(local: Localnet): RelayRoute {
@@ -10,7 +10,7 @@ export function inventoryRelay(local: Localnet): RelayRoute {
     request.signal.throwIfAborted()
     assert.equal(request.from.chainId, local.tempoChain.id)
     assert.equal(request.to.chainId, local.evmChain.id)
-    assert.equal(request.from.asset.toLowerCase(), local.ousd.toLowerCase())
+    assert.equal(request.from.asset.toLowerCase(), Addresses.pathUsd.toLowerCase())
     assert.equal(request.to.asset.toLowerCase(), local.usdc.toLowerCase())
     assert.equal(request.from.account, local.payer.address)
     assert.equal(request.to.account, local.payer.address)
@@ -31,7 +31,7 @@ export function inventoryRelay(local: Localnet): RelayRoute {
       assert((await local.balance(local.usdc, local.maker.address)) >= request.amountOut)
       const deposit = await Actions.token.transferSync(local.tempoPayer, {
         feeToken: Addresses.pathUsd,
-        token: local.ousd,
+        token: Addresses.pathUsd,
         to: local.maker.address,
         amount: quote.amountIn,
       })

@@ -74,9 +74,5 @@ jobs:
           persist-credentials: false
       - name: Install dependencies
         uses: ./.github/actions/install-dependencies
-      - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1
-        with:
-          version: v1.8.1
       - name: Run all four local examples
         run: pnpm test:e2e

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { Receipt } from 'mppx'
 import { erc20Abi, type Hex, parseEventLogs } from 'viem'
 import { getTransactionReceipt } from 'viem/actions'
+import { Addresses } from 'viem/tempo'
 import type { Localnet } from './setup.js'
 
 /** Proves that source spending and recipient payment were included in the same successful transaction. */
@@ -17,7 +18,7 @@ export async function verifyAtomicSwap(local: Localnet, response: Response) {
   assert(
     transfers.some(
       (log) =>
-        log.address.toLowerCase() === local.ousd.toLowerCase() &&
+        log.address.toLowerCase() === Addresses.pathUsd.toLowerCase() &&
         log.args.from === local.payer.address &&
         log.args.value === 10_000n,
     ),
@@ -25,7 +26,7 @@ export async function verifyAtomicSwap(local: Localnet, response: Response) {
   assert(
     transfers.some(
       (log) =>
-        log.address.toLowerCase() === local.payUsd.toLowerCase() &&
+        log.address.toLowerCase() === local.tempoUsdc.toLowerCase() &&
         log.args.to === local.recipient.address &&
         log.args.value === 10_000n,
     ),

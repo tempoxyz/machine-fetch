@@ -1,57 +1,35 @@
-import assert from 'node:assert/strict'
-import { pathToFileURL } from 'node:url'
-import { PaymentPolicyError } from 'machine-fetch'
 import { mppxFetch } from 'machine-fetch/mppx'
 import { tempoDex } from 'machine-fetch/tempo'
 import { tempo } from 'mppx/client'
-import { Actions } from 'viem/tempo'
-import { type Localnet, runLocal } from '../localnet/setup.js'
-import { verifyAtomicSwap } from '../localnet/verify.js'
-import { failed, printResponse, withServer } from '../shared/runtime.js'
-import { tempoServer } from '../shared/tempo-server.js'
+import type { Address, Chain, Client, PrivateKeyAccount, Transport } from 'viem'
+import { Addresses } from 'viem/tempo'
 
-/** Proves a real atomic swap succeeds and an over-limit challenge changes no balances. */
-export async function run(local: Localnet) {
-  const balance = (token: `0x${string}`, account = local.payer.address) =>
-    Actions.token.getBalance(local.tempoPayer, { token, account }).then((value) => value.amount)
-  const before = await balance(local.ousd)
-  const received = await balance(local.payUsd, local.recipient.address)
+/** Pays up to $0.25 with 0.5% slippage; higher-priced challenges throw PaymentPolicyError. */
+export async function run(
+  wallet: Client<Transport, Chain, PrivateKeyAccount>,
+  usdc: Address,
+  url: string,
+) {
   const fetchPaid = mppxFetch({
     methods: [
       tempo.charge({
-        account: local.payer,
-        expectedChainId: local.tempoChain.id,
-        getClient: () => local.tempoPayer,
+        account: wallet.account,
+        expectedChainId: wallet.chain.id,
+        getClient: () => wallet,
       }),
     ],
     funders: [
-      tempoDex({ chainId: local.tempoChain.id, inputs: [local.ousd], outputs: [local.payUsd] }),
+      tempoDex({
+        chainId: wallet.chain.id,
+        inputs: [Addresses.pathUsd],
+        outputs: [usdc],
+      }),
     ],
     policy: { maxPayment: { amount: '0.25', currency: 'USD' }, maxSlippageBps: 50 },
   })
   try {
-    await withServer(
-      tempoServer({
-        chain: local.tempoChain,
-        rpcUrl: local.tempoUrl,
-        recipient: local.recipient.address,
-        currency: local.payUsd,
-      }),
-      async (origin) => {
-        const response = await fetchPaid(`${origin}/api/paid`)
-        await verifyAtomicSwap(local, response)
-        await printResponse(response)
-        assert.equal(await balance(local.ousd), before - 10_000n)
-        assert.equal(await balance(local.payUsd, local.recipient.address), received + 10_000n)
-        await assert.rejects(fetchPaid(`${origin}/api/expensive`), PaymentPolicyError)
-        assert.equal(await balance(local.ousd), before - 10_000n)
-        assert.equal(await balance(local.payUsd, local.recipient.address), received + 10_000n)
-        console.log('Verified: $1 challenge rejected; no additional OUSD spent or PAY paid.')
-      },
-    )
+    return await fetchPaid(url)
   } finally {
     fetchPaid.dispose()
   }
 }
-
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) await runLocal(run).catch(failed)

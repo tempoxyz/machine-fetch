@@ -7,12 +7,12 @@ import { simulateContract, waitForTransactionReceipt, writeContract } from 'viem
 import { base } from 'viem/chains'
 import { usdc } from 'viem/tokens'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import { PaymentPolicyError } from '../../src/errors.js'
-import type { EvmExec } from '../../src/evm.js'
-import { mppxFetch } from '../../src/mppx.js'
-import { tempoDex } from '../../src/routes/tempo.js'
-import { x402Fetch } from '../../src/x402.js'
-import { uniswap, usdbc } from '../swap-x402/uniswap.js'
+import { uniswap } from '../../../examples/swap-x402/uniswap.js'
+import { PaymentPolicyError } from '../../../src/errors.js'
+import type { EvmExec } from '../../../src/evm.js'
+import { mppxFetch } from '../../../src/mppx.js'
+import { tempoDex } from '../../../src/routes/tempo.js'
+import { x402Fetch } from '../../../src/x402.js'
 import { withServer } from './runtime.js'
 import { tempoServer } from './tempo-server.js'
 import { x402Server } from './x402-server.js'
@@ -27,6 +27,14 @@ vi.mock('viem/actions', async (original) => ({
 const key = generatePrivateKey()
 const account = privateKeyToAccount(key)
 const ousd = '0x20c0000000000000000000000000000000000001'
+const source = '0x0000000000000000000000000000000000000003' as const
+const deployment = {
+  chainId: base.id,
+  tokenIn: source,
+  tokenOut: usdc.addresses[base.id],
+  router: source,
+  quoter: source,
+}
 const depositAddress = '0x0000000000000000000000000000000000000002'
 const hash = `0x${'ab'.repeat(32)}` as const
 const baseWallet = createWalletClient({ account, chain: base, transport: http() })
@@ -146,7 +154,7 @@ function swapInput(): EvmExec {
     client: baseWallet,
     chainId: base.id,
     account: account.address,
-    tokenIn: { address: usdbc.addresses[base.id], decimals: 6, currency: 'USD' },
+    tokenIn: { address: source, decimals: 6, currency: 'USD' },
     tokenOut: { address: usdc.addresses[base.id], decimals: 6, currency: 'USD' },
     amountOut: 100_000n,
     maxAmountIn: 100_500n,
@@ -159,7 +167,7 @@ function swapInput(): EvmExec {
 describe('Uniswap example executor', () => {
   test.each([100, 500, 3000] as const)('quotes the configured %i fee tier', async (fee) => {
     const input = { ...swapInput(), signal: new AbortController().signal }
-    expect(await uniswap(fee).quote(input)).toEqual({
+    expect(await uniswap(fee, deployment).quote(input)).toEqual({
       amountIn: 100_000n,
       expiresAt: input.deadline,
     })
@@ -174,7 +182,7 @@ describe('Uniswap example executor', () => {
 
   test('bounds approval, preserves the signer, and encodes recipient, output, input cap, and deadline', async () => {
     const input = swapInput()
-    expect(await uniswap(100).execute(input)).toEqual({ reference: hash })
+    expect(await uniswap(100, deployment).execute(input)).toEqual({ reference: hash })
     const writes = vi.mocked(writeContract).mock.calls
     expect(writes).toHaveLength(2)
     expect(writes[0]?.[1]).toMatchObject({
@@ -210,14 +218,14 @@ describe('Uniswap example executor', () => {
         ...(invalid === 'expired' ? { deadline: 0 } : {}),
         ...(invalid === 'aborted' ? { signal: AbortSignal.abort() } : {}),
       }
-      await expect(uniswap(100).execute(modified)).rejects.toThrow()
+      await expect(uniswap(100, deployment).execute(modified)).rejects.toThrow()
       expect(writeContract).not.toHaveBeenCalled()
     },
   )
 
   test('failed approval prevents swap submission', async () => {
     vi.mocked(waitForTransactionReceipt).mockResolvedValue({ status: 'reverted' } as never)
-    await expect(uniswap(100).execute(swapInput())).rejects.toThrow('reverted')
+    await expect(uniswap(100, deployment).execute(swapInput())).rejects.toThrow('reverted')
     expect(writeContract).toHaveBeenCalledOnce()
   })
 
@@ -228,7 +236,7 @@ describe('Uniswap example executor', () => {
       return { status: 'success' } as never
     })
     await expect(
-      uniswap(100).execute({ ...swapInput(), signal: controller.signal }),
+      uniswap(100, deployment).execute({ ...swapInput(), signal: controller.signal }),
     ).rejects.toThrow()
     expect(writeContract).toHaveBeenCalledOnce()
   })

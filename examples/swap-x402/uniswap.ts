@@ -1,19 +1,7 @@
 import { type EvmExec, type EvmQuoteRequest, evmRoute } from 'machine-fetch/evm'
 import { type Address, encodeFunctionData, erc20Abi, getAddress, parseAbi } from 'viem'
 import { simulateContract, waitForTransactionReceipt, writeContract } from 'viem/actions'
-import { base } from 'viem/chains'
-import { defineToken, usdc } from 'viem/tokens'
 
-/** Canonical bridged USDC on Base; distinct from Circle's native USDC. */
-export const usdbc = defineToken({
-  addresses: { [base.id]: '0xd9aAEc86B65D86f6A7B5B1b0c42FFA531710b6CA' },
-  currency: 'USD',
-  decimals: 6,
-  symbol: 'USDbC',
-})
-
-const router = '0x2626664c2603336E57B271c5C0b26F421741e481'
-const quoter = '0x3d4e44Eb1374240CE5F1B871ab261CD16335B76a'
 const quoterAbi = parseAbi([
   'function quoteExactOutputSingle((address tokenIn,address tokenOut,uint256 amount,uint24 fee,uint160 sqrtPriceLimitX96) params) returns (uint256 amountIn,uint160 sqrtPriceX96After,uint32 initializedTicksCrossed,uint256 gasEstimate)',
 ])
@@ -31,17 +19,8 @@ export type UniswapDeployment = {
   tokenOut: Address
 }
 
-/** Quotes one trusted Base Uniswap V3 pool, then approves and swaps only the required shortfall. */
-export function uniswap(
-  fee: 100 | 500 | 3000,
-  deployment: UniswapDeployment = {
-    chainId: base.id,
-    router,
-    quoter,
-    tokenIn: usdbc.addresses[base.id],
-    tokenOut: usdc.addresses[base.id],
-  },
-) {
+/** Quotes one trusted Uniswap V3 pool, then approves and swaps only the required shortfall. */
+export function uniswap(fee: 100 | 500 | 3000, deployment: UniswapDeployment) {
   const { router, quoter } = deployment
   const matches = (input: Pick<EvmQuoteRequest, 'chainId' | 'client' | 'tokenIn' | 'tokenOut'>) =>
     input.chainId === deployment.chainId &&
