@@ -348,7 +348,7 @@ fully owned by the registered x402 scheme.
 
 ### Tempo atomic auto-swap
 
-`tempoDex()` is the named adapter for Mppx's canonical Tempo stablecoin DEX. Mppx checks
+`tempoDex({ chainId? })` is the named adapter for Mppx's canonical Tempo stablecoin DEX. Mppx checks
 the requested TIP-20 balance and may batch an exact-output stablecoin swap with payment in one
 transaction.
 
@@ -360,6 +360,8 @@ const fetchPaid = mppxFetch({
 })
 ```
 
+The optional positive safe-integer `chainId` selects a Tempo network; mainnet remains the default.
+Testnet and local integrations should explicitly configure their input and output tokens.
 The funder supplies Mppx credential context immediately before signing. `maxSlippageBps` is
 converted to Mppx's percent unit, so machine-fetch policy is authoritative even when the method has
 its own auto-swap configuration. The default input and output allowlist is canonical pathUSD and
@@ -636,3 +638,20 @@ An implementation conforms to this specification when:
   verification.
 - EVM and relay quote failures cannot suppress valid independent candidates.
 - Route, relay, and observer failures cannot bypass policy.
+
+## Runnable swap examples
+
+The four featured examples default to disposable local networks, not mainnet or public testnet.
+Docker Compose runs Anvil Tempo (31337) and EVM (31338) containers without forks. Shared fixtures
+in `test/e2e` seed a pathUSD/USDC Tempo order book and a USDT/USDC Uniswap V3 pool. USDC and USDT
+are local test tokens; the EVM payment token verifies EIP-3009 authorizations. Payers and recipients
+are generated in memory. Example clients contain only payment configuration and the paid request.
+
+`pnpm test:e2e` runs all four scenarios with real HTTP, signing, transactions, receipts, and
+balance assertions. The atomic scenario checks source spending and recipient delivery within
+the same transaction. The policy example verifies unchanged balances after rejection. EVM and
+cross-chain examples check settlement and funding transfers. CI runs the same Docker suite.
+
+The cross-chain example uses a local inventory relay with a fixed 1:1 exchange rate and real
+source/destination transfers. It emulates the relay boundary, not a production provider, bridge,
+or solver. Nodes and state are discarded after each run, including failures.

@@ -1,0 +1,243 @@
+import { x402Client } from '@x402/core/client'
+import { ExactEvmScheme } from '@x402/evm/exact/client'
+import { tempo as tempoMethod } from 'mppx/client'
+import { createWalletClient, decodeFunctionData, getAddress, http, parseAbi } from 'viem'
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
+import { simulateContract, waitForTransactionReceipt, writeContract } from 'viem/actions'
+import { base } from 'viem/chains'
+import { usdc } from 'viem/tokens'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { uniswap } from '../../../examples/swap-x402/uniswap.js'
+import { PaymentPolicyError } from '../../../src/errors.js'
+import type { EvmExec } from '../../../src/evm.js'
+import { mppxFetch } from '../../../src/mppx.js'
+import { tempoDex } from '../../../src/routes/tempo.js'
+import { x402Fetch } from '../../../src/x402.js'
+import { withServer } from './runtime.js'
+import { tempoServer } from './tempo-server.js'
+import { x402Server } from './x402-server.js'
+
+vi.mock('viem/actions', async (original) => ({
+  ...(await original<typeof import('viem/actions')>()),
+  simulateContract: vi.fn(),
+  writeContract: vi.fn(),
+  waitForTransactionReceipt: vi.fn(),
+}))
+
+const key = generatePrivateKey()
+const account = privateKeyToAccount(key)
+const ousd = '0x20c0000000000000000000000000000000000001'
+const source = '0x0000000000000000000000000000000000000003' as const
+const deployment = {
+  chainId: base.id,
+  tokenIn: source,
+  tokenOut: usdc.addresses[base.id],
+  router: source,
+  quoter: source,
+}
+const depositAddress = '0x0000000000000000000000000000000000000002'
+const hash = `0x${'ab'.repeat(32)}` as const
+const baseWallet = createWalletClient({ account, chain: base, transport: http() })
+
+beforeEach(() => {
+  vi.stubEnv('RECIPIENT_ADDRESS', account.address)
+  vi.stubEnv('SERVER_PRIVATE_KEY', key)
+  vi.mocked(simulateContract).mockImplementation(
+    async (_client, parameters) =>
+      ({
+        request: parameters,
+        result: [100_000n, 0n, 0, 0n],
+      }) as never,
+  )
+  vi.mocked(writeContract).mockResolvedValue(hash)
+  vi.mocked(waitForTransactionReceipt).mockResolvedValue({ status: 'success' } as never)
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.resetAllMocks()
+  vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
+})
+
+describe('runnable paid servers', () => {
+  test.each([
+    { path: '/api/paid', allowed: true },
+    { path: '/api/expensive', allowed: false },
+  ])('Tempo policy gates $path before credential creation', async ({ path, allowed }) => {
+    const beforeSigning = new Error('Stopped before live signing')
+    const createCredential = vi.fn().mockRejectedValue(beforeSigning)
+    const fetchPaid = mppxFetch({
+      methods: [{ ...tempoMethod.charge({ account }), createCredential }],
+      funders: [tempoDex({ inputs: [ousd] })],
+      policy: { maxPayment: { amount: '0.25', currency: 'USD' }, maxSlippageBps: 50 },
+    })
+    try {
+      await withServer(tempoServer(), async (origin) => {
+        await expect(fetchPaid(`${origin}${path}`)).rejects.toThrow(
+          allowed ? beforeSigning : PaymentPolicyError,
+        )
+      })
+      if (allowed)
+        expect(createCredential).toHaveBeenCalledWith(
+          expect.objectContaining({
+            context: expect.objectContaining({
+              autoSwap: { tokenIn: [getAddress(ousd)], slippage: 0.5 },
+            }),
+          }),
+        )
+      else expect(createCredential).not.toHaveBeenCalled()
+      expect(writeContract).not.toHaveBeenCalled()
+    } finally {
+      fetchPaid.dispose()
+    }
+  })
+
+  test('official x402 client pays the local server with a real signature and mocked settlement', async () => {
+    const payer = privateKeyToAccount(generatePrivateKey())
+    const client = new x402Client().register(`eip155:${base.id}`, new ExactEvmScheme(payer))
+    const fetchPaid = x402Fetch(client, { policy: { maxPayment: 250_000n } })
+    try {
+      await withServer(x402Server(), async (origin) => {
+        const response = await fetchPaid(`${origin}/api/paid`)
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual({ data: 'Paid with USDC via x402' })
+      })
+      expect(simulateContract).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          functionName: 'transferWithAuthorization',
+          args: expect.arrayContaining([payer.address, account.address, 100_000n]),
+        }),
+      )
+      expect(writeContract).toHaveBeenCalledOnce()
+    } finally {
+      fetchPaid.dispose()
+    }
+  })
+
+  test('settlement errors are redacted before upstream logging or responses', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.mocked(simulateContract).mockRejectedValue(new Error('secret transaction details'))
+    const payer = privateKeyToAccount(generatePrivateKey())
+    const client = new x402Client().register(`eip155:${base.id}`, new ExactEvmScheme(payer))
+    const fetchPaid = x402Fetch(client, { policy: { maxPayment: 250_000n } })
+    try {
+      await withServer(x402Server(), async (origin) => {
+        const response = await fetchPaid(`${origin}/api/paid`)
+        expect(response.status).toBe(402)
+        expect(await response.text()).not.toContain('secret transaction details')
+      })
+      expect(log).not.toHaveBeenCalled()
+      expect(writeContract).not.toHaveBeenCalled()
+    } finally {
+      fetchPaid.dispose()
+    }
+  })
+
+  test('server errors never disclose upstream error messages', async () => {
+    await withServer(
+      async () => {
+        throw new Error('secret upstream payload')
+      },
+      async (origin) => {
+        const response = await fetch(origin)
+        expect(response.status).toBe(500)
+        expect(await response.text()).toBe('Payment verification or settlement failed')
+      },
+    )
+  })
+})
+
+function swapInput(): EvmExec {
+  return {
+    client: baseWallet,
+    chainId: base.id,
+    account: account.address,
+    tokenIn: { address: source, decimals: 6, currency: 'USD' },
+    tokenOut: { address: usdc.addresses[base.id], decimals: 6, currency: 'USD' },
+    amountOut: 100_000n,
+    maxAmountIn: 100_500n,
+    quote: { amountIn: 100_000n },
+    deadline: Math.floor(Date.now() / 1_000) + 120,
+    signal: new AbortController().signal,
+  }
+}
+
+describe('Uniswap example executor', () => {
+  test.each([100, 500, 3000] as const)('quotes the configured %i fee tier', async (fee) => {
+    const input = { ...swapInput(), signal: new AbortController().signal }
+    expect(await uniswap(fee, deployment).quote(input)).toEqual({
+      amountIn: 100_000n,
+      expiresAt: input.deadline,
+    })
+    expect(simulateContract).toHaveBeenCalledWith(
+      baseWallet,
+      expect.objectContaining({
+        functionName: 'quoteExactOutputSingle',
+        args: [expect.objectContaining({ fee, amount: 100_000n })],
+      }),
+    )
+  })
+
+  test('bounds approval, preserves the signer, and encodes recipient, output, input cap, and deadline', async () => {
+    const input = swapInput()
+    expect(await uniswap(100, deployment).execute(input)).toEqual({ reference: hash })
+    const writes = vi.mocked(writeContract).mock.calls
+    expect(writes).toHaveLength(2)
+    expect(writes[0]?.[1]).toMatchObject({
+      account,
+      functionName: 'approve',
+      args: [expect.any(String), 100_500n],
+    })
+    const transaction = writes[1]?.[1] as unknown as { args: [bigint, [`0x${string}`]] }
+    expect(transaction.args[0]).toBe(BigInt(input.deadline))
+    const call = decodeFunctionData({
+      abi: parseAbi([
+        'function exactOutputSingle((address tokenIn,address tokenOut,uint24 fee,address recipient,uint256 amountOut,uint256 amountInMaximum,uint160 sqrtPriceLimitX96) params) payable returns (uint256 amountIn)',
+      ]),
+      data: transaction.args[1][0],
+    })
+    expect(call.args[0]).toMatchObject({
+      recipient: account.address,
+      amountOut: 100_000n,
+      amountInMaximum: 100_500n,
+    })
+  })
+
+  test.each(['chain', 'input', 'output', 'wallet', 'expired', 'aborted'] as const)(
+    'rejects %s before writing',
+    async (invalid) => {
+      const input = swapInput()
+      const modified: EvmExec = {
+        ...input,
+        ...(invalid === 'chain' ? { chainId: 1 } : {}),
+        ...(invalid === 'input' ? { tokenIn: input.tokenOut } : {}),
+        ...(invalid === 'output' ? { tokenOut: input.tokenIn } : {}),
+        ...(invalid === 'wallet' ? { account: depositAddress } : {}),
+        ...(invalid === 'expired' ? { deadline: 0 } : {}),
+        ...(invalid === 'aborted' ? { signal: AbortSignal.abort() } : {}),
+      }
+      await expect(uniswap(100, deployment).execute(modified)).rejects.toThrow()
+      expect(writeContract).not.toHaveBeenCalled()
+    },
+  )
+
+  test('failed approval prevents swap submission', async () => {
+    vi.mocked(waitForTransactionReceipt).mockResolvedValue({ status: 'reverted' } as never)
+    await expect(uniswap(100, deployment).execute(swapInput())).rejects.toThrow('reverted')
+    expect(writeContract).toHaveBeenCalledOnce()
+  })
+
+  test('cancellation after approval prevents swap submission', async () => {
+    const controller = new AbortController()
+    vi.mocked(waitForTransactionReceipt).mockImplementation(async () => {
+      controller.abort()
+      return { status: 'success' } as never
+    })
+    await expect(
+      uniswap(100, deployment).execute({ ...swapInput(), signal: controller.signal }),
+    ).rejects.toThrow()
+    expect(writeContract).toHaveBeenCalledOnce()
+  })
+})

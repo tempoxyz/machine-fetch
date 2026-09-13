@@ -70,4 +70,19 @@ describe('tempoDex', () => {
     const source = tempoDex({ inputs: [ousd] })
     expect(source.resolve?.(unsupported)).toBeUndefined()
   })
+  test.each([31337, 42431])('resolves only the explicitly selected chain %i', (chainId) => {
+    const funder = tempoDex({ chainId, inputs: [ousd], outputs: [pathUsd] })
+    expect(funder.resolve?.({ ...requirement, network: `eip155:${chainId}` })).toMatchObject({
+      currency: 'USD',
+      decimals: 6,
+    })
+    expect(funder.resolve?.(requirement)).toBeUndefined()
+  })
+
+  test.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1])(
+    'rejects invalid chain ID %s',
+    (chainId) => {
+      expect(() => tempoDex({ chainId })).toThrow('positive safe integer')
+    },
+  )
 })

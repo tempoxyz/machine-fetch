@@ -1,0 +1,21 @@
+services:
+  tempo:
+    image: ghcr.io/foundry-rs/foundry:v1.8.1
+    entrypoint: anvil
+    command: --network tempo --chain-id 31337 --host 0.0.0.0 --silent
+    ports: ["127.0.0.1::8545"]
+    healthcheck:
+      test: ["CMD", "cast", "chain-id", "--rpc-url", "http://127.0.0.1:8545"]
+      interval: 1s
+      timeout: 5s
+      retries: 30
+  evm:
+    image: ghcr.io/foundry-rs/foundry:v1.8.1
+    entrypoint: anvil
+    command: --chain-id 31338 --host 0.0.0.0 --silent
+    ports: ["127.0.0.1::8545"]
+    healthcheck:
+      test: ["CMD", "cast", "chain-id", "--rpc-url", "http://127.0.0.1:8545"]
+      interval: 1s
+      timeout: 5s
+      retries: 30
