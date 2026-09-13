@@ -229,20 +229,18 @@ Start with the [client integration guide](./docs/INTEGRATIONS.md) for transport 
 errors, lifecycle handling, and cross-chain composition. Cross-chain and custom funding examples
 export factories that accept your trusted wallet/provider dependencies.
 
+Four runnable swap examples. Each deploys local chains, tokens, liquidity, and a paid HTTP
+server. No wallet setup, faucet, or public RPC is required. Run all four with `pnpm test:e2e`. See [setup and prerequisites](./examples/README.md).
 
-| Example | Purpose |
-| --- | --- |
-| [`client-transport.ts`](./examples/client-transport.ts) | Inject a Fetch transport into an existing x402 client |
-| [`tempo-autoswap.ts`](./examples/tempo-autoswap.ts) | Atomic OUSD-to-payment-token swap on Tempo |
-| [`mppx-x402.ts`](./examples/mppx-x402.ts) | OUSD-funded Tempo MPP plus x402 in one Mppx client |
-| [`existing-x402.ts`](./examples/existing-x402.ts) | Wrap an official x402 client |
-| [`evm-fund.ts`](./examples/evm-fund.ts) | Viem currencies and a trusted exact-output route |
-| [`relay-protocol.ts`](./examples/relay-protocol.ts) | Named Relay Protocol adapter with explicit execution trust |
-| [`cross-chain-x402.ts`](./examples/cross-chain-x402.ts) | Pay Base USDC x402 from OUSD on Tempo through a relay |
-| [`cross-chain-mppx.ts`](./examples/cross-chain-mppx.ts) | Same Tempo-to-Base flow through Mppx's x402 client |
-| [`mppx-cross-chain.config.ts`](./examples/mppx-cross-chain.config.ts) | Add the same relay-backed funder to the Mppx CLI |
-| [`custom-funder.ts`](./examples/custom-funder.ts) | Bring a treasury, exchange, or custom wallet |
-| [`tempo-testnet-mpp-x402`](./examples/tempo-testnet-mpp-x402/) | Relay Tempo testnet PATH into a combined server's Base Sepolia x402 offer |
+| Level | Example | Purpose |
+| --- | --- | --- |
+| Basic | [Swap and pay on Tempo](./examples/swap-and-pay/) | Atomic local OUSD → PAY swap and payment |
+| Basic | [Swap with spending limits](./examples/swap-with-limits/) | Successful swap and deterministic payment-policy rejection |
+| Intermediate | [Swap to pay an x402 API](./examples/swap-x402/) | Local Uniswap V3 swap followed by real x402 settlement |
+| Intermediate | [Cross-chain swap and pay](./examples/cross-chain-swap/) | Local Tempo OUSD → EVM USDC through an inventory relay |
+
+Existing integration snippets and the [testnet inventory-relay demo](./examples/tempo-testnet-mpp-x402/)
+remain in `examples/`.
 
 ## Design
 

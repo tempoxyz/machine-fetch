@@ -8,6 +8,8 @@ const tempoUsdc = '0x20C000000000000000000000b9537d11c60E8b50' as Address
 
 /** Options for Mppx's canonical Tempo stablecoin DEX route. */
 export type TempoDexOptions = Readonly<{
+  /** Tempo chain ID; set explicitly for testnet or local Tempo nodes. Defaults to mainnet. */
+  chainId?: number
   /** Allowed funding tokens. Replaces the canonical pathUSD and USDC defaults when supplied. */
   inputs?: readonly Address[]
   /** Requested Tempo USD tokens eligible for automatic acquisition. */
@@ -21,13 +23,16 @@ export type TempoDexOptions = Readonly<{
  * unnecessary because the funder supplies credential context immediately before signing.
  */
 export function tempoDex(options: TempoDexOptions = {}): Funder {
+  const chainId = options.chainId ?? tempo.id
+  if (!Number.isSafeInteger(chainId) || chainId <= 0)
+    throw new FundingError('Tempo chain ID must be a positive safe integer')
   const tokenIn = Object.freeze(
     (options.inputs ?? [pathUsd, tempoUsdc]).map((token) => getAddress(token)),
   )
   const outputs = Object.freeze(
     (options.outputs ?? [pathUsd, tempoUsdc]).map((token) => getAddress(token)),
   )
-  const network = `eip155:${tempo.id}`
+  const network = `eip155:${chainId}`
   return Object.freeze({
     name: 'tempo-dex',
     resolve(requirement) {

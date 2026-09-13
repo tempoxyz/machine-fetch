@@ -6,6 +6,7 @@ export default defineConfig({
     alias: {
       'machine-fetch/presets': fileURLToPath(new URL('./src/presets.ts', import.meta.url)),
       'machine-fetch/relay': fileURLToPath(new URL('./src/relay.ts', import.meta.url)),
+      'machine-fetch/evm': fileURLToPath(new URL('./src/evm.ts', import.meta.url)),
     },
   },
   test: {
