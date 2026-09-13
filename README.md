@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-<p align="center"><b>Fetch with automatic payments, swaps, and spending limits.</b></p>
+<p align="center"><b>Fetch designed for agents, with automatic payments, swaps, and spending limits.</b></p>
 
 <p align="center">
   <a href="./docs/API.md">Documentation</a> · <a href="#install">Install</a> · <a href="#quick-start">Quick Start</a> · <a href="#examples">Examples</a>
@@ -35,7 +35,7 @@ npm install machine-fetch @x402/core @x402/fetch @x402/evm viem
 
 ## Quick Start
 
-Pay a Tempo API with automatic stablecoin swaps and a $0.25 payment limit:
+Pay an API over Tempo with automatic stablecoin swaps and a $0.25 payment limit:
 
 ```ts
 import { mppxFetch } from 'machine-fetch/mppx'
@@ -84,8 +84,8 @@ Add funders to either wrapper's `funders` array. Routes and wallets are configur
 
 | Interface | Use |
 | --- | --- |
-| [`tempoDex`](./docs/API.md#machine-fetchtempo) | Atomic Tempo swap and payment through Mppx |
-| [`evmFund`](./docs/API.md#machine-fetchevm) | Swap ERC-20 tokens before payment |
+| [`tempoDex`](./docs/API.md#machine-fetchtempo) | Atomic Tempo swaps via the Stablecoin dex |
+| [`evmFund`](./docs/API.md#machine-fetchevm) | Swap ERC-20 tokens before payment via pluggable dexes |
 | [`relayFund`](./docs/API.md#machine-fetchrelay) | Acquire the payment token on another chain |
 
 See the [integration guide](./docs/INTEGRATIONS.md) for client setup, custom transports,
