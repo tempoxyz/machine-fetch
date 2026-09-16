@@ -24,7 +24,7 @@ const account = createViemAccount(privy, {
 const funding = evmFund({
   outputs: [requestedToken],
   inputs: [ousd],
-  routes: [privySwap({ client: privy, wallet })],
+  routes: [privySwap({ client: privy, wallet, id: () => stableFundingOperationId })],
   client: () => viemClient,
   account: account.address,
 })
@@ -33,6 +33,10 @@ const funding = evmFund({
 `privySwap` quotes and executes `exact_output`, forwards `maxSlippageBps`, validates the chain and
 token pair, polls wallet-action status, and reports `estimatedAmountIn` plus actual `amountIn`.
 `evmFund` then verifies the acquired token balance.
+
+`id` must return the same non-empty operation ID when retrying one acquisition and a new ID for a
+later acquisition. Privy uses it as the provider idempotency key, so ambiguous confirmation does
+not require submitting another swap.
 
 ## Cross-chain swaps
 
@@ -62,6 +66,9 @@ type PrivyRouteOptions = Readonly<{
   wallet: { id: string; address: Address }
   authorizationContext?: PrivyAuthorizationContext
   pollIntervalMs?: number // default 1000; same-chain only
+}>
+type PrivySwapOptions = PrivyRouteOptions & Readonly<{
+  id(request: EvmExec): MaybePromise<string>
 }>
 ```
 

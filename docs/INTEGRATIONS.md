@@ -73,7 +73,13 @@ const account = createViemAccount(privy, { walletId: wallet.id, address: wallet.
 const funding = evmFund({
   outputs: [requestedToken],
   inputs: [ousd],
-  routes: [privySwap({ client: privy, wallet })],
+  routes: [
+    privySwap({
+      client: privy,
+      wallet,
+      id: () => stableFundingOperationId,
+    }),
+  ],
   client: () => viemClient,
   account: account.address,
 })
@@ -84,6 +90,10 @@ Privy execution is explicitly `provider-managed`: quotes are estimates, and Priv
 `maxAmountIn`. The funder verifies the acquired balance and reports both `estimatedAmountIn` and
 actual `amountIn`. A `maxFundingSpend` policy rejects this mode because it cannot provide a hard
 pre-execution input or fee ceiling.
+
+`id` must return the same non-empty operation ID when retrying one acquisition and a new ID for a
+later acquisition. Privy uses it as the idempotency key, preventing a retry after ambiguous status
+polling from submitting another swap.
 
 Use `privyRoute({ client, wallet })` inside `relayFund` for cross-chain routes. Configure a durable
 operation store and stable ID as for other resumable routes; the Privy wallet-action ID is persisted

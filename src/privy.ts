@@ -1,12 +1,13 @@
 import { type Address, getAddress } from 'viem'
 import { FundingError } from './errors.js'
-import { type EvmRoute, evmRoute } from './evm.js'
+import { type EvmExec, type EvmRoute, evmRoute } from './evm.js'
 import type {
   ProviderManagedRelayQuote,
   ProviderManagedRelayRoute,
   RelayOperation,
   RelayRequest,
 } from './relay.js'
+import type { MaybePromise } from './types.js'
 
 /** Narrow Privy SDK surface consumed by the adapters. */
 export type PrivyClient = Readonly<{
@@ -86,8 +87,15 @@ export type PrivyRouteOptions = Readonly<{
   pollIntervalMs?: number
 }>
 
+/** Configuration for same-chain Privy swaps with retry-safe provider idempotency. */
+export type PrivySwapOptions = PrivyRouteOptions &
+  Readonly<{
+    /** Return one stable ID per intended acquisition; reuse it only to recover that acquisition. */
+    id(request: EvmExec): MaybePromise<string>
+  }>
+
 /** Creates an estimate-only, exact-output EVM route executed as a Privy wallet action. */
-export function privySwap(options: PrivyRouteOptions): EvmRoute {
+export function privySwap(options: PrivySwapOptions): EvmRoute {
   const configured = validateOptions(options)
   return evmRoute({
     name: 'privy',
@@ -128,6 +136,9 @@ export function privySwap(options: PrivyRouteOptions): EvmRoute {
     async execute(request) {
       request.signal?.throwIfAborted()
       assertWallet(request.account, configured.wallet.address)
+      const operationId = await configured.id(request)
+      if (typeof operationId !== 'string' || !operationId.trim())
+        throw new FundingError('Privy operation ID must be a non-empty string')
       const network = `eip155:${request.chainId}`
       const action = parseAction(
         await configured.client
@@ -140,7 +151,7 @@ export function privySwap(options: PrivyRouteOptions): EvmRoute {
               amount_type: 'exact_output' as const,
               source: { asset_address: request.tokenIn.address, caip2: network },
               destination: { asset_address: request.tokenOut.address, caip2: network },
-              idempotency_key: crypto.randomUUID(),
+              idempotency_key: operationId,
               slippage_bps: request.maxSlippageBps ?? 100,
             }),
           ),
@@ -243,17 +254,17 @@ type QuoteValues = Readonly<{
   expiresAt?: number
 }>
 
-function validateOptions(options: PrivyRouteOptions): PrivyRouteOptions {
-  if (!options.wallet.id.trim()) throw new FundingError('Privy wallet ID is required')
+function validateOptions<const options extends PrivyRouteOptions>(value: options): options {
+  if (!value.wallet.id.trim()) throw new FundingError('Privy wallet ID is required')
   if (
-    options.pollIntervalMs !== undefined &&
-    (!Number.isFinite(options.pollIntervalMs) || options.pollIntervalMs <= 0)
+    value.pollIntervalMs !== undefined &&
+    (!Number.isFinite(value.pollIntervalMs) || value.pollIntervalMs <= 0)
   )
     throw new FundingError('pollIntervalMs must be positive')
   return Object.freeze({
-    ...options,
-    wallet: Object.freeze({ ...options.wallet, address: getAddress(options.wallet.address) }),
-  })
+    ...value,
+    wallet: Object.freeze({ ...value.wallet, address: getAddress(value.wallet.address) }),
+  }) as options
 }
 
 function withAuthorization<const value extends object>(
@@ -296,7 +307,7 @@ function parseQuote(response: unknown, terms: Terms): QuoteValues {
   const minAmountOut = parseAmount(response.minimum_output_amount, 'minimum output amount')
   if (
     response.caip2 !== terms.fromNetwork ||
-    (response.destination_caip2 !== undefined && response.destination_caip2 !== terms.toNetwork) ||
+    !sameDestinationNetwork(response.destination_caip2, terms) ||
     !sameAsset(response.input_token, terms.fromAsset) ||
     !sameAsset(response.output_token, terms.toAsset) ||
     minAmountOut < terms.amountOut ||
@@ -327,7 +338,7 @@ function validateAction(
     action.type !== 'swap' ||
     action.status !== 'succeeded' ||
     action.caip2 !== terms.fromNetwork ||
-    (action.destination_caip2 !== undefined && action.destination_caip2 !== terms.toNetwork) ||
+    !sameDestinationNetwork(action.destination_caip2, terms) ||
     !sameAsset(action.input_token, terms.fromAsset) ||
     !sameAsset(action.output_token, terms.toAsset)
   )
@@ -415,6 +426,12 @@ function parseAction(value: unknown): PrivyAction {
 
 function sameAsset(actual: unknown, expected: string): boolean {
   return typeof actual === 'string' && actual.toLowerCase() === expected.toLowerCase()
+}
+
+function sameDestinationNetwork(actual: unknown, terms: Terms): boolean {
+  return terms.fromNetwork === terms.toNetwork
+    ? actual === undefined || actual === terms.toNetwork
+    : actual === terms.toNetwork
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {

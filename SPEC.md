@@ -544,16 +544,18 @@ hard budget.
 
 ### Privy wallet actions
 
-`privySwap({ client, wallet })` implements provider-managed same-chain EVM funding. It requests and
-executes exact output with policy slippage, validates chain and token identity, waits for terminal
-wallet-action success, reports estimated and actual input, and relies on independent post-balance
-verification.
+`privySwap({ client, wallet, id })` implements provider-managed same-chain EVM funding. It requests
+and executes exact output with policy slippage, validates chain and token identity, waits for
+terminal wallet-action success, reports estimated and actual input, and relies on independent
+post-balance verification. `id` returns a stable identifier per intended acquisition and becomes
+Privy's idempotency key; retries reuse it, while later acquisitions require a new identifier.
 
 `privyRoute({ client, wallet })` implements a provider-managed resumable relay route. It uses the
 stable operation ID as Privy's idempotency key, persists the returned wallet-action ID, reconciles
 terminal status, reports actual input/output, and relies on destination-balance verification. If
 submission succeeds but its action ID is lost, automatic resubmission is forbidden and operator
-reconciliation is required.
+reconciliation is required. Cross-chain quotes and actions must explicitly report the requested
+destination network.
 
 ## Events
 

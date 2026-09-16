@@ -347,6 +347,8 @@ The subpath also exports `EvmClient`, `EvmToken`, `EvmQuote`, `EvmQuoteRequest`,
 Creates a provider-managed `EvmRoute` backed by Privy wallet actions. Quote and execution use
 `amount_type: 'exact_output'` and policy slippage. The route validates action identity and terminal
 amounts; `evmFund` independently verifies the resulting token balance.
+`options.id(request)` must return one stable non-empty ID per intended acquisition. Privy uses it
+as the idempotency key so retrying an ambiguous execution reconciles the same wallet action.
 
 ### `privyRoute(options)`
 
@@ -361,6 +363,9 @@ type PrivyRouteOptions = {
   wallet: { id: string; address: Address }
   authorizationContext?: PrivyAuthorizationContext
   pollIntervalMs?: number // default 1000; same-chain confirmation polling
+}
+type PrivySwapOptions = PrivyRouteOptions & {
+  id(request: EvmExec): MaybePromise<string>
 }
 ```
 

@@ -8,6 +8,7 @@ import {
   type PrivyAction,
   type PrivyClient,
   type PrivyQuoteResponse,
+  type PrivySwapOptions,
   privyRoute,
   privySwap,
 } from './privy.js'
@@ -73,6 +74,10 @@ function mockPrivy(
   return { client, execute, get, quote: quoteCall }
 }
 
+function swap(client: PrivyClient, overrides: Partial<Omit<PrivySwapOptions, 'client'>> = {}) {
+  return privySwap({ client, wallet, id: () => 'operation-id', ...overrides })
+}
+
 function quoteRequest(overrides: Partial<EvmQuoteRequest> = {}): EvmQuoteRequest {
   return {
     amountOut: 100n,
@@ -136,7 +141,7 @@ describe('privySwap', () => {
     const funder = evmFund({
       outputs: [output],
       inputs: [input],
-      routes: [privySwap({ client: privy.client, wallet, pollIntervalMs: 1 })],
+      routes: [swap(privy.client, { pollIntervalMs: 1 })],
       client: () => ({ account: { address: walletAddress } }) as unknown as EvmClient,
       balance: ({ token }) => (token.address === outputAddress ? (funded ? 100n : 0n) : 1_000n),
     })
@@ -162,17 +167,22 @@ describe('privySwap', () => {
     )
     expect(privy.execute).toHaveBeenCalledWith(
       wallet.id,
-      expect.objectContaining({ amount_type: 'exact_output', slippage_bps: 50 }),
+      expect.objectContaining({
+        amount_type: 'exact_output',
+        idempotency_key: 'operation-id',
+        slippage_bps: 50,
+      }),
     )
   })
 
   test.each([
     ['wrong output', quote({ output_token: inputAddress })],
+    ['wrong destination', quote({ destination_caip2: 'eip155:1' })],
     ['insufficient minimum', quote({ minimum_output_amount: '99' })],
     ['expired', quote({ expires_at: 1 })],
   ])('rejects an invalid Privy quote: %s', async (_name, response) => {
     const privy = mockPrivy({ quote: response })
-    const route = privySwap({ client: privy.client, wallet })
+    const route = swap(privy.client)
     await expect(route.quote(quoteRequest({ maxSlippageBps: 50 }))).rejects.toThrow('Privy quote')
   })
 
@@ -180,9 +190,7 @@ describe('privySwap', () => {
     const expiresAt = Math.floor(Date.now() / 1_000) + 20
     const privy = mockPrivy({ quote: quote({ expires_at: expiresAt }) })
     privy.get.mockResolvedValueOnce(action({ status: 'pending' })).mockResolvedValueOnce(action())
-    const route = privySwap({
-      client: privy.client,
-      wallet,
+    const route = swap(privy.client, {
       authorizationContext: { signatures: ['signature'] },
       pollIntervalMs: 1,
     })
@@ -211,6 +219,7 @@ describe('privySwap', () => {
       privySwap({
         client: privy.client,
         wallet: invalidWallet,
+        id: () => 'operation-id',
         ...(pollIntervalMs === undefined ? {} : { pollIntervalMs }),
       }),
     ).toThrow()
@@ -218,12 +227,24 @@ describe('privySwap', () => {
 
   test('rejects a mismatched wallet before execution', async () => {
     const privy = mockPrivy()
-    const route = privySwap({ client: privy.client, wallet })
+    const route = swap(privy.client)
     await expect(
       route.execute(execRequest({ account: '0x0000000000000000000000000000000000000004' })),
     ).rejects.toThrow('does not match')
     expect(privy.execute).not.toHaveBeenCalled()
   })
+
+  test.each([[''], [undefined as unknown as string]])(
+    'rejects an invalid operation ID: %s',
+    async (operationId) => {
+      const privy = mockPrivy()
+      const route = swap(privy.client, { id: () => operationId })
+      await expect(route.execute(execRequest())).rejects.toThrow(
+        'operation ID must be a non-empty string',
+      )
+      expect(privy.execute).not.toHaveBeenCalled()
+    },
+  )
 
   test.each([
     ['failed', action({ status: 'failed' })],
@@ -231,18 +252,19 @@ describe('privySwap', () => {
     ['wrong action', action({ type: 'transfer' })],
     ['wrong wallet', action({ wallet_id: 'other-wallet' })],
     ['wrong action ID', action({ id: 'other-action' })],
+    ['wrong destination', action({ destination_caip2: 'eip155:1' })],
     ['short output', action({ output_amount: '99' })],
     ['invalid input', action({ input_amount: null })],
     ['zero input', action({ input_amount: '0' })],
   ])('rejects invalid terminal action: %s', async (_name, terminal) => {
     const privy = mockPrivy({ status: terminal })
-    const route = privySwap({ client: privy.client, wallet })
+    const route = swap(privy.client)
     await expect(route.execute(execRequest())).rejects.toThrow('Privy')
   })
 
   test('honors confirmation deadlines and cancellation between status calls', async () => {
     const privy = mockPrivy()
-    const route = privySwap({ client: privy.client, wallet })
+    const route = swap(privy.client)
     await expect(
       route.execute(execRequest({ deadline: Math.floor(Date.now() / 1_000) })),
     ).rejects.toThrow('timed out')
@@ -260,7 +282,7 @@ describe('privySwap', () => {
   test('cancels while waiting to poll Privy again', async () => {
     const controller = new AbortController()
     const privy = mockPrivy({ status: action({ status: 'pending' }) })
-    const route = privySwap({ client: privy.client, wallet, pollIntervalMs: 5_000 })
+    const route = swap(privy.client, { pollIntervalMs: 5_000 })
     const execution = route.execute(execRequest({ signal: controller.signal }))
     await vi.waitFor(() => expect(privy.get).toHaveBeenCalledOnce())
     controller.abort(new Error('stopped'))
@@ -270,9 +292,9 @@ describe('privySwap', () => {
   test('rejects a non-object wallet action response', async () => {
     const privy = mockPrivy()
     privy.get.mockResolvedValueOnce(null as unknown as PrivyAction)
-    await expect(
-      privySwap({ client: privy.client, wallet }).execute(execRequest()),
-    ).rejects.toThrow('Invalid Privy wallet action')
+    await expect(swap(privy.client).execute(execRequest())).rejects.toThrow(
+      'Invalid Privy wallet action',
+    )
   })
 
   test.each([
@@ -280,9 +302,9 @@ describe('privySwap', () => {
     ['wrong wallet', action({ status: 'pending', wallet_id: 'other-wallet' })],
   ])('rejects an invalid submitted action: %s', async (_name, submitted) => {
     const privy = mockPrivy({ execute: submitted })
-    await expect(
-      privySwap({ client: privy.client, wallet }).execute(execRequest()),
-    ).rejects.toThrow('configured wallet or action ID')
+    await expect(swap(privy.client).execute(execRequest())).rejects.toThrow(
+      'configured wallet or action ID',
+    )
     expect(privy.get).not.toHaveBeenCalled()
   })
 
@@ -291,17 +313,13 @@ describe('privySwap', () => {
     { ...quote(), input_amount: '0' },
   ])('rejects malformed quote response %#', async (response) => {
     const privy = mockPrivy({ quote: response as PrivyQuoteResponse })
-    await expect(privySwap({ client: privy.client, wallet }).quote(quoteRequest())).rejects.toThrow(
-      'Privy',
-    )
+    await expect(swap(privy.client).quote(quoteRequest())).rejects.toThrow('Privy')
   })
 
   test('rejects a non-object quote response', async () => {
     const privy = mockPrivy()
     privy.quote.mockResolvedValueOnce(null as unknown as PrivyQuoteResponse)
-    await expect(privySwap({ client: privy.client, wallet }).quote(quoteRequest())).rejects.toThrow(
-      'Invalid Privy quote',
-    )
+    await expect(swap(privy.client).quote(quoteRequest())).rejects.toThrow('Invalid Privy quote')
   })
 })
 
@@ -409,6 +427,40 @@ describe('privyRoute', () => {
     await expect(route.submit({ request, quote: await route.quote(request) })).rejects.toThrow(
       `Privy swap was ${status}`,
     )
+  })
+
+  test('requires the destination network in cross-chain quotes and actions', async () => {
+    const request = relayRequest()
+    const withoutDestination = quote({
+      caip2: request.from.network,
+      output_token: request.to.asset,
+    })
+    const invalidQuote = privyRoute({
+      client: mockPrivy({ quote: withoutDestination }).client,
+      wallet,
+    })
+    await expect(invalidQuote.quote(request)).rejects.toThrow('does not match')
+
+    const privy = mockPrivy({
+      quote: { ...withoutDestination, destination_caip2: request.to.network },
+      status: action({ caip2: request.from.network, output_token: request.to.asset }),
+    })
+    const route = privyRoute({ client: privy.client, wallet })
+    const relayQuote = await route.quote(request)
+    const { signal: _signal, ...savedRequest } = request
+    await expect(
+      route.status(
+        {
+          id: request.id,
+          route: route.name,
+          requirementKey: 'key',
+          request: savedRequest,
+          quote: relayQuote,
+          reference: 'action-id',
+        },
+        { signal: request.signal },
+      ),
+    ).rejects.toThrow('does not match')
   })
 
   test('maps pending and unsuccessful status and requires a saved action ID', async () => {

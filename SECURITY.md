@@ -37,7 +37,8 @@ Provider-managed routes, including Privy wallet actions, do not enforce machine-
 terminal status, actual amounts, and destination balance. Quotes remain estimates. These routes
 reject `maxFundingSpend`; use a bounded route or provider wallet policy when a pre-execution ceiling
 is required. Persist wallet-action IDs. A lost action ID is ambiguous and must not trigger blind
-resubmission.
+resubmission. Same-chain Privy swaps require a stable operation ID: reuse it only to reconcile one
+acquisition, and issue a new ID for each later acquisition.
 
 Cancellation prevents later library submissions and credential creation when observed, but cannot
 undo transactions already broadcast. Executors must check the signal before each external write.
