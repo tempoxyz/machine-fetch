@@ -19,6 +19,7 @@
       "machine-fetch/evm": ["./src/evm.ts"],
       "machine-fetch/mppx": ["./src/mppx.ts"],
       "machine-fetch/presets": ["./src/presets.ts"],
+      "machine-fetch/privy": ["./src/privy.ts"],
       "machine-fetch/relay": ["./src/relay.ts"],
       "machine-fetch/relay/protocol": ["./src/relay/relay-protocol.ts"],
       "machine-fetch/tempo": ["./src/routes/tempo.ts"],

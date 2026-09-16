@@ -71,14 +71,18 @@ The route owns router allowlisting, allowance strategy, simulation, and transact
 ```ts
 type EvmRoute = Readonly<{
   name: string
+  executionMode?: 'bounded' | 'provider-managed'
   quote(parameters: EvmQuoteRequest): MaybePromise<EvmQuote | undefined>
   execute(parameters: EvmExec): MaybePromise<
-    Readonly<{ reference?: string }> | undefined
+    Readonly<{ amountIn?: bigint; reference?: string }> | undefined
   >
 }>
 ```
 
-Returning `undefined` from `quote` declines the pair. Execution receives the account, frozen quote, policy-bounded `maxAmountIn`, and effective deadline.
+Returning `undefined` from `quote` declines the pair. Execution receives the account, frozen quote,
+policy-bounded `maxAmountIn`, `maxSlippageBps`, and effective deadline. Routes are `bounded` by
+default and must enforce `maxAmountIn`. Explicit `provider-managed` routes use the quote only as an
+estimate, report actual input after confirmation, and cannot satisfy `maxFundingSpend`.
 
 ## Exports
 

@@ -1,0 +1,71 @@
+---
+description: "Use Privy server-wallet actions for exact-output same-chain and cross-chain payment funding."
+showSearch: false
+---
+
+# `machine-fetch/privy` [Fund payments through Privy wallet actions]
+
+Privy routes are explicitly provider-managed. Machine-fetch uses an exact-output amount and local
+slippage policy, while Privy prices and submits the wallet action. The quote is an estimate rather
+than a bound. Terminal actual spend and independent destination balance checks remain mandatory.
+
+## Same-chain swaps
+
+```ts
+import { createViemAccount } from '@privy-io/node/viem'
+import { evmFund } from 'machine-fetch/evm'
+import { privySwap } from 'machine-fetch/privy'
+
+const account = createViemAccount(privy, {
+  walletId: wallet.id,
+  address: wallet.address,
+})
+
+const funding = evmFund({
+  outputs: [requestedToken],
+  inputs: [ousd],
+  routes: [privySwap({ client: privy, wallet })],
+  client: () => viemClient,
+  account: account.address,
+})
+```
+
+`privySwap` quotes and executes `exact_output`, forwards `maxSlippageBps`, validates the chain and
+token pair, polls wallet-action status, and reports `estimatedAmountIn` plus actual `amountIn`.
+`evmFund` then verifies the acquired token balance.
+
+## Cross-chain swaps
+
+```ts
+import { privyRoute } from 'machine-fetch/privy'
+import { relayFund } from 'machine-fetch/relay'
+
+const funding = relayFund({
+  from: tempoOusd({ account: wallet.address, asset: ousd }),
+  to: baseUsdc(wallet.address),
+  routes: [privyRoute({ client: privy, wallet })],
+  balance,
+  operations,
+  id: requirementKey => stableOperationId(requirementKey),
+})
+```
+
+The operation ID becomes Privy's idempotency key. `relayFund` saves the returned action ID before
+polling terminal status and verifying destination balance. If submission may have succeeded but the
+action ID was lost, the route requires operator reconciliation and never blindly resubmits.
+
+## Options
+
+```ts
+type PrivyRouteOptions = Readonly<{
+  client: PrivyClient
+  wallet: { id: string; address: Address }
+  authorizationContext?: PrivyAuthorizationContext
+  pollIntervalMs?: number // default 1000; same-chain only
+}>
+```
+
+The structural client accepts `PrivyClient` from `@privy-io/node` v0.20.0 or later. Authorization
+context stays inside the route closure and is never copied into quotes, receipts, events, or errors.
+`maxFundingSpend` rejects Privy routes because provider slippage is not a hard machine-fetch input
+or fee ceiling.

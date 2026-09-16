@@ -32,6 +32,13 @@ a bound. Missing accounting fails closed when caps are enabled. Payment price li
 bridge fees. Replenishment leaves wallet inventory, and separate operation IDs do not reserve
 that inventory or provide a cumulative spending budget.
 
+Provider-managed routes, including Privy wallet actions, do not enforce machine-fetch's quoted
+`maxAmountIn`. They send exact-output and slippage parameters to the provider, then validate
+terminal status, actual amounts, and destination balance. Quotes remain estimates. These routes
+reject `maxFundingSpend`; use a bounded route or provider wallet policy when a pre-execution ceiling
+is required. Persist wallet-action IDs. A lost action ID is ambiguous and must not trigger blind
+resubmission.
+
 Cancellation prevents later library submissions and credential creation when observed, but cannot
 undo transactions already broadcast. Executors must check the signal before each external write.
 

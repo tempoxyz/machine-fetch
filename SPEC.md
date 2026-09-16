@@ -78,6 +78,7 @@ machine-fetch/mppx   Mppx adapter, direct Fetch constructor, and CLI extension
 machine-fetch/x402   official x402 adapter and direct Fetch constructor
 machine-fetch/evm    Viem token resolution and trusted exact-output routes
 machine-fetch/presets canonical funding-account and token metadata
+machine-fetch/privy  Privy wallet-action swap and relay routes
 machine-fetch/relay  exact-output relay orchestration and route contracts
 machine-fetch/relay/<service> explicitly selected named relay-service routes
 machine-fetch/routes/<dex> explicitly selected named swap routes
@@ -225,6 +226,7 @@ type FundingReceipt = {
   status: 'available' | 'acquired'
   network: string
   assetIn?: string
+  estimatedAmountIn?: bigint
   amountIn?: bigint
   assetOut: string
   amountOut: bigint
@@ -237,6 +239,7 @@ selected `Funder.name` to `funding.complete` events.
 
 A receipt describes preparation, not final payment settlement. `available` means the requested
 asset was already present. `acquired` means the funder obtained the reported output amount.
+Provider-managed routes include `estimatedAmountIn` when `amountIn` is terminal actual spend.
 
 ## Request lifecycle
 
@@ -455,6 +458,10 @@ allowed. Maximum input cannot exceed the quoted input plus policy slippage. Each
 its network, asset, maximum atomic amount, kind (`provider` or `gas`), and whether it is already
 included in `maxAmountIn`. The route must validate these guarantees against executable actions.
 
+An explicitly `provider-managed` resumable route instead returns `amountOut`, `minAmountOut`, and
+`expiresAt` with an estimated `amountIn`. It remains exact-output and durable but is eligible only
+without `maxFundingSpend`. Terminal status may report actual input and output amounts.
+
 `maxFundingSpend` caps the maximum debit in each asset for one funding operation. The input
 maximum and all additional fees are summed per network/asset; included fees are not added twice.
 Every debited asset needs a ceiling. No exchange rate or gas price is inferred. Quotes missing
@@ -508,6 +515,7 @@ reverse a submitted transaction; durable operations remain available for reconci
 ```ts
 type EvmRoute = {
   name: string
+  executionMode?: 'bounded' | 'provider-managed'
   quote(
     parameters: EvmQuoteRequest,
   ): EvmQuote | undefined | Promise<EvmQuote | undefined>
@@ -527,8 +535,25 @@ type EvmQuote = {
 The route implementation owns router allowlisting, allowance strategy, quote validation,
 simulation, transaction construction, submission, and confirmation.
 
-The execution parameters include the quoted exact output, the slippage-adjusted `maxAmountIn`, and
-a deadline bounded by both local policy and quote expiry.
+The execution parameters include the quoted exact output, the slippage-adjusted `maxAmountIn`,
+`maxSlippageBps`, and a deadline bounded by both local policy and quote expiry. Routes default to
+bounded execution and must enforce `maxAmountIn`. An explicitly `provider-managed` route may
+instead execute a fresh exact-output request using `maxSlippageBps`; its quote is an estimate, it
+reports actual spend after confirmation, and it is ineligible when `maxFundingSpend` requires a
+hard budget.
+
+### Privy wallet actions
+
+`privySwap({ client, wallet })` implements provider-managed same-chain EVM funding. It requests and
+executes exact output with policy slippage, validates chain and token identity, waits for terminal
+wallet-action success, reports estimated and actual input, and relies on independent post-balance
+verification.
+
+`privyRoute({ client, wallet })` implements a provider-managed resumable relay route. It uses the
+stable operation ID as Privy's idempotency key, persists the returned wallet-action ID, reconciles
+terminal status, reports actual input/output, and relies on destination-balance verification. If
+submission succeeds but its action ID is lost, automatic resubmission is forbidden and operator
+reconciliation is required.
 
 ## Events
 
@@ -583,6 +608,8 @@ Non-Error preparation failures are replaced with a bounded generic error.
 - Relay funding preserves the configured challenged destination and confirms its balance before
   credential creation.
 - Exact output is fixed by the payment; input is bounded by quote and slippage policy.
+- Provider-managed routes are an explicit exception: input is estimated, provider slippage is
+  requested, actual spend is reported afterward, and hard funding budgets reject the route.
 - Only application-configured funders and routes may execute.
 - Paid-server metadata cannot introduce executable contracts, programs, spenders, or calldata.
 - Plain payment data is copied and frozen at trust boundaries. Opaque clients and wallet contexts

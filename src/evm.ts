@@ -42,6 +42,8 @@ export type EvmQuoteRequest = Readonly<{
   client: EvmClient
   /** Unix timestamp in seconds; execution must enforce this bound. */
   deadline: number
+  /** Maximum provider-managed execution slippage from local policy. */
+  maxSlippageBps?: number
   signal: AbortSignal
   tokenIn: EvmToken
   tokenOut: EvmToken
@@ -63,8 +65,12 @@ export type EvmExec = Omit<EvmQuoteRequest, 'deadline' | 'signal'> &
 /** Trusted swap or acquisition integration configured entirely by the caller. */
 export type EvmRoute = Readonly<{
   name: string
+  /** Omission requires execution to enforce maxAmountIn; provider-managed is estimate-only. */
+  executionMode?: 'bounded' | 'provider-managed'
   quote(parameters: EvmQuoteRequest): MaybePromise<EvmQuote | undefined>
-  execute(parameters: EvmExec): MaybePromise<Readonly<{ reference?: string }> | undefined>
+  execute(
+    parameters: EvmExec,
+  ): MaybePromise<Readonly<{ amountIn?: bigint; reference?: string }> | undefined>
 }>
 
 /** Options for the Viem-backed EVM funder. */
@@ -112,6 +118,7 @@ type Candidate = Readonly<{
 export function evmRoute<const route extends EvmRoute>(route: route): route {
   return Object.freeze({
     ...route,
+    executionMode: route.executionMode ?? 'bounded',
     name: route.name,
     execute: route.execute.bind(route),
     quote: route.quote.bind(route),
@@ -218,6 +225,7 @@ async function prepare(
             chainId: resolved.chainId,
             client,
             deadline: operationDeadline,
+            maxSlippageBps: slippageBps,
             tokenIn,
             tokenOut: resolved.token,
           },
@@ -260,6 +268,7 @@ async function prepare(
       tokenIn: selected.tokenIn,
       tokenOut: resolved.token,
       amountOut,
+      maxSlippageBps: slippageBps,
       quote: selected.quote,
       maxAmountIn: selected.maxAmountIn,
       deadline,
@@ -275,7 +284,10 @@ async function prepare(
       status: 'acquired',
       network: requirement.network,
       assetIn: selected.tokenIn.address,
-      amountIn: selected.quote.amountIn,
+      amountIn: result?.amountIn ?? selected.quote.amountIn,
+      ...(selected.route.executionMode === 'provider-managed'
+        ? { estimatedAmountIn: selected.quote.amountIn }
+        : {}),
       assetOut: resolved.token.address,
       amountOut,
       ...(result?.reference ? { reference: result.reference } : {}),

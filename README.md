@@ -35,6 +35,8 @@ Install only the integrations you use:
 npm install machine-fetch mppx viem
 # or
 npm install machine-fetch @x402/core @x402/fetch @x402/evm viem
+# or, for Privy-managed wallets and swaps
+npm install machine-fetch @privy-io/node viem
 ```
 
 ## Quick Start
@@ -163,6 +165,37 @@ default. One failing route cannot suppress other quotes. It never trusts server-
 or calldata.
 
 `evmFund` is for EVM clients where acquisition is a separate pre-funding transaction.
+
+### Privy wallets and swaps
+
+`machine-fetch/privy` connects Privy server wallets to same-chain EVM funding and resumable
+cross-chain funding. Create the payment signer with Privy's `createViemAccount`; machine-fetch does
+not handle or copy its authorization material.
+
+```ts
+import { createViemAccount } from '@privy-io/node/viem'
+import { evmFund } from 'machine-fetch/evm'
+import { privySwap } from 'machine-fetch/privy'
+
+const account = createViemAccount(privy, { walletId: wallet.id, address: wallet.address })
+const funding = evmFund({
+  outputs: [requestedToken],
+  inputs: [ousd],
+  routes: [privySwap({ client: privy, wallet })],
+  client: () => viemClient,
+  account: account.address,
+})
+```
+
+Privy execution is explicitly `provider-managed`: quotes are estimates, and Privy applies
+`maxSlippageBps` to a fresh exact-output execution rather than accepting machine-fetch's
+`maxAmountIn`. The funder still verifies the acquired balance and reports both
+`estimatedAmountIn` and actual `amountIn`. A `maxFundingSpend` policy rejects this mode because it
+cannot provide a hard pre-execution input or fee ceiling.
+
+Use `privyRoute({ client, wallet })` inside `relayFund` for cross-chain routes. Configure a durable
+operation store and stable ID as for other resumable routes; the Privy wallet-action ID is persisted
+and polled before the destination balance is verified.
 
 ### Cross-chain auto-swap: Tempo OUSD to Base USDC
 

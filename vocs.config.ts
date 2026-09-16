@@ -33,6 +33,7 @@ export default defineConfig({
       items: [
         { text: 'Presets', link: '/reference/presets' },
         { text: 'EVM routes', link: '/reference/evm' },
+        { text: 'Privy', link: '/reference/privy' },
         { text: 'Tempo stablecoin DEX', link: '/reference/tempo-stablecoin-dex' },
         { text: 'Relay', link: '/reference/relay' },
         { text: 'Relay Protocol', link: '/reference/relay-protocol' },

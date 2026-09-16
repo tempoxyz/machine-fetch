@@ -28,7 +28,7 @@ const source = relayFund({
 type RelayFundOptions = Readonly<{
   from: EvmAccount
   to: EvmAccount
-  routes: readonly (RelayRoute | ResumableRelayRoute)[]
+  routes: readonly (RelayRoute | AnyResumableRelayRoute)[]
   balance(account: EvmAccount): MaybePromise<bigint>
   id?(requirementKey: string): string
   concurrency?: number       // default 4
@@ -64,6 +64,8 @@ reference, and optional live expiry; machine-fetch binds it to the route and req
 type RelayResult = Readonly<{
   reference: string
   status: 'confirmed'
+  amountIn?: bigint
+  amountOut?: bigint
 }>
 ```
 
@@ -86,6 +88,10 @@ Only `completed` followed by a sufficient destination balance permits payment. `
 `actionRequired` require reconciliation; `pending` is polled until deadline or cancellation.
 Local claims do not guarantee exactly-once execution by arbitrary providers.
 
+An explicitly `provider-managed` resumable route may omit strict `maxAmountIn` and fee guarantees.
+It remains exact-output, durable, status-reconciled, and balance-verified, but is eligible only when
+`maxFundingSpend` is absent. Terminal status can report actual input and output amounts.
+
 `policy.maxFundingSpend` supplies per-operation `{ network, asset, amount }` limits in atomic
 units, independent of `maxPayment`. Every debited asset, including gas, needs a ceiling. Legacy
 quotes without complete accounting cannot satisfy this policy. The existing EVM and Tempo DEX
@@ -98,7 +104,9 @@ to the application. Reuse an operation ID for recovery only.
 
 ## Additional exports
 
-`RelayFunder`, `EnsureBalanceOptions`, `GuaranteedRelayQuote`, `RelayFee`, `RelayOperation`,
-`RelayOperationStore`, `RelayStatus`, and `ResumableRelayRoute`.
+`RelayFunder`, `EnsureBalanceOptions`, `GuaranteedRelayQuote`, `ProviderManagedRelayQuote`,
+`GuaranteedResumableRelayRoute`, `ProviderManagedRelayRoute`, `RelayFee`, `RelayOperation`,
+`RelayOperationStore`, `RelayStatus`, `ResumableRelayOperation`, `ResumableRelayRoute`, and
+`AnyResumableRelayRoute`.
 
 The subpath exports `RelayRequest`, `RelayQuote`, `RelayExec`, `RelayResult`, `RelayRoute`, and `RelayFundOptions`.

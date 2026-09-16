@@ -85,6 +85,8 @@ export type FundingReceipt = Readonly<{
   network: string
   /** Funding asset spent, when acquisition was necessary. */
   assetIn?: string
+  /** Provider estimate used for route selection when actual spend is reported separately. */
+  estimatedAmountIn?: bigint
   /** Input amount reported by the source, in atomic units of assetIn; may be the quote amount. */
   amountIn?: bigint
   /** Prepared payment asset. */

@@ -2,7 +2,11 @@ import { FundingError } from '../errors.js'
 import { immutableSnapshot } from '../immutable.js'
 import type { RelayQuote, RelayRequest, RelayRoute } from '../relay.js'
 import type { MaybePromise } from '../types.js'
-import type { GuaranteedRelayQuote, RelayOperation, ResumableRelayRoute } from './lifecycle.js'
+import type {
+  GuaranteedRelayQuote,
+  GuaranteedResumableRelayRoute,
+  RelayOperation,
+} from './lifecycle.js'
 
 /** Transaction fields returned in a Relay Protocol step. Execution must validate them before use. */
 type RelayTx = Readonly<Record<string, unknown>> &
@@ -71,13 +75,13 @@ export type ResumableRelayProtocolOptions = Pick<RelayProtocolOptions, 'fetch' |
     ): MaybePromise<Pick<GuaranteedRelayQuote, 'maxAmountIn' | 'fees' | 'expiresAt'>>
     submit(quote: RelayApiQuote, request: RelayRequest): MaybePromise<{ reference: string }>
     /** Recover via operation.quote.reference even when no submission reference was saved. */
-    status: ResumableRelayRoute['status']
+    status: GuaranteedResumableRelayRoute['status']
   }>
 
 /** Creates a resumable Relay route with application-supplied signing and status lookup. */
 export function resumableRelayProtocol(
   options: ResumableRelayProtocolOptions,
-): ResumableRelayRoute {
+): GuaranteedResumableRelayRoute {
   return Object.freeze({
     name: 'relay-protocol',
     async quote(request) {
