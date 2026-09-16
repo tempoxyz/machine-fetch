@@ -126,7 +126,7 @@
     }
   },
   "devDependencies": {
-    "@biomejs/biome": "2.5.11",
+    "@biomejs/biome": "2.5.13",
     "@changesets/cli": "3.0.1",
     "@modelcontextprotocol/sdk": "1.30.0",
     "@types/node": "^24.0.0",
@@ -144,13 +144,13 @@
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "solc": "0.8.30",
-    "tsx": "4.22.4",
+    "tsx": "4.23.13",
     "typescript": "7.0.2",
     "viem": "2.56.3",
     "vite": "^8.0.0",
     "vitest": "4.1.11",
     "vocs": "^2.8.5",
-    "waku": "1.0.0-beta.6"
+    "waku": "1.0.0-rc.0"
   },
   "packageManager": "pnpm@10.22.0",
   "pnpm": {
