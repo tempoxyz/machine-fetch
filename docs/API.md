@@ -86,6 +86,7 @@ type FundingReceipt = {
   status: 'available' | 'acquired'
   network: string
   assetIn?: string
+  estimatedAmountIn?: bigint
   amountIn?: bigint
   assetOut: string
   amountOut: bigint
@@ -135,6 +136,8 @@ type Funder = {
 
 `route` identifies the optional concrete executor selected by the funder. Machine-fetch adds the
 selected `Funder.name` to `funding.complete` events.
+`estimatedAmountIn` distinguishes provider route-selection estimates from terminal actual
+`amountIn`.
 
 Funders are tried in order. `resolve` returns `undefined` when unsupported. A
 funder without `resolve` is a catch-all. `prepare` may acquire funds and/or return
@@ -318,19 +321,56 @@ owns router allowlisting, allowance strategy, simulation, and transaction submis
 ```ts
 type EvmRoute = {
   name: string
+  executionMode?: 'bounded' | 'provider-managed'
   quote(parameters: EvmQuoteRequest): MaybePromise<{
     amountIn: bigint
     expiresAt?: number
     data?: unknown
   } | undefined>
   execute(parameters: EvmExec): MaybePromise<
-    { reference?: string } | undefined
+    { amountIn?: bigint; reference?: string } | undefined
   >
 }
 ```
 
+Omitted `executionMode` means `bounded` and requires execution to enforce `maxAmountIn`.
+`provider-managed` routes receive `maxSlippageBps`, may execute from a fresh provider price, and
+report actual `amountIn` separately from the estimate. They cannot satisfy `maxFundingSpend`.
+
 The subpath also exports `EvmClient`, `EvmToken`, `EvmQuote`, `EvmQuoteRequest`, `EvmExec`,
 `EvmRoute`, and `EvmFundOptions`.
+
+## `machine-fetch/privy`
+
+### `privySwap(options)`
+
+Creates a provider-managed `EvmRoute` backed by Privy wallet actions. Quote and execution use
+`amount_type: 'exact_output'` and policy slippage. The route validates action identity and terminal
+amounts; `evmFund` independently verifies the resulting token balance.
+`options.id(request)` must return one stable non-empty ID per intended acquisition. Privy uses it
+as the idempotency key so retrying an ambiguous execution reconciles the same wallet action.
+
+### `privyRoute(options)`
+
+Creates a `ProviderManagedRelayRoute` for cross-chain Privy swaps. The relay operation ID
+is the Privy idempotency key. The returned wallet-action ID is durably saved by `relayFund`, polled
+to terminal success, and followed by destination-balance verification. `maxFundingSpend` rejects
+the route because Privy does not expose a machine-fetch-enforceable input/fee maximum.
+
+```ts
+type PrivyRouteOptions = {
+  client: PrivyClient
+  wallet: { id: string; address: Address }
+  authorizationContext?: PrivyAuthorizationContext
+  pollIntervalMs?: number // default 1000; same-chain confirmation polling
+}
+type PrivySwapOptions = PrivyRouteOptions & {
+  id(request: EvmExec): MaybePromise<string>
+}
+```
+
+The client type is structural and accepts `PrivyClient` from `@privy-io/node` v0.20.0 or later.
+Create Mppx/Viem signing accounts with `createViemAccount` from `@privy-io/node/viem`.
 
 ## `machine-fetch/presets`
 
@@ -404,20 +444,38 @@ type GuaranteedRelayQuote = RelayQuote & {
   expiresAt: number // Unix seconds
   fees: readonly RelayFee[]
 }
-type ResumableRelayRoute = {
+type ProviderManagedRelayQuote = RelayQuote & {
+  amountOut: bigint
+  minAmountOut: bigint
+  expiresAt: number
+}
+type GuaranteedResumableRelayRoute = {
   name: string
   quote(request: RelayRequest): MaybePromise<GuaranteedRelayQuote>
   submit(input: RelayExec & { quote: GuaranteedRelayQuote }): MaybePromise<{ reference: string }>
   status(operation: RelayOperation, context: { signal: AbortSignal }): MaybePromise<{
     status: 'pending' | 'completed' | 'refunded' | 'actionRequired'
+    amountIn?: bigint
+    amountOut?: bigint
   }>
 }
-type RelayOperation = {
+type ProviderManagedRelayRoute = {
+  name: string
+  executionMode: 'provider-managed'
+  quote(request: RelayRequest): MaybePromise<ProviderManagedRelayQuote>
+  submit(input: RelayExec & { quote: ProviderManagedRelayQuote }): MaybePromise<{
+    reference: string
+  }>
+  status: GuaranteedResumableRelayRoute['status']
+}
+type ResumableRelayRoute = GuaranteedResumableRelayRoute
+type AnyResumableRelayRoute = ResumableRelayRoute | ProviderManagedRelayRoute
+type RelayOperation<Quote extends RelayQuote = GuaranteedRelayQuote> = {
   id: string
   route: string
   requirementKey: string
   request: Omit<RelayRequest, 'signal'>
-  quote: GuaranteedRelayQuote
+  quote: Quote
   reference?: string
 }
 type RelayOperationStore = {
@@ -443,6 +501,11 @@ asset spent needs an explicit limit. Quotes lacking complete accounting fail clo
 funders must declare `supportsFundingSpend: true` and enforce this policy; the existing EVM/Tempo
 DEX funders reject it. It is independent of `maxPayment` and is not a cumulative spending budget.
 
+`RelayFundOptions.routes` accepts `RelayRoute | AnyResumableRelayRoute`. Provider-managed resumable
+routes omit strict input and fee guarantees. They remain exact-output,
+durable, status-reconciled, and destination-balance-verified, but are eligible only when
+`maxFundingSpend` is absent. Successful status may report terminal `amountIn` and `amountOut`.
+
 The returned `RelayFunder` additionally exposes:
 
 ```ts
@@ -459,7 +522,8 @@ This uses the configured destination account and returns a `FundingReceipt`, or 
 when no top-up is needed. It reconciles existing operations first. Use a new ID for each new
 top-up and reuse it only for recovery. Scheduling and coordination across separate top-ups belong
 to the application. Also exported: `RelayFunder`, `EnsureBalanceOptions`, `GuaranteedRelayQuote`,
-`RelayFee`, `RelayOperation`, `RelayOperationStore`, `RelayStatus`, and `ResumableRelayRoute`.
+`RelayFee`, `RelayOperation`, `RelayOperationStore`, `RelayStatus`, `ResumableRelayOperation`, and
+`ResumableRelayRoute`.
 
 ## `machine-fetch/relay/protocol`
 

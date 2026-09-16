@@ -4,20 +4,26 @@ import { immutableSnapshot } from './immutable.js'
 import { resolvePolicy } from './policy.js'
 import type { EvmAccount } from './presets.js'
 import {
+  type AnyResumableRelayRoute,
   type GuaranteedRelayQuote,
-  type RelayOperation,
+  type ProviderManagedRelayQuote,
   type RelayOperationStore,
-  type ResumableRelayRoute,
+  type ResumableRelayOperation,
   settleOperation,
 } from './relay/lifecycle.js'
 import type { Funder, FundingReceipt, FundingSpend, MaybePromise, PaymentPolicy } from './types.js'
 
 export type {
+  AnyResumableRelayRoute,
   GuaranteedRelayQuote,
+  GuaranteedResumableRelayRoute,
+  ProviderManagedRelayQuote,
+  ProviderManagedRelayRoute,
   RelayFee,
   RelayOperation,
   RelayOperationStore,
   RelayStatus,
+  ResumableRelayOperation,
   ResumableRelayRoute,
 } from './relay/lifecycle.js'
 
@@ -57,6 +63,8 @@ export type RelayExec = Readonly<{
 export type RelayResult = Readonly<{
   reference: string
   status: 'confirmed'
+  amountIn?: bigint
+  amountOut?: bigint
 }>
 
 /** A relay route explicitly trusted by the application. */
@@ -71,7 +79,7 @@ export type RelayFundOptions = Readonly<{
   /** Read the destination balance independently of the relay; return atomic units. */
   balance(account: EvmAccount): MaybePromise<bigint>
   from: EvmAccount
-  routes: readonly (RelayRoute | ResumableRelayRoute)[]
+  routes: readonly (RelayRoute | AnyResumableRelayRoute)[]
   to: EvmAccount
   /** Stable operation identity override for durable reconciliation. */
   id?(requirementKey: string): string
@@ -80,7 +88,7 @@ export type RelayFundOptions = Readonly<{
   /** Maximum time allowed for one route quote. @default 10000 */
   timeoutMs?: number
   /** Required for resumable routes; storage must survive process restarts. */
-  operations?: RelayOperationStore
+  operations?: RelayOperationStore<ResumableRelayOperation>
   /** Status polling interval; defaults to 1000 milliseconds. */
   pollIntervalMs?: number
 }>
@@ -204,7 +212,10 @@ export function relayFund(options: RelayFundOptions): RelayFunder {
               status: 'acquired' as const,
               network: to.network,
               assetIn: from.asset,
-              amountIn: existing.quote.amountIn,
+              amountIn: result.amountIn ?? existing.quote.amountIn,
+              ...(route.executionMode === 'provider-managed'
+                ? { estimatedAmountIn: existing.quote.amountIn }
+                : {}),
               assetOut: to.asset,
               amountOut: existing.request.amountOut,
               reference: result.reference,
@@ -240,7 +251,7 @@ export function relayFund(options: RelayFundOptions): RelayFunder {
               const quoted = await quoteRoute(route, request, timeoutMs)
               const quote = 'submit' in route ? immutableSnapshot(quoted) : Object.freeze(quoted)
               return validQuote(quote, request) &&
-                validGuarantees(quote, request, 'submit' in route, policy.maxFundingSpend)
+                validGuarantees(quote, request, route, policy.maxFundingSpend)
                 ? { quote, route }
                 : undefined
             } catch (cause) {
@@ -253,7 +264,7 @@ export function relayFund(options: RelayFundOptions): RelayFunder {
             candidate,
           ): candidate is Readonly<{
             quote: RelayQuote
-            route: RelayRoute | ResumableRelayRoute
+            route: RelayRoute | AnyResumableRelayRoute
           }> => candidate !== undefined,
         )
         const liveCandidates = candidates.filter(({ quote }) => validQuote(quote, request))
@@ -276,14 +287,14 @@ export function relayFund(options: RelayFundOptions): RelayFunder {
           let candidate: unknown
           if ('submit' in selected.route) {
             const { signal: _signal, ...savedRequest } = request
-            const operation: RelayOperation = immutableSnapshot({
+            const operation: ResumableRelayOperation = immutableSnapshot({
               id: operationId,
               route: selected.route.name,
               requirementKey,
               request: savedRequest,
-              quote: selected.quote as GuaranteedRelayQuote,
+              quote: selected.quote as GuaranteedRelayQuote | ProviderManagedRelayQuote,
             })
-            const operations = store as RelayOperationStore
+            const operations = store as RelayOperationStore<ResumableRelayOperation>
             const claimed = await operations.claim(operation)
             if (!claimed) throw new RelayReconciliationError(operationId)
             candidate = await settleOperation({
@@ -321,7 +332,10 @@ export function relayFund(options: RelayFundOptions): RelayFunder {
             status: 'acquired',
             network: to.network,
             assetIn: from.asset,
-            amountIn: selected.quote.amountIn,
+            amountIn: result.amountIn ?? selected.quote.amountIn,
+            ...('submit' in selected.route && selected.route.executionMode === 'provider-managed'
+              ? { estimatedAmountIn: selected.quote.amountIn }
+              : {}),
             assetOut: to.asset,
             amountOut,
             reference: result.reference,
@@ -356,7 +370,7 @@ function validQuote(quote: RelayQuote, request: RelayRequest): boolean {
 }
 
 async function quoteRoute(
-  route: RelayRoute | ResumableRelayRoute,
+  route: RelayRoute | AnyResumableRelayRoute,
   request: RelayRequest,
   timeoutMs: number,
 ): Promise<RelayQuote> {
@@ -473,7 +487,17 @@ function accountSnapshot(account: EvmAccount): EvmAccount {
   return Object.freeze({ ...account })
 }
 
-function routeSnapshot(route: RelayRoute | ResumableRelayRoute): RelayRoute | ResumableRelayRoute {
+function routeSnapshot(
+  route: RelayRoute | AnyResumableRelayRoute,
+): RelayRoute | AnyResumableRelayRoute {
+  if ('submit' in route && route.executionMode === 'provider-managed')
+    return Object.freeze({
+      name: route.name,
+      executionMode: route.executionMode,
+      quote: route.quote.bind(route),
+      submit: route.submit.bind(route),
+      status: route.status.bind(route),
+    })
   if ('submit' in route)
     return Object.freeze({
       name: route.name,
@@ -489,7 +513,7 @@ function routeSnapshot(route: RelayRoute | ResumableRelayRoute): RelayRoute | Re
 }
 
 function assertOperation(
-  operation: RelayOperation,
+  operation: ResumableRelayOperation,
   key: string,
   from: EvmAccount,
   to: EvmAccount,
@@ -511,28 +535,39 @@ function assertOperation(
 function validGuarantees(
   quote: RelayQuote,
   request: RelayRequest,
-  required: boolean,
+  route: RelayRoute | AnyResumableRelayRoute,
   limits: readonly FundingSpend[] | undefined,
 ): boolean {
-  const value = quote as Partial<GuaranteedRelayQuote>
-  if (value.amountOut === undefined && !required && limits === undefined) return true
+  const resumable = 'submit' in route
+  const value = quote as Partial<ProviderManagedRelayQuote>
+  if (resumable && route.executionMode === 'provider-managed')
+    return (
+      limits === undefined &&
+      typeof value.amountOut === 'bigint' &&
+      typeof value.minAmountOut === 'bigint' &&
+      value.minAmountOut >= request.amountOut &&
+      value.amountOut >= value.minAmountOut &&
+      Number.isSafeInteger(value.expiresAt)
+    )
+  const guaranteed = quote as Partial<GuaranteedRelayQuote>
+  if (!resumable && guaranteed.amountOut === undefined && limits === undefined) return true
   if (
-    typeof value.amountOut !== 'bigint' ||
-    typeof value.minAmountOut !== 'bigint' ||
-    value.minAmountOut < request.amountOut ||
-    value.amountOut < value.minAmountOut ||
-    typeof value.maxAmountIn !== 'bigint' ||
-    value.maxAmountIn < quote.amountIn ||
-    value.maxAmountIn >
+    typeof guaranteed.amountOut !== 'bigint' ||
+    typeof guaranteed.minAmountOut !== 'bigint' ||
+    guaranteed.minAmountOut < request.amountOut ||
+    guaranteed.amountOut < guaranteed.minAmountOut ||
+    typeof guaranteed.maxAmountIn !== 'bigint' ||
+    guaranteed.maxAmountIn < quote.amountIn ||
+    guaranteed.maxAmountIn >
       (quote.amountIn * BigInt(10000 + request.maxSlippageBps) + 9999n) / 10000n ||
-    !Number.isSafeInteger(value.expiresAt) ||
-    !Array.isArray(value.fees)
+    !Number.isSafeInteger(guaranteed.expiresAt) ||
+    !Array.isArray(guaranteed.fees)
   )
     return false
   const spend: FundingSpend[] = [
-    { network: request.from.network, asset: request.from.asset, amount: value.maxAmountIn },
+    { network: request.from.network, asset: request.from.asset, amount: guaranteed.maxAmountIn },
   ]
-  for (const fee of value.fees) {
+  for (const fee of guaranteed.fees) {
     if (
       !fee.network ||
       !fee.asset ||
@@ -546,7 +581,7 @@ function validGuarantees(
       if (
         fee.network !== request.from.network ||
         fee.asset.toLowerCase() !== request.from.asset.toLowerCase() ||
-        fee.amount > value.maxAmountIn
+        fee.amount > guaranteed.maxAmountIn
       )
         return false
     } else spend.push(fee)

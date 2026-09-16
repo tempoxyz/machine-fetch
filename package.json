@@ -57,6 +57,10 @@
       "types": "./dist/presets.d.ts",
       "default": "./dist/presets.js"
     },
+    "./privy": {
+      "types": "./dist/privy.d.ts",
+      "default": "./dist/privy.js"
+    },
     "./relay": {
       "types": "./dist/relay.d.ts",
       "default": "./dist/relay.js"

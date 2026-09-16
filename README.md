@@ -31,6 +31,9 @@ npm install machine-fetch mppx viem
 
 # x402
 npm install machine-fetch @x402/core @x402/fetch @x402/evm viem
+
+# Privy-managed wallets and swaps
+npm install machine-fetch @privy-io/node viem
 ```
 
 ## Quick Start
@@ -87,6 +90,7 @@ Add funders to either wrapper's `funders` array. Routes and wallets are configur
 | [`tempoDex`](./docs/API.md#machine-fetchtempo) | Atomic Tempo swaps via the Stablecoin dex |
 | [`evmFund`](./docs/API.md#machine-fetchevm) | Swap ERC-20 tokens before payment via pluggable dexes |
 | [`relayFund`](./docs/API.md#machine-fetchrelay) | Acquire the payment token on another chain |
+| [`privySwap` / `privyRoute`](./docs/API.md#machine-fetchprivy) | Fund through Privy wallet actions |
 
 See the [integration guide](./docs/INTEGRATIONS.md) for client setup, custom transports,
 cross-chain funding, and error handling. See the [API reference](./docs/API.md) for policy and lifecycle options.
