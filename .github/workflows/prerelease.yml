@@ -15,10 +15,16 @@ jobs:
   publish:
     name: Package preview
     if: vars.PKG_PR_NEW_ENABLED == 'true' && github.repository == 'tempoxyz/machine-fetch' && !github.event.pull_request.draft
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
     steps:
+      - name: Secure runner
+        uses: tempoxyz/gh-actions/actions/secure-runner@27b9d9cb079918e6be16c8660f82bb0cf7fef6ea
+
       - name: Clone repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
