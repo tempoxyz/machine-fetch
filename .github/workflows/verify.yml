@@ -64,7 +64,7 @@ jobs:
 
       - name: Check minimum Mppx peer
         shell: bash
-        run: |
+        run: | # zizmor: ignore[adhoc-packages] This compatibility test intentionally installs the minimum supported peer versions.
           package_dir="$(mktemp -d)"
           package_tarball="$(npm pack --pack-destination "$package_dir" --silent)"
           consumer_dir="$(mktemp -d)"
