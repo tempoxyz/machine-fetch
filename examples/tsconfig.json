@@ -11,6 +11,7 @@
       "machine-fetch/tempo": ["../src/routes/tempo.ts"],
       "machine-fetch/x402": ["../src/x402.ts"]
     },
+    "skipLibCheck": true,
     "types": ["node"]
   },
   "include": ["./**/*.ts", "../test/**/*.ts"]

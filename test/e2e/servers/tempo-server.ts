@@ -21,7 +21,7 @@ export function tempoServer(
     pollingInterval: 50,
     transport: http(options.rpcUrl ?? process.env.TEMPO_RPC_URL),
   })
-  const method = tempo.charge({
+  const methods = tempo.charge({
     currency: options.currency ?? Addresses.pathUsd,
     feePayer: options.feePayer,
     recipient: options.recipient ?? addressFromEnv('RECIPIENT_ADDRESS'),
@@ -29,12 +29,12 @@ export function tempoServer(
   })
   const payments = Mppx.create({
     methods: [
-      {
+      methods.map((method) => ({
         ...method,
         verify: redact(method.verify),
         ...(method.broadcast ? { broadcast: redact(method.broadcast) } : {}),
         ...(method.validate ? { validate: redact(method.validate) } : {}),
-      },
+      })),
     ],
     secretKey: randomBytes(32).toString('hex'),
   })

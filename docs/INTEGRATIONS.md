@@ -129,7 +129,7 @@ deadlines, and post-balance verification are provided by `relayFund`.
 Factories for [x402](../examples/cross-chain-x402.ts), [Mppx](../examples/cross-chain-mppx.ts), and
 [Mppx CLI config](../examples/mppx-cross-chain.config.ts) accept these dependencies as arguments.
 The CLI factory's result should be the default export of your config file; it requires an upstream
-Mppx CLI version supporting extensions, beyond the installed direct-client baseline of 0.9.1.
+Mppx CLI version supporting extensions, beyond the installed direct-client baseline of 0.12.0.
 
 ## Typed failures
 
