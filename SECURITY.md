@@ -51,3 +51,10 @@ price-risk handling exists. Prefer narrowly scoped wallet accounts and allowance
 
 Do not place private keys in source, request metadata, lifecycle events, or errors. Payment source
 and observer implementations must not log credentials, signatures, or authorization headers.
+
+## Local test dependencies
+
+The local E2E tests load precompiled Uniswap factory, router, and quoter artifacts; they do not
+compile Uniswap Solidity sources. Scoped pnpm overrides remove the unused OpenZeppelin source
+dependencies from `@uniswap/swap-router-contracts` and `@uniswap/v3-periphery`. Revisit these
+overrides if tests begin compiling those packages. Security scanning remains enabled.
