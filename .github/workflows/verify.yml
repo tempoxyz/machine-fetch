@@ -70,7 +70,7 @@ jobs:
           consumer_dir="$(mktemp -d)"
           cd "$consumer_dir"
           npm init --yes >/dev/null
-          npm install --ignore-scripts "$package_dir/$package_tarball" mppx@0.9.1 viem@2.54.0 @modelcontextprotocol/sdk@1.30.0 typescript@7.0.2 @types/node@24.13.3 ip-address@10.7.0 proxy-addr@2.0.7 fast-uri@3.1.7 hono@4.13.7 zod@4.5.4 >/dev/null
+          npm install --ignore-scripts "$package_dir/$package_tarball" mppx@0.12.0 viem@2.57.1 @modelcontextprotocol/sdk@1.30.0 typescript@7.0.2 @types/node@24.13.3 ip-address@10.7.0 proxy-addr@2.0.7 fast-uri@3.1.7 hono@4.13.7 zod@4.5.4 >/dev/null
           node --input-type=module --eval "await import('machine-fetch/mppx')"
           cp "$OLDPWD/.github/fixtures/minimum-mppx-peer.ts" ./minimum-mppx-peer.ts
           npm exec tsc -- --noEmit --strict --target ES2022 --module NodeNext --moduleResolution NodeNext minimum-mppx-peer.ts
