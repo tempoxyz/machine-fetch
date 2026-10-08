@@ -154,7 +154,7 @@
   "devDependencies": {
     "@biomejs/biome": "2.5.13",
     "@changesets/cli": "3.0.2",
-    "@modelcontextprotocol/sdk": "1.30.0",
+    "@modelcontextprotocol/sdk": "1.31.0",
     "@relay-protocol/settlement-sdk": "0.0.143",
     "@types/node": "^24.0.0",
     "@types/react": "^19.0.0",
