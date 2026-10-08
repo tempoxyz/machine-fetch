@@ -1,0 +1,22 @@
+import type { CrossChainOperation, CrossChainOperationStore } from '../interfaces/operation.js'
+import { checkReference } from './serialization.js'
+
+/** Creates isolated process-local state for tests and demos; it does not survive a restart. */
+export function memoryStore(): CrossChainOperationStore {
+  const operations = new Map<string, CrossChainOperation>()
+  return {
+    get(id) {
+      return structuredClone(operations.get(id))
+    },
+    claim(operation) {
+      if (operations.has(operation.id)) return false
+      operations.set(operation.id, structuredClone(operation))
+      return true
+    },
+    setReference(id, reference) {
+      const operation = operations.get(id)
+      checkReference(operation, reference)
+      operations.set(id, { ...operation, reference })
+    },
+  }
+}

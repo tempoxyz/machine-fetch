@@ -62,3 +62,19 @@ It is independent of `maxPayment` and is not a cumulative wallet budget.
 `ensureBalance({ minimum, target, operationId, policy?, signal? })` checks existing operations
 first and otherwise funds to `target` only below `minimum`. Each new top-up needs a new ID.
 Scheduling and coordination across separate operations belong to the application.
+
+## Included stores
+
+```ts
+import { localStorageStore } from 'machine-fetch/stores/local-storage'
+const operations = localStorageStore({ prefix: 'my-app:funding' })
+```
+
+For Node on a local macOS/Linux filesystem, use `fileStore('./private/operations')` from
+`machine-fetch/stores/file`. For disposable tests and demos, use `memoryStore()` from
+`machine-fetch/stores/memory`.
+
+Pass the result as `crossChainFund({ operations, ... })`. Browser storage requires Web Locks to
+coordinate same-origin tabs and can be cleared or evicted. File stores coordinate local processes
+through atomic publication. Both persist bigint amounts and reject conflicting references. Neither
+stores wallet keys or creates your payment-attempt IDs. No store is chosen implicitly.

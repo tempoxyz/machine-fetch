@@ -519,3 +519,54 @@ The adapter never signs, infers missing gas costs, or automatically resubmits a 
 single-use deposit address with fixed exact output and refund account. Unsupported routes fail
 without falling back to an open address. Executors must validate every transfer and its destination.
 The subpath exports `relayProtocol`, `RelayApiQuote`, and `RelayProtocolOptions`.
+
+## Operation stores
+
+Choose a store explicitly when constructing `crossChainFund`. Each implements
+`CrossChainOperationStore`: `get`, atomic `claim`, and immutable `setReference`.
+Repeated writes of the same reference are allowed; a different reference is rejected.
+Operations are copied on write/read, and persistent stores preserve bigint amounts.
+No store creates operation IDs, clears records, or silently falls back to memory.
+
+| Import | Factory | Persistence and coordination |
+| --- | --- | --- |
+| `machine-fetch/stores/memory` | `memoryStore()` | One instance in one process; tests and disposable demos only. |
+| `machine-fetch/stores/local-storage` | `localStorageStore({ prefix? })` | Browser localStorage across reloads; Web Locks serialize same-origin tabs. |
+| `machine-fetch/stores/file` | `fileStore(directory)` | Node, local POSIX filesystem; atomic hard-link publication coordinates processes. |
+
+```ts
+// Browser (HTTPS or localhost with Web Locks support)
+import { localStorageStore } from 'machine-fetch/stores/local-storage'
+const operations = localStorageStore({ prefix: 'my-app:funding' })
+
+const funding = crossChainFund({
+  from, to, routes: [route], balance,
+  id: () => persistedPaymentAttemptId,
+  operations,
+})
+```
+
+```ts
+// Node
+import { fileStore } from 'machine-fetch/stores/file'
+const operations = fileStore('./private/funding-operations')
+```
+
+`localStorageStore` also accepts `storage` (`getItem`/`setItem`) and `locks` (`request`) overrides.
+Use the same storage, lock manager, and prefix in every cooperating context. Web Locks are required;
+unsupported contexts, quota errors, blocked storage, and corrupt records fail rather than permitting
+an untracked submission. Site-data clearing, private browsing, and browser eviction can erase
+records: keep important operation IDs in application state, and use server-backed storage when
+browser retention is insufficient. localStorage is accessible to scripts on the same origin.
+
+`fileStore` creates directories with mode `0700` and records with `0600`; existing directory
+permissions are not changed. IDs are hashed into filenames. Complete records are flushed before
+atomic publication, and the containing directory is synced before success. Operations and
+references are separate immutable files; a lost response never makes a saved claim reusable.
+The synchronous API targets small local stores on macOS/Linux, not network filesystems or a
+multi-host database. Use a trusted persistent directory and retain it across application restarts.
+An interrupted process may leave an ignored `.tmp` file; it does not authorize submission.
+
+Persistent stores use versioned JSON and preserve bigint values, including nested quote data.
+Provider `data` must otherwise be JSON serializable; functions, symbols, and cycles are rejected.
+Store only public operation metadata, never wallet keys, credentials, or signed authorizations.

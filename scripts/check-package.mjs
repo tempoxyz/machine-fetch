@@ -15,6 +15,7 @@ try {
   assert(packed.files.every(({ path }) => !/\.test\./.test(path)))
   const variants = {
     core: { dependencies: [] },
+    stores: { dependencies: ['viem@2.57.1', '@types/node@24.13.3'] },
     mppx: {
       dependencies: [
         'mppx@0.12.0',

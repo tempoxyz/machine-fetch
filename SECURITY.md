@@ -59,3 +59,14 @@ The local E2E tests load precompiled Uniswap factory, router, and quoter artifac
 compile Uniswap Solidity sources. Scoped pnpm overrides remove the unused OpenZeppelin source
 dependencies from `@uniswap/swap-router-contracts` and `@uniswap/v3-periphery`. Revisit these
 overrides if tests begin compiling those packages. Security scanning remains enabled.
+
+## Built-in operation storage
+
+Choose persistence explicitly. `memoryStore` is disposable and cannot prevent duplicate submissions
+after restart. `localStorageStore` requires Web Locks for cooperating same-origin tabs, but browser
+storage can be cleared or evicted and is accessible to same-origin scripts. `fileStore` requires a
+trusted local POSIX directory, uses private creation modes and atomic immutable publication, and
+is not intended for network filesystems or multiple hosts. Storage and quota errors stop funding;
+there is no automatic volatile fallback. Store public operation metadata only, never credentials
+or keys. Keep operation IDs and records until reconciliation and application retention requirements
+allow removal; clearing a store cannot establish that a transfer failed.

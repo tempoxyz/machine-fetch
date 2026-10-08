@@ -80,6 +80,18 @@
     "./interfaces/evm": {
       "types": "./dist/interfaces/evm.d.ts",
       "default": "./dist/interfaces/evm.js"
+    },
+    "./stores/memory": {
+      "types": "./dist/stores/memory.d.ts",
+      "default": "./dist/stores/memory.js"
+    },
+    "./stores/local-storage": {
+      "types": "./dist/stores/local-storage.d.ts",
+      "default": "./dist/stores/local-storage.js"
+    },
+    "./stores/file": {
+      "types": "./dist/stores/file.d.ts",
+      "default": "./dist/stores/file.js"
     }
   },
   "scripts": {

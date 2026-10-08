@@ -95,6 +95,22 @@ Add funders to either wrapper's `funders` array. Routes and wallets are configur
 See the [integration guide](./docs/INTEGRATIONS.md) for client setup, custom transports,
 cross-chain funding, and error handling. See the [API reference](./docs/API.md) for policy and lifecycle options.
 
+## Operation storage
+
+Cross-chain funding requires an operation store. Choose an included implementation:
+
+```ts
+import { localStorageStore } from 'machine-fetch/stores/local-storage'
+
+const operations = localStorageStore({ prefix: 'my-app:funding' })
+// Pass operations to crossChainFund({ operations, ... }).
+```
+
+For Node on local macOS/Linux filesystems, use `fileStore('./private/operations')` from
+`machine-fetch/stores/file`. For disposable tests, use `memoryStore()` from
+`machine-fetch/stores/memory`. Browser persistence uses Web Locks to coordinate tabs; browser
+site-data clearing can erase records. See [store behavior and limits](./docs/API.md#operation-stores).
+
 ## Examples
 
 | Example | Demonstrates |

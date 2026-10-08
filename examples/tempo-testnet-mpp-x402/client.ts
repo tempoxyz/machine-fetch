@@ -1,11 +1,11 @@
 import { strict as assert } from 'node:assert'
 import { mppxFetch } from 'machine-fetch/adapters/mppx'
+import { memoryStore } from 'machine-fetch/stores/memory'
 import { evm } from 'mppx/client'
 import { createClient, type Hex, http } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { Actions, Chain } from 'viem/tempo'
 import { baseUsdc, relay } from './inventory-relay.js'
-import { demoOperations } from './operations.js'
 
 /** Configuration for the full testnet client flow. */
 export type ClientOptions = Readonly<{
@@ -30,7 +30,8 @@ export async function run(options: ClientOptions): Promise<void> {
 
   const funder = relay({
     id: () => 'demo-payment',
-    operations: demoOperations(),
+    // Faucet-funded demo only; use a persistent store for restart recovery.
+    operations: memoryStore(),
     payerPrivateKey: privateKey,
     relayPrivateKey: options.relayPrivateKey,
   })

@@ -716,3 +716,26 @@ cross-chain examples check settlement and funding transfers. CI runs the same Do
 The cross-chain example uses a local inventory relay with a fixed 1:1 exchange rate and real
 source/destination transfers. It emulates the relay boundary, not a production provider, bridge,
 or solver. Nodes and state are discarded after each run, including failures.
+
+## Built-in operation stores
+
+Operation persistence is explicitly selected; `crossChainFund` never defaults to volatile state.
+`stores/memory` exports `memoryStore()` for tests and demos, isolated per factory call.
+`stores/local-storage` exports `localStorageStore({ prefix?, storage?, locks? })`, using browser
+localStorage plus required origin-scoped exclusive Web Locks for claims and reference attachment.
+`stores/file` exports `fileStore(directory)` for small Node applications on local POSIX filesystems.
+It publishes flushed immutable operation and reference files with atomic hard links; filenames
+hash IDs, directories default to `0700`, and records to `0600`. Existing directory modes are retained.
+It syncs the directory before returning publication success. Concurrent claim losers never submit;
+a reference cannot overwrite a different winner. Orphaned temporary files are ignored.
+
+All stores implement `get`, `claim`, and `setReference`. Returned snapshots cannot mutate stored
+state. Same-reference retries are idempotent; missing operations and conflicting references fail.
+Persistent stores use versioned JSON with collision-safe bigint encoding and require otherwise
+JSON-serializable quote data. Invalid records and I/O/quota errors are never interpreted as missing
+operations. There is no automatic deletion, migration, retry submission, or memory fallback.
+
+Browser retention depends on browser storage policy and user clearing; the memory implementation
+has no restart durability. File storage is not a distributed database or network-filesystem lock.
+Applications retain their unique payment-attempt IDs separately and choose storage appropriate to
+their recovery requirements. All metadata is plaintext and must exclude secrets and credentials.
