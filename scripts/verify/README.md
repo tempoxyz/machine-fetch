@@ -233,3 +233,8 @@ This avoids log searches and cannot authorize a new payment or bypass receipt ch
 `UNSUPPORTED` is a terminal observation for that quote probe, not proof of a working route,
 and cannot satisfy a downstream funding dependency. Existing failed quote rows are
 reclassified only after another matching live provider rejection.
+
+A lost source-transaction response is reconciled using the saved Relay request ID; it
+never permits rebroadcast. Payment recovery requires a saved operation, matching debit
+reservations, and no recorded payment authorization. Tempo initialization failures release
+the run lock, and signed failures are saved before attempting optional RPC snapshots.

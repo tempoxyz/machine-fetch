@@ -31,6 +31,8 @@ test('resumes funding only when every reservation matches a source transaction',
     name: 'mppx-relay-payment',
     status: 'FAIL',
     phase: 'poll-relay-status',
+    hasOperation: true,
+    authorizationCount: 0,
     reservationDebits: [422n, 32598n],
     sourceDebits: [422n, 32598n],
   }
@@ -65,4 +67,35 @@ test('legacy authorization recovery rejects additional spending or attempts', ()
     false,
   )
   expect(canRecoverLegacyAuthorization({ ...input, name: 'x402-relay-payment' })).toBe(false)
+})
+
+const ambiguous = {
+  name: 'mppx-relay-payment',
+  status: 'FAIL',
+  phase: 'submit-source-transaction',
+  hasOperation: true,
+  authorizationCount: 0,
+  reservationDebits: [422n, 32598n],
+  sourceDebits: [422n],
+}
+test.each(['mppx-relay-payment', 'x402-relay-payment'])(
+  'reconciles %s when the broadcast response is lost',
+  (name) => {
+    expect(canResumeFunding({ ...ambiguous, name })).toBe(true)
+    expect(
+      canResumeFunding({ ...ambiguous, name, sourceDebits: [], reservationDebits: [32598n] }),
+    ).toBe(true)
+    expect(canResumeFunding({ ...ambiguous, name, status: 'RUNNING' })).toBe(true)
+  },
+)
+test.each([
+  { hasOperation: false },
+  { authorizationCount: 1 },
+  { reservationDebits: [] },
+  { reservationDebits: [422n, 32598n, 10000n] },
+  { sourceDebits: [1n] },
+  { phase: 'authorize-payment' },
+  { status: 'PASS' },
+])('blocks unsafe ambiguous recovery case %#', (change) => {
+  expect(canResumeFunding({ ...ambiguous, ...change })).toBe(false)
 })

@@ -559,6 +559,12 @@ export async function verify() {
           name,
           status: previous.status,
           phase: previous.phase,
+          hasOperation: existsSync(operationFile(name)),
+          authorizationCount: existsSync(join(runDir, 'payment-authorizations.json'))
+            ? read<RecordedAuthorization[]>(join(runDir, 'payment-authorizations.json')).filter(
+                (entry) => entry.case === name,
+              ).length
+            : 0,
           reservationDebits: ledger.reservations
             .filter((entry) => entry.case === name)
             .map((entry) => BigInt(entry.maximumDebit)),
