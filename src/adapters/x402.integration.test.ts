@@ -8,7 +8,8 @@ import { base, tempo } from 'viem/chains'
 import { usdc } from 'viem/tokens'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { tempoOusdToBaseUsdc } from '../../examples/tempo-base-relay.js'
-import type { RelayRequest } from '../interfaces/index.js'
+import { fundingState } from '../../test/cross-chain.js'
+import type { CrossChainRequest } from '../interfaces/route.js'
 
 import { x402Fetch } from './x402.js'
 
@@ -106,7 +107,7 @@ describe('official x402 live HTTP integration', () => {
       spendControls: false,
     })
     const fundExactOutput = vi.fn<
-      (request: RelayRequest) => Promise<{ amountIn: bigint; reference: string }>
+      (request: CrossChainRequest) => Promise<{ amountIn: bigint; reference: string }>
     >(async (relay) => {
       const response = await globalThis.fetch(`${relayOrigin}/fund`, {
         method: 'POST',
@@ -123,14 +124,21 @@ describe('official x402 live HTTP integration', () => {
       return { amountIn: BigInt(result.amountIn), reference: result.reference }
     })
     const source = tempoOusdToBaseUsdc({
+      ...fundingState(),
       relay: {
         name: 'tempo-base-relay',
+        status: () => ({ status: 'completed' }),
         quote: (_request) => ({
+          maxAmountIn: 101n,
+          amountOut: _request.amountOut,
+          minAmountOut: _request.amountOut,
+          fees: [],
+          expiresAt: _request.deadline,
           amountIn: 101n,
 
           reference: 'quote-1',
         }),
-        execute: async ({ request }) => ({
+        submit: async ({ request }) => ({
           reference: (await fundExactOutput(request)).reference,
           status: 'confirmed',
         }),
@@ -237,21 +245,28 @@ describe('official x402 live HTTP integration', () => {
         spendControls: false,
       })
       const fundExactOutput = vi.fn<
-        (request: RelayRequest) => Promise<{ amountIn: bigint; reference: string }>
+        (request: CrossChainRequest) => Promise<{ amountIn: bigint; reference: string }>
       >(async () => {
         const result = await fund()
         balance = fundedBalance
         return result
       })
       const source = tempoOusdToBaseUsdc({
+        ...fundingState(),
         relay: {
           name: 'tempo-base-relay',
+          status: () => ({ status: 'completed' }),
           quote: (_request) => ({
+            maxAmountIn: 101n,
+            amountOut: _request.amountOut,
+            minAmountOut: _request.amountOut,
+            fees: [],
+            expiresAt: _request.deadline,
             amountIn: 101n,
 
             reference: 'quote-1',
           }),
-          execute: async ({ request }) => ({
+          submit: async ({ request }) => ({
             reference: (await fundExactOutput(request)).reference,
             status: 'confirmed',
           }),

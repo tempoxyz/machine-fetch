@@ -1,31 +1,27 @@
 import { mapConcurrent } from '../core/concurrent.js'
-import { FundingError, NoRouteError, RelayReconciliationError } from '../core/errors.js'
+import { CrossChainRecoveryError, FundingError, NoRouteError } from '../core/errors.js'
 import { immutableSnapshot } from '../core/immutable.js'
 import { settleOperation } from '../core/lifecycle.js'
 import { resolvePolicy } from '../core/policy.js'
-import type { EvmAccount } from '../interfaces/evm.js'
+import type { CrossChainFunder, CrossChainFundOptions, EvmAccount } from '../interfaces/evm.js'
 import type {
-  FundingSpend,
-  RelayFunder,
-  RelayFundOptions,
-  RelayQuote,
-  RelayRequest,
-  RelayResult,
-  RelayRoute,
-} from '../interfaces/index.js'
-import type {
-  AnyResumableRelayRoute,
-  GuaranteedRelayQuote,
-  ProviderManagedRelayQuote,
-  RelayOperationStore,
-  ResumableRelayOperation,
+  BoundedCrossChainQuote,
+  CrossChainOperation,
+  CrossChainRoute,
+  EstimatedCrossChainQuote,
 } from '../interfaces/operation.js'
+import type { FundingSpend } from '../interfaces/policy.js'
+import type {
+  CrossChainQuoteBase,
+  CrossChainRequest,
+  CrossChainResult,
+} from '../interfaces/route.js'
 
 const defaultConcurrency = 4
 const defaultTimeoutMs = 10_000
 
 /** Creates a funder that obtains an exact payment shortfall through trusted relay routes. */
-export function relayFund(options: RelayFundOptions): RelayFunder {
+export function crossChainFund(options: CrossChainFundOptions): CrossChainFunder {
   options = Object.freeze({ ...options })
   validateOptions(options)
   const from = accountSnapshot(options.from)
@@ -38,14 +34,58 @@ export function relayFund(options: RelayFundOptions): RelayFunder {
   return Object.freeze({
     name: 'relay',
     supportsFundingSpend: true,
+    async recover(operationId, recovery = {}) {
+      const policy = resolvePolicy({ deadlineSeconds: recovery.deadlineSeconds ?? 30 })
+      return beforeDeadline(
+        nowSeconds() + policy.deadlineSeconds,
+        operationId,
+        recovery.signal,
+        async (signal) => {
+          if (signal.aborted)
+            throw new CrossChainRecoveryError(operationId, { cause: signal.reason })
+          const operation = await store.get(operationId)
+          signal.throwIfAborted()
+          if (!operation) throw new FundingError('Unknown funding operation')
+          assertOperation(operation, operation.requirementKey, from, to)
+          const route = routes.find((route) => route.name === operation.route)
+          if (!route) throw new CrossChainRecoveryError(operationId)
+          const result = await settleOperation({
+            operation,
+            route,
+            store,
+            signal,
+            submit: false,
+            pollIntervalMs,
+          })
+          if (
+            (await readFundedBalance(options.balance, to, operationId)) <
+            operation.request.amountOut
+          )
+            throw new CrossChainRecoveryError(operationId)
+          return {
+            route: route.name,
+            status: 'acquired',
+            network: to.network,
+            assetIn: from.asset,
+            amountIn: result.amountIn ?? operation.quote.amountIn,
+            ...(route.executionMode === 'provider-managed'
+              ? { estimatedAmountIn: operation.quote.amountIn }
+              : {}),
+            assetOut: to.asset,
+            amountOut: operation.request.amountOut,
+            reference: result.reference,
+          }
+        },
+      )
+    },
     async ensureBalance(topUp) {
       if (topUp.minimum < 0n || topUp.target < topUp.minimum || !topUp.operationId.trim())
         throw new FundingError('Invalid balance replenishment settings')
       topUp.signal?.throwIfAborted()
       // An existing operation must be reconciled even if an unrelated deposit raised the balance.
-      const existing = await store?.get(topUp.operationId)
+      const existing = await store.get(topUp.operationId)
       if (!existing && (await readBalance(options.balance, to)) >= topUp.minimum) return undefined
-      const prepared = await relayFund({
+      const prepared = await crossChainFund({
         ...options,
         from,
         to,
@@ -96,18 +136,17 @@ export function relayFund(options: RelayFundOptions): RelayFunder {
         requirement.recipient ?? '',
         requirement.resource ?? '',
       ].join(':')
-      const operationId = options.id?.(requirementKey) ?? crypto.randomUUID()
+      const operationId = options.id(requirementKey)
       if (typeof operationId !== 'string' || !operationId.trim())
         throw new FundingError('Relay operation ID must be a non-empty string')
       const deadline = nowSeconds() + policy.deadlineSeconds
 
       return beforeDeadline(deadline, operationId, outerSignal, async (signal) => {
-        const existing = await store?.get(operationId)
+        const existing = await store.get(operationId)
         if (existing) {
           assertOperation(existing, requirementKey, from, to)
           const route = routes.find((route) => route.name === existing.route)
-          if (!route || !('submit' in route) || !store)
-            throw new RelayReconciliationError(operationId)
+          if (!route) throw new CrossChainRecoveryError(operationId)
           const result = await settleOperation({
             operation: existing,
             route,
@@ -116,8 +155,8 @@ export function relayFund(options: RelayFundOptions): RelayFunder {
             submit: false,
             pollIntervalMs,
           })
-          const balance = await readBalance(options.balance, to)
-          if (balance < requirement.amount) throw new RelayReconciliationError(operationId)
+          const balance = await readFundedBalance(options.balance, to, operationId)
+          if (balance < requirement.amount) throw new CrossChainRecoveryError(operationId)
           return {
             funding: {
               route: route.name,
@@ -147,7 +186,7 @@ export function relayFund(options: RelayFundOptions): RelayFunder {
           })
         const amountOut = requirement.amount - balance
         const failures: unknown[] = []
-        const request: RelayRequest = Object.freeze({
+        const request: CrossChainRequest = Object.freeze({
           amountOut,
           deadline,
           from,
@@ -161,7 +200,7 @@ export function relayFund(options: RelayFundOptions): RelayFunder {
             try {
               signal.throwIfAborted()
               const quoted = await quoteRoute(route, request, timeoutMs)
-              const quote = 'submit' in route ? immutableSnapshot(quoted) : Object.freeze(quoted)
+              const quote = immutableSnapshot(quoted)
               return validQuote(quote, request) &&
                 validGuarantees(quote, request, route, policy.maxFundingSpend)
                 ? { quote, route }
@@ -175,8 +214,8 @@ export function relayFund(options: RelayFundOptions): RelayFunder {
           (
             candidate,
           ): candidate is Readonly<{
-            quote: RelayQuote
-            route: RelayRoute | AnyResumableRelayRoute
+            quote: CrossChainQuoteBase
+            route: CrossChainRoute
           }> => candidate !== undefined,
         )
         const liveCandidates = candidates.filter(({ quote }) => validQuote(quote, request))
@@ -193,49 +232,35 @@ export function relayFund(options: RelayFundOptions): RelayFunder {
                   : undefined,
           })
 
-        let result: RelayResult
+        let result: CrossChainResult
         try {
           signal.throwIfAborted()
-          let candidate: unknown
-          if ('submit' in selected.route) {
-            const { signal: _signal, ...savedRequest } = request
-            const operation: ResumableRelayOperation = immutableSnapshot({
-              id: operationId,
-              route: selected.route.name,
-              requirementKey,
-              request: savedRequest,
-              quote: selected.quote as GuaranteedRelayQuote | ProviderManagedRelayQuote,
-            })
-            const operations = store as RelayOperationStore<ResumableRelayOperation>
-            const claimed = await operations.claim(operation)
-            if (!claimed) throw new RelayReconciliationError(operationId)
-            candidate = await settleOperation({
-              operation,
-              route: selected.route,
-              store: operations,
-              signal,
-              submit: true,
-              pollIntervalMs,
-            })
-          } else {
-            candidate = await selected.route.execute(
-              Object.freeze({ quote: selected.quote, request }),
-            )
-          }
-          if (!validExecutionResult(candidate)) throw new Error('Invalid relay execution result')
-          result = candidate
+          const { signal: _signal, ...savedRequest } = request
+          const operation: CrossChainOperation = immutableSnapshot({
+            id: operationId,
+            route: selected.route.name,
+            requirementKey,
+            request: savedRequest,
+            quote: selected.quote as BoundedCrossChainQuote | EstimatedCrossChainQuote,
+          })
+          const claimed = await store.claim(operation)
+          if (!claimed) throw new CrossChainRecoveryError(operationId)
+          result = await settleOperation({
+            operation,
+            route: selected.route,
+            store,
+            signal,
+            submit: true,
+            pollIntervalMs,
+          })
         } catch (cause) {
-          throw new RelayReconciliationError(operationId, { cause })
+          if (cause instanceof CrossChainRecoveryError) throw cause
+          throw new CrossChainRecoveryError(operationId, { cause })
         }
         signal.throwIfAborted()
-        let fundedBalance: bigint
-        try {
-          fundedBalance = await readBalance(options.balance, to)
-        } catch (cause) {
-          throw new RelayReconciliationError(operationId, { cause })
-        }
+        const fundedBalance = await readFundedBalance(options.balance, to, operationId)
         if (fundedBalance < requirement.amount)
-          throw new RelayReconciliationError(operationId, {
+          throw new CrossChainRecoveryError(operationId, {
             message: `Relay confirmation did not acquire the required balance; reconcile operation ${operationId} before retrying`,
           })
         return Object.freeze({
@@ -245,7 +270,7 @@ export function relayFund(options: RelayFundOptions): RelayFunder {
             network: to.network,
             assetIn: from.asset,
             amountIn: result.amountIn ?? selected.quote.amountIn,
-            ...('submit' in selected.route && selected.route.executionMode === 'provider-managed'
+            ...(selected.route.executionMode === 'provider-managed'
               ? { estimatedAmountIn: selected.quote.amountIn }
               : {}),
             assetOut: to.asset,
@@ -258,19 +283,7 @@ export function relayFund(options: RelayFundOptions): RelayFunder {
   })
 }
 
-function validExecutionResult(result: unknown): result is RelayResult {
-  return (
-    typeof result === 'object' &&
-    result !== null &&
-    'status' in result &&
-    result.status === 'confirmed' &&
-    'reference' in result &&
-    typeof result.reference === 'string' &&
-    result.reference.trim().length > 0
-  )
-}
-
-function validQuote(quote: RelayQuote, request: RelayRequest): boolean {
+function validQuote(quote: CrossChainQuoteBase, request: CrossChainRequest): boolean {
   return (
     typeof quote.amountIn === 'bigint' &&
     typeof quote.reference === 'string' &&
@@ -282,10 +295,10 @@ function validQuote(quote: RelayQuote, request: RelayRequest): boolean {
 }
 
 async function quoteRoute(
-  route: RelayRoute | AnyResumableRelayRoute,
-  request: RelayRequest,
+  route: CrossChainRoute,
+  request: CrossChainRequest,
   timeoutMs: number,
-): Promise<RelayQuote> {
+): Promise<CrossChainQuoteBase> {
   const controller = new AbortController()
   const abort = () => controller.abort()
   request.signal.addEventListener('abort', abort, { once: true })
@@ -310,7 +323,7 @@ async function quoteRoute(
   }
 }
 
-function compareQuotes(left: RelayQuote, right: RelayQuote): number {
+function compareQuotes(left: CrossChainQuoteBase, right: CrossChainQuoteBase): number {
   return left.amountIn < right.amountIn ? -1 : left.amountIn > right.amountIn ? 1 : 0
 }
 
@@ -327,7 +340,7 @@ async function beforeDeadline<result>(
   })
   const abort = () => {
     controller.abort(outerSignal?.reason)
-    rejectExpired(new RelayReconciliationError(operationId, { cause: outerSignal?.reason }))
+    rejectExpired(new CrossChainRecoveryError(operationId, { cause: outerSignal?.reason }))
   }
   outerSignal?.addEventListener('abort', abort, { once: true })
   if (outerSignal?.aborted) abort()
@@ -335,7 +348,7 @@ async function beforeDeadline<result>(
     () => {
       controller.abort()
       rejectExpired(
-        new RelayReconciliationError(operationId, {
+        new CrossChainRecoveryError(operationId, {
           message: `Relay funding timed out; reconcile operation ${operationId} before retrying`,
         }),
       )
@@ -354,9 +367,10 @@ function nowSeconds(): number {
   return Math.floor(Date.now() / 1_000)
 }
 
-function validateOptions(options: RelayFundOptions): void {
-  if (options.routes.some((route) => 'submit' in route) && (!options.operations || !options.id))
-    throw new FundingError('Resumable routes require operations storage and a stable id callback')
+function validateOptions(options: CrossChainFundOptions): void {
+  if (typeof options.id !== 'function')
+    throw new FundingError('A stable operation ID resolver is required')
+  if (!options.operations) throw new FundingError('A durable operation store is required')
   if (
     options.pollIntervalMs !== undefined &&
     (!Number.isFinite(options.pollIntervalMs) || options.pollIntervalMs <= 0)
@@ -399,33 +413,24 @@ function accountSnapshot(account: EvmAccount): EvmAccount {
   return Object.freeze({ ...account })
 }
 
-function routeSnapshot(
-  route: RelayRoute | AnyResumableRelayRoute,
-): RelayRoute | AnyResumableRelayRoute {
-  if ('submit' in route && route.executionMode === 'provider-managed')
+function routeSnapshot(route: CrossChainRoute): CrossChainRoute {
+  if (route.executionMode === 'provider-managed')
     return Object.freeze({
-      name: route.name,
-      executionMode: route.executionMode,
-      quote: route.quote.bind(route),
-      submit: route.submit.bind(route),
-      status: route.status.bind(route),
-    })
-  if ('submit' in route)
-    return Object.freeze({
-      name: route.name,
+      ...route,
       quote: route.quote.bind(route),
       submit: route.submit.bind(route),
       status: route.status.bind(route),
     })
   return Object.freeze({
-    name: route.name,
-    execute: route.execute.bind(route),
+    ...route,
     quote: route.quote.bind(route),
+    submit: route.submit.bind(route),
+    status: route.status.bind(route),
   })
 }
 
 function assertOperation(
-  operation: ResumableRelayOperation,
+  operation: CrossChainOperation,
   key: string,
   from: EvmAccount,
   to: EvmAccount,
@@ -445,14 +450,13 @@ function assertOperation(
 }
 
 function validGuarantees(
-  quote: RelayQuote,
-  request: RelayRequest,
-  route: RelayRoute | AnyResumableRelayRoute,
+  quote: CrossChainQuoteBase,
+  request: CrossChainRequest,
+  route: CrossChainRoute,
   limits: readonly FundingSpend[] | undefined,
 ): boolean {
-  const resumable = 'submit' in route
-  const value = quote as Partial<ProviderManagedRelayQuote>
-  if (resumable && route.executionMode === 'provider-managed')
+  const value = quote as Partial<EstimatedCrossChainQuote>
+  if (route.executionMode === 'provider-managed')
     return (
       limits === undefined &&
       typeof value.amountOut === 'bigint' &&
@@ -461,8 +465,7 @@ function validGuarantees(
       value.amountOut >= value.minAmountOut &&
       Number.isSafeInteger(value.expiresAt)
     )
-  const guaranteed = quote as Partial<GuaranteedRelayQuote>
-  if (!resumable && guaranteed.amountOut === undefined && limits === undefined) return true
+  const guaranteed = quote as Partial<BoundedCrossChainQuote>
   if (
     typeof guaranteed.amountOut !== 'bigint' ||
     typeof guaranteed.minAmountOut !== 'bigint' ||
@@ -512,11 +515,23 @@ function validGuarantees(
 }
 
 async function readBalance(
-  read: RelayFundOptions['balance'],
+  read: CrossChainFundOptions['balance'],
   account: EvmAccount,
 ): Promise<bigint> {
   const balance = await read(account)
   if (typeof balance !== 'bigint' || balance < 0n)
     throw new FundingError('Destination balance must be a non-negative bigint')
   return balance
+}
+
+async function readFundedBalance(
+  read: CrossChainFundOptions['balance'],
+  account: EvmAccount,
+  operationId: string,
+): Promise<bigint> {
+  try {
+    return await readBalance(read, account)
+  } catch (cause) {
+    throw new CrossChainRecoveryError(operationId, { cause })
+  }
 }

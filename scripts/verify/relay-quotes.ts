@@ -21,7 +21,13 @@ for (const from of chains)
         }
         const route = relayProtocol({
           useDepositAddress,
-          execute: () => {
+          guarantees: (quote, request) => ({
+            maxAmountIn: BigInt(quote.details?.currencyIn?.amount ?? '0'),
+            fees: [],
+            expiresAt: request.deadline,
+          }),
+          status: () => ({ status: 'actionRequired' }),
+          submit: () => {
             throw new Error('Read-only probe cannot execute')
           },
         })

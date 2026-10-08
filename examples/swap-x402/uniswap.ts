@@ -1,5 +1,5 @@
 import { evmRoute } from 'machine-fetch/funders/evm'
-import type { EvmExec, EvmQuoteRequest } from 'machine-fetch/interfaces'
+import type { EvmExec, EvmQuoteRequest } from 'machine-fetch/interfaces/evm'
 import { type Address, encodeFunctionData, erc20Abi, getAddress, parseAbi } from 'viem'
 import { simulateContract, waitForTransactionReceipt, writeContract } from 'viem/actions'
 

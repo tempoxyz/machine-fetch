@@ -1,15 +1,13 @@
 import type { Address } from 'viem'
 import { describe, expect, test, vi } from 'vitest'
-import { FundingError, NoRouteError, RelayReconciliationError } from '../core/errors.js'
-import type {
-  FundContext,
-  PaymentRequirement,
-  RelayQuote,
-  RelayRequest,
-  RelayRoute,
-} from '../interfaces/index.js'
+import { fundingState } from '../../test/cross-chain.js'
+import { CrossChainRecoveryError, FundingError, NoRouteError } from '../core/errors.js'
+import type { FundContext } from '../interfaces/funder.js'
+import type { BoundedCrossChainQuote, BoundedCrossChainRoute } from '../interfaces/operation.js'
+import type { PaymentRequirement } from '../interfaces/payment.js'
+import type { CrossChainQuoteBase, CrossChainRequest } from '../interfaces/route.js'
 import { baseUsdc, tempoOusd } from '../presets.js'
-import { relayFund } from './cross-chain.js'
+import { crossChainFund } from './cross-chain.js'
 
 const account = '0x0000000000000000000000000000000000000001' as Address
 const ousd = '0x0000000000000000000000000000000000000002' as Address
@@ -27,30 +25,40 @@ const context: FundContext = {
   policy: { sameCurrencyOnly: true, maxSlippageBps: 50, deadlineSeconds: 30 },
 }
 
-function route(name: string, overrides: Partial<RelayRoute> = {}): RelayRoute {
+function route(
+  name: string,
+  overrides: Partial<BoundedCrossChainRoute> = {},
+): BoundedCrossChainRoute {
   return {
     name,
+    status: () => ({ status: 'completed' }),
     quote: (request) => quote(name, request),
-    execute: () => ({ reference: `${name}-execution`, status: 'confirmed' }),
+    submit: () => ({ reference: `${name}-execution`, status: 'confirmed' }),
     ...overrides,
   }
 }
 
 function quote(
   name: string,
-  _request: RelayRequest,
-  overrides: Partial<RelayQuote> = {},
-): RelayQuote {
+  _request: CrossChainRequest,
+  overrides: Partial<CrossChainQuoteBase> = {},
+): BoundedCrossChainQuote {
   return {
     amountIn: 50n,
+    maxAmountIn: overrides.amountIn ?? 50n,
+    amountOut: _request.amountOut,
+    minAmountOut: _request.amountOut,
+    fees: [],
+    expiresAt: _request.deadline,
     reference: `${name}-quote`,
     ...overrides,
   }
 }
 
-describe('relayFund', () => {
+describe('crossChainFund', () => {
   test('resolves only its configured destination', async () => {
-    const relay = relayFund({
+    const relay = crossChainFund({
+      ...fundingState(),
       from: sourceAccount,
       to: destinationAccount,
       routes: [route('relay')],
@@ -67,8 +75,9 @@ describe('relayFund', () => {
   })
 
   test('returns without quoting when the destination balance is available', async () => {
-    const quote = vi.fn<RelayRoute['quote']>()
-    const relay = relayFund({
+    const quote = vi.fn<BoundedCrossChainRoute['quote']>()
+    const relay = crossChainFund({
+      ...fundingState(),
       from: sourceAccount,
       to: destinationAccount,
       routes: [route('relay', { quote })],
@@ -81,10 +90,11 @@ describe('relayFund', () => {
     expect(quote).not.toHaveBeenCalled()
   })
 
-  test('isolates quote failures and executes the cheapest valid route', async () => {
+  test('isolates quote failures and submits the cheapest valid route', async () => {
     const balances = [0n, 100n]
-    const execute = vi.fn(() => ({ reference: 'fill', status: 'confirmed' as const }))
-    const relay = relayFund({
+    const submit = vi.fn(() => ({ reference: 'fill', status: 'confirmed' as const }))
+    const relay = crossChainFund({
+      ...fundingState(),
       from: sourceAccount,
       to: destinationAccount,
       routes: [
@@ -94,7 +104,7 @@ describe('relayFund', () => {
         }),
         route('cheap', {
           quote: (request) => quote('cheap', request, { amountIn: 40n }),
-          execute,
+          submit,
         }),
       ],
       id: (key) => `operation:${key}`,
@@ -110,7 +120,7 @@ describe('relayFund', () => {
         status: 'acquired',
       },
     })
-    expect(execute).toHaveBeenCalledWith(
+    expect(submit).toHaveBeenCalledWith(
       expect.objectContaining({
         request: expect.objectContaining({
           amountOut: 100n,
@@ -123,7 +133,8 @@ describe('relayFund', () => {
 
   test('preserves the only relay quote failure', async () => {
     const cause = new Error('relay offline')
-    const relay = relayFund({
+    const relay = crossChainFund({
+      ...fundingState(),
       from: sourceAccount,
       to: destinationAccount,
       routes: [route('offline', { quote: () => Promise.reject(cause) })],
@@ -134,7 +145,8 @@ describe('relayFund', () => {
   })
 
   test('collects multiple relay quote failures', async () => {
-    const relay = relayFund({
+    const relay = crossChainFund({
+      ...fundingState(),
       from: sourceAccount,
       to: destinationAccount,
       routes: [
@@ -157,7 +169,8 @@ describe('relayFund', () => {
     let maximum = 0
     let started = 0
     const releases: (() => void)[] = []
-    const relay = relayFund({
+    const relay = crossChainFund({
+      ...fundingState(),
       from: sourceAccount,
       to: destinationAccount,
       routes: Array.from({ length: 5 }, (_, index) =>
@@ -192,10 +205,11 @@ describe('relayFund', () => {
     const balances = [0n, 100n]
     const first = vi.fn(() => ({ reference: 'first', status: 'confirmed' as const }))
     const second = vi.fn(() => ({ reference: 'second', status: 'confirmed' as const }))
-    const relay = relayFund({
+    const relay = crossChainFund({
+      ...fundingState(),
       from: sourceAccount,
       to: destinationAccount,
-      routes: [route('first', { execute: first }), route('second', { execute: second })],
+      routes: [route('first', { submit: first }), route('second', { submit: second })],
       balance: () => balances.shift() ?? 100n,
     })
 
@@ -207,12 +221,13 @@ describe('relayFund', () => {
   test('keeps an earlier lower quote ahead of a later higher quote', async () => {
     const balances = [0n, 100n]
     const lower = vi.fn(() => ({ reference: 'lower', status: 'confirmed' as const }))
-    const relay = relayFund({
+    const relay = crossChainFund({
+      ...fundingState(),
       from: sourceAccount,
       to: destinationAccount,
       routes: [
         route('lower', {
-          execute: lower,
+          submit: lower,
           quote: (request) => quote('lower', request, { amountIn: 40n }),
         }),
         route('higher', {
@@ -227,20 +242,22 @@ describe('relayFund', () => {
   })
 
   test.each([
-    ['input amount', (request: RelayRequest) => quote('relay', request, { amountIn: 0n })],
+    ['input amount', (request: CrossChainRequest) => quote('relay', request, { amountIn: 0n })],
     [
       'input amount type',
-      (request: RelayRequest) => quote('relay', request, { amountIn: 1 as unknown as bigint }),
+      (request: CrossChainRequest) => quote('relay', request, { amountIn: 1 as unknown as bigint }),
     ],
-    ['reference', (request: RelayRequest) => quote('relay', request, { reference: '' })],
+    ['reference', (request: CrossChainRequest) => quote('relay', request, { reference: '' })],
     [
       'reference type',
-      (request: RelayRequest) => quote('relay', request, { reference: 1 as unknown as string }),
+      (request: CrossChainRequest) =>
+        quote('relay', request, { reference: 1 as unknown as string }),
     ],
-    ['expiry', (request: RelayRequest) => quote('relay', request, { expiresAt: 1 })],
-    ['expiry type', (request: RelayRequest) => quote('relay', request, { expiresAt: 1.5 })],
+    ['expiry', (request: CrossChainRequest) => quote('relay', request, { expiresAt: 1 })],
+    ['expiry type', (request: CrossChainRequest) => quote('relay', request, { expiresAt: 1.5 })],
   ])('rejects a quote with an invalid %s', async (_name, quote) => {
-    const relay = relayFund({
+    const relay = crossChainFund({
+      ...fundingState(),
       from: sourceAccount,
       to: destinationAccount,
       routes: [route('relay', { quote })],
@@ -250,7 +267,8 @@ describe('relayFund', () => {
   })
 
   test('rejects mismatched preparation and currency', async () => {
-    const relay = relayFund({
+    const relay = crossChainFund({
+      ...fundingState(),
       from: { ...sourceAccount, currency: 'EUR' },
       to: destinationAccount,
       routes: [route('relay')],
@@ -268,7 +286,8 @@ describe('relayFund', () => {
   })
 
   test('fails when execution does not deliver the destination balance', async () => {
-    const relay = relayFund({
+    const relay = crossChainFund({
+      ...fundingState(),
       from: sourceAccount,
       to: destinationAccount,
       routes: [route('relay')],
@@ -279,10 +298,11 @@ describe('relayFund', () => {
 
   test('times out with a reconcilable operation ID', async () => {
     vi.useFakeTimers()
-    const relay = relayFund({
+    const relay = crossChainFund({
+      ...fundingState(),
       from: sourceAccount,
       to: destinationAccount,
-      routes: [route('relay', { execute: () => new Promise(() => undefined) })],
+      routes: [route('relay', { submit: () => new Promise(() => undefined) })],
       id: () => 'stable-operation',
       balance: () => 0n,
     })
@@ -301,17 +321,18 @@ describe('relayFund', () => {
     const balances = [0n, 100n]
     const expiredExecute = vi.fn(() => ({ reference: 'expired', status: 'confirmed' as const }))
     const liveExecute = vi.fn(() => ({ reference: 'live', status: 'confirmed' as const }))
-    const relay = relayFund({
+    const relay = crossChainFund({
+      ...fundingState(),
       from: sourceAccount,
       to: destinationAccount,
       routes: [
         route('expiring', {
-          execute: expiredExecute,
+          submit: expiredExecute,
           quote: (request) =>
             quote('expiring', request, { amountIn: 1n, expiresAt: 1_788_372_001 }),
         }),
         route('slow-live', {
-          execute: liveExecute,
+          submit: liveExecute,
           quote: async (request) => {
             await new Promise((resolve) => setTimeout(resolve, 1_500))
             return quote('slow-live', request, { amountIn: 2n })
@@ -335,12 +356,13 @@ describe('relayFund', () => {
     vi.useFakeTimers()
     const balances = [0n, 100n]
     const healthyExecute = vi.fn(() => ({ reference: 'healthy', status: 'confirmed' as const }))
-    const relay = relayFund({
+    const relay = crossChainFund({
+      ...fundingState(),
       from: sourceAccount,
       to: destinationAccount,
       routes: [
         route('hung', { quote: () => new Promise(() => undefined) }),
-        route('healthy', { execute: healthyExecute }),
+        route('healthy', { submit: healthyExecute }),
       ],
       concurrency: 1,
       timeoutMs: 1_000,
@@ -358,10 +380,11 @@ describe('relayFund', () => {
 
   test('marks every execution failure as requiring reconciliation', async () => {
     const cause = new Error('submitted')
-    const relay = relayFund({
+    const relay = crossChainFund({
+      ...fundingState(),
       from: sourceAccount,
       to: destinationAccount,
-      routes: [route('relay', { execute: () => Promise.reject(cause) })],
+      routes: [route('relay', { submit: () => Promise.reject(cause) })],
       id: () => 'durable-operation',
       balance: () => 0n,
     })
@@ -369,13 +392,14 @@ describe('relayFund', () => {
     const error = await Promise.resolve(relay.prepare(requirement, context)).catch(
       (cause: unknown) => cause,
     )
-    expect(error).toBeInstanceOf(RelayReconciliationError)
+    expect(error).toBeInstanceOf(CrossChainRecoveryError)
     expect(error).toMatchObject({ cause, operationId: 'durable-operation' })
   })
 
   test('requires reconciliation when the post-execution balance read fails', async () => {
     let reads = 0
-    const relay = relayFund({
+    const relay = crossChainFund({
+      ...fundingState(),
       from: sourceAccount,
       to: destinationAccount,
       routes: [route('relay')],
@@ -387,7 +411,7 @@ describe('relayFund', () => {
     })
 
     await expect(relay.prepare(requirement, context)).rejects.toMatchObject({
-      name: 'RelayReconciliationError',
+      name: 'CrossChainRecoveryError',
       operationId: 'durable-operation',
     })
   })
@@ -400,24 +424,26 @@ describe('relayFund', () => {
     ['reference', { reference: '', status: 'confirmed' }],
     ['blank reference', { reference: ' ', status: 'confirmed' }],
   ])('rejects execution without confirmed %s', async (_field, result) => {
-    const relay = relayFund({
+    const relay = crossChainFund({
+      ...fundingState(),
       from: sourceAccount,
       to: destinationAccount,
       routes: [
         route('relay', {
-          execute: (() => result) as RelayRoute['execute'],
+          submit: (() => result) as BoundedCrossChainRoute['submit'],
         }),
       ],
       balance: () => 0n,
     })
 
-    await expect(relay.prepare(requirement, context)).rejects.toThrow(RelayReconciliationError)
+    await expect(relay.prepare(requirement, context)).rejects.toThrow(CrossChainRecoveryError)
   })
 
   test.each(['', 1 as unknown as string])(
     'rejects an invalid operation ID %# before quoting',
     async (operationId) => {
-      const relay = relayFund({
+      const relay = crossChainFund({
+        ...fundingState(),
         from: sourceAccount,
         to: destinationAccount,
         routes: [route('relay')],
@@ -432,7 +458,8 @@ describe('relayFund', () => {
   test('aborts an active route quote at the overall deadline', async () => {
     vi.useFakeTimers()
     const aborted = vi.fn()
-    const relay = relayFund({
+    const relay = crossChainFund({
+      ...fundingState(),
       from: sourceAccount,
       to: destinationAccount,
       routes: [
@@ -467,7 +494,8 @@ describe('relayFund', () => {
         return quote('relay', request)
       },
     })
-    const relay = relayFund({
+    const relay = crossChainFund({
+      ...fundingState(),
       from: { ...sourceAccount },
       to: { ...destinationAccount },
       routes: [inspect],
@@ -503,7 +531,8 @@ describe('relayFund', () => {
     [{ from: { ...sourceAccount, decimals: 256 } }, 'decimals must be an integer'],
   ])('validates option %#', (overrides, message) => {
     expect(() =>
-      relayFund({
+      crossChainFund({
+        ...fundingState(),
         from: sourceAccount,
         to: destinationAccount,
         routes: [route('relay')],
@@ -512,7 +541,8 @@ describe('relayFund', () => {
       }),
     ).toThrow(FundingError)
     expect(() =>
-      relayFund({
+      crossChainFund({
+        ...fundingState(),
         from: sourceAccount,
         to: destinationAccount,
         routes: [route('relay')],
@@ -525,7 +555,8 @@ describe('relayFund', () => {
   test.each([-1n, 1 as unknown as bigint])(
     'rejects an invalid destination balance %#',
     async (balance) => {
-      const relay = relayFund({
+      const relay = crossChainFund({
+        ...fundingState(),
         from: sourceAccount,
         to: destinationAccount,
         routes: [route('relay')],

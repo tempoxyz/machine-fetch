@@ -1,12 +1,16 @@
-import { relayFund } from 'machine-fetch/funders/cross-chain'
-import type { Funder, RelayRoute } from 'machine-fetch/interfaces'
+import { crossChainFund } from 'machine-fetch/funders/cross-chain'
+import type { Funder } from 'machine-fetch/interfaces'
+import type { CrossChainFundOptions, CrossChainRoute } from 'machine-fetch/interfaces/evm'
 import { baseUsdc, tempoOusd } from 'machine-fetch/presets'
 import type { Address } from 'viem'
 
 /** Explicit provider and account configuration for Tempo-to-Base funding. */
 export type TempoBaseRelaySourceOptions = Readonly<{
-  /** Application-trusted provider that quotes before executing and confirms destination success. */
-  relay: RelayRoute
+  /** Persisted identity for one payment attempt. */
+  id: CrossChainFundOptions['id']
+  operations: CrossChainFundOptions['operations']
+  /** Application-trusted provider that quotes, submits, and confirms destination success. */
+  relay: CrossChainRoute
   /** Deployed Tempo OUSD token address. */
   ousd: Address
   /** Tempo account supplying OUSD. */
@@ -19,7 +23,9 @@ export type TempoBaseRelaySourceOptions = Readonly<{
 
 /** Funds Base USDC from Tempo OUSD using the shared relay policy and reconciliation flow. */
 export function tempoOusdToBaseUsdc(options: TempoBaseRelaySourceOptions): Funder {
-  return relayFund({
+  return crossChainFund({
+    id: options.id,
+    operations: options.operations,
     from: tempoOusd({ account: options.sourceAccount, asset: options.ousd }),
     to: baseUsdc(options.destinationAccount),
     routes: [options.relay],

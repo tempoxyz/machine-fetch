@@ -6,7 +6,7 @@ const names = new Set([
   'TimeoutError',
   'FundingError',
   'NoRouteError',
-  'RelayReconciliationError',
+  'CrossChainRecoveryError',
   'PaymentPolicyError',
   'HttpRequestError',
   'RpcRequestError',

@@ -16,9 +16,9 @@ import { ExactEvmScheme } from '@x402/evm/exact/client'
 import { mppxFetch } from 'machine-fetch/adapters/mppx'
 import { x402Fetch } from 'machine-fetch/adapters/x402'
 
-import { relayFund } from 'machine-fetch/funders/cross-chain'
-import type { EvmAccount, RelayOperation } from 'machine-fetch/interfaces'
-import { relayProtocol, resumableRelayProtocol } from 'machine-fetch/routes/relay-protocol'
+import { crossChainFund } from 'machine-fetch/funders/cross-chain'
+import type { CrossChainOperation, EvmAccount } from 'machine-fetch/interfaces/evm'
+import { relayProtocol } from 'machine-fetch/routes/relay-protocol'
 import { evm } from 'mppx/client'
 import {
   type Address,
@@ -270,7 +270,7 @@ export async function verify() {
       return hash
     }
     function makeRoute(useDepositAddress = false) {
-      return resumableRelayProtocol({
+      return relayProtocol({
         useDepositAddress,
         async guarantees(quote, request) {
           phase = 'validate-quote'
@@ -410,9 +410,9 @@ export async function verify() {
     const operations = {
       get(id: string) {
         const file = operationFile(id)
-        return existsSync(file) ? read<RelayOperation>(file) : undefined
+        return existsSync(file) ? read<CrossChainOperation>(file) : undefined
       },
-      claim(operation: RelayOperation) {
+      claim(operation: CrossChainOperation) {
         try {
           writeFileSync(operationFile(operation.id), stringify(operation), {
             flag: 'wx',
@@ -425,13 +425,13 @@ export async function verify() {
         }
       },
       setReference(id: string, reference: string) {
-        const operation = read<RelayOperation>(operationFile(id))
+        const operation = read<CrossChainOperation>(operationFile(id))
         assert(!operation.reference || operation.reference === reference)
         save(operationFile(id), { ...operation, reference })
       },
     }
     function funding(from: EvmAccount, to: EvmAccount, useDepositAddress = false) {
-      return relayFund({
+      return crossChainFund({
         from,
         to,
         routes: [makeRoute(useDepositAddress)],
@@ -586,7 +586,11 @@ export async function verify() {
           assert.equal(operation.request.to.chainId, 8453)
           assert.equal(operation.request.to.asset.toLowerCase(), baseUsdc)
         }
-        const result = await makeRoute().status(operation, { signal: AbortSignal.timeout(60_000) })
+        assert('maxAmountIn' in operation.quote && 'fees' in operation.quote)
+        const result = await makeRoute().status(
+          { ...operation, quote: operation.quote },
+          { signal: AbortSignal.timeout(60_000) },
+        )
         assert.equal(result.status, 'completed', 'Existing bridge is not completed')
         const available = await balance(operation.request.to)
         if (!isTopup) assert(available >= 10_000n, 'Recovered payment balance is insufficient')
@@ -913,7 +917,13 @@ export async function verify() {
               return response
             },
             useDepositAddress: quote.depositAddress,
-            execute: () => {
+            guarantees: (quote, request) => ({
+              maxAmountIn: BigInt(quote.details?.currencyIn?.amount ?? '0'),
+              fees: [],
+              expiresAt: request.deadline,
+            }),
+            status: () => ({ status: 'actionRequired' }),
+            submit: () => {
               throw Error('Quote-only case cannot execute')
             },
           })

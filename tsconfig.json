@@ -24,7 +24,11 @@
       "machine-fetch/funders/cross-chain": ["./src/funders/cross-chain.ts"],
       "machine-fetch/funders/tempo": ["./src/funders/tempo.ts"],
       "machine-fetch/routes/privy": ["./src/routes/privy.ts"],
-      "machine-fetch/routes/relay-protocol": ["./src/routes/relay-protocol.ts"]
+      "machine-fetch/routes/relay-protocol": ["./src/routes/relay-protocol.ts"],
+      "machine-fetch/interfaces/evm": ["./src/interfaces/evm.ts"],
+      "machine-fetch/stores/memory": ["./src/stores/memory.ts"],
+      "machine-fetch/stores/local-storage": ["./src/stores/local-storage.ts"],
+      "machine-fetch/stores/file": ["./src/stores/file.ts"]
     }
   },
   "include": ["src/**/*.ts"],

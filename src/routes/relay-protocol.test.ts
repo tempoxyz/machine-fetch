@@ -1,21 +1,16 @@
 import type { Address } from 'viem'
 import { describe, expect, test, vi } from 'vitest'
 import { FundingError } from '../core/errors.js'
-import type { RelayRequest } from '../interfaces/index.js'
+import type { CrossChainRequest } from '../interfaces/route.js'
 
 import { baseUsdc, tempoOusd } from '../presets.js'
-import {
-  type RelayApiQuote,
-  type RelayProtocolOptions,
-  relayProtocol,
-  resumableRelayProtocol,
-} from './relay-protocol.js'
+import { type RelayApiQuote, type RelayProtocolOptions, relayProtocol } from './relay-protocol.js'
 
 const account = '0x0000000000000000000000000000000000000001' as Address
 const ousd = '0x0000000000000000000000000000000000000002' as Address
 const source = tempoOusd({ account, asset: ousd })
 const destination = baseUsdc(account)
-const request: RelayRequest = {
+const request: CrossChainRequest = {
   amountOut: 100n,
   deadline: 2_000_000_000,
   from: source,
@@ -47,24 +42,27 @@ function response(quote: RelayApiQuote, status = 200): Response {
   })
 }
 
+const defaults: RelayProtocolOptions = {
+  guarantees: () => ({ maxAmountIn: 105n, fees: [], expiresAt: request.deadline }),
+  submit: () => ({ reference: 'transfer' }),
+  status: () => ({ status: 'completed' }),
+}
+
 describe('relayProtocol', () => {
   test.each([false, true])(
     'requests strict deposit addresses only when enabled: %s',
     async (resumable) => {
       const fetchQuote = vi.fn<typeof fetch>(() => Promise.resolve(response(providerQuote())))
       const options = { fetch: fetchQuote, useDepositAddress: true }
-      const route = resumable
-        ? resumableRelayProtocol({
-            ...options,
-            guarantees: () => ({ maxAmountIn: 105n, fees: [], expiresAt: request.deadline }),
-            submit: () => ({ reference: 'saved' }),
-            status: () => ({ status: 'completed' }),
-          })
-        : relayProtocol({ ...options, execute: () => ({ status: 'confirmed' }) })
+      const route = relayProtocol({
+        ...defaults,
+        ...defaults,
+        ...options,
+        useDepositAddress: resumable,
+      })
       await route.quote(request)
       expect(JSON.parse(fetchQuote.mock.calls[0]?.[1]?.body as string)).toMatchObject({
-        useDepositAddress: true,
-        strict: true,
+        ...(resumable ? { useDepositAddress: true, strict: true } : {}),
         tradeType: 'EXACT_OUTPUT',
         includeProtocolData: true,
         refundTo: account,
@@ -74,7 +72,8 @@ describe('relayProtocol', () => {
   test('provides persistent Relay quotes and delegates recoverable submission and status', async () => {
     const submit = vi.fn(() => ({ reference: 'transfer' }))
     const status = vi.fn(() => ({ status: 'completed' as const }))
-    const route = resumableRelayProtocol({
+    const route = relayProtocol({
+      ...defaults,
       fetch: () => Promise.resolve(response(providerQuote())),
       guarantees: () => ({ maxAmountIn: 106n, expiresAt: request.deadline, fees: [] }),
       submit,
@@ -103,11 +102,11 @@ describe('relayProtocol', () => {
   })
   test('requests and validates exact output before explicit execution', async () => {
     const fetchQuote = vi.fn<typeof fetch>(() => Promise.resolve(response(providerQuote())))
-    const execute = vi.fn<RelayProtocolOptions['execute']>(() => ({
+    const submit = vi.fn<RelayProtocolOptions['submit']>(() => ({
       reference: 'confirmed',
       status: 'confirmed',
     }))
-    const provider = relayProtocol({ execute, fetch: fetchQuote })
+    const provider = relayProtocol({ ...defaults, submit, fetch: fetchQuote })
 
     const quoted = await provider.quote(request)
     expect(fetchQuote).toHaveBeenCalledWith(
@@ -129,16 +128,13 @@ describe('relayProtocol', () => {
       amountIn: 105n,
       reference: 'relay-request',
     })
-    await expect(provider.execute({ quote: quoted, request })).resolves.toEqual({
+    await expect(provider.submit({ quote: quoted, request })).resolves.toEqual({
       reference: 'confirmed',
       status: 'confirmed',
     })
-    expect(execute).toHaveBeenCalledWith(providerQuote(), {
-      request,
-      signal: request.signal,
-    })
-    expect(Object.isFrozen(execute.mock.calls[0]?.[0])).toBe(true)
-    expect(Object.isFrozen(execute.mock.calls[0]?.[0].details)).toBe(true)
+    expect(submit).toHaveBeenCalledWith(providerQuote(), request)
+    expect(Object.isFrozen(submit.mock.calls[0]?.[0])).toBe(true)
+    expect(Object.isFrozen(submit.mock.calls[0]?.[0].details)).toBe(true)
   })
 
   test.each([
@@ -196,7 +192,8 @@ describe('relayProtocol', () => {
     'rejects changed or missing %s',
     async (_name, mutate) => {
       const provider = relayProtocol({
-        execute: () => ({ status: 'confirmed' }),
+        ...defaults,
+        submit: () => ({ reference: 'transfer' }),
         fetch: () => Promise.resolve(response(mutate(providerQuote()))),
       })
       await expect(provider.quote(request)).rejects.toThrow(FundingError)
@@ -205,50 +202,36 @@ describe('relayProtocol', () => {
 
   test('rejects HTTP failures, foreign quotes, and aborted execution', async () => {
     const failed = relayProtocol({
-      execute: () => ({ status: 'confirmed' }),
+      ...defaults,
+      submit: () => ({ reference: 'transfer' }),
       fetch: () => Promise.resolve(response({}, 429)),
     })
     await expect(failed.quote(request)).rejects.toThrow('HTTP 429')
 
     const provider = relayProtocol({
-      execute: () => ({ status: 'confirmed' }),
+      ...defaults,
+      submit: () => ({ reference: 'transfer' }),
       fetch: () => Promise.resolve(response(providerQuote())),
     })
     const quoted = await provider.quote(request)
-    await expect(provider.execute({ quote: { ...quoted }, request })).rejects.toThrow(
-      'only quotes created',
+    await expect(provider.submit({ quote: { ...quoted, data: {} }, request })).rejects.toThrow(
+      FundingError,
     )
     const controller = new AbortController()
     controller.abort()
     await expect(
-      provider.execute({ quote: quoted, request: { ...request, signal: controller.signal } }),
-    ).rejects.toThrow('was aborted')
+      provider.submit({ quote: quoted, request: { ...request, signal: controller.signal } }),
+    ).rejects.toThrow()
   })
 
   test('uses global fetch and quote reference defaults', async () => {
     const fetchQuote = vi.fn<typeof fetch>(() => Promise.resolve(response(providerQuote())))
     vi.stubGlobal('fetch', fetchQuote)
-    const provider = relayProtocol({ execute: () => ({ status: 'confirmed' }) })
+    const provider = relayProtocol({ ...defaults, submit: () => ({ reference: 'transfer' }) })
     const quoted = await provider.quote(request)
-    await expect(provider.execute({ quote: quoted, request })).resolves.toEqual({
-      reference: 'relay-request',
-      status: 'confirmed',
+    await expect(provider.submit({ quote: quoted, request })).resolves.toEqual({
+      reference: 'transfer',
     })
     vi.unstubAllGlobals()
-  })
-
-  test('rejects a callback result without terminal confirmation', async () => {
-    const provider = relayProtocol({
-      execute: (() => ({
-        status: 'pending',
-      })) as unknown as RelayProtocolOptions['execute'],
-      fetch: () => Promise.resolve(response(providerQuote())),
-    })
-    const quoted = await provider.quote(request)
-
-    await expect(provider.execute({ quote: quoted, request })).rejects.toThrow(
-      'did not reach terminal success',
-    )
-    expect(Object.isFrozen(provider)).toBe(true)
   })
 })

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { getOrderId } from '@relay-protocol/settlement-sdk'
-import type { RelayRequest } from 'machine-fetch/interfaces'
+import type { CrossChainRequest } from 'machine-fetch/interfaces/evm'
 
 import type { RelayApiQuote } from 'machine-fetch/routes/relay-protocol'
 import {
@@ -26,7 +26,7 @@ const names: Record<number, string> = { 4217: 'tempo', 8453: 'base', 1: 'ethereu
 /** Verifies a Relay order and returns only locally reconstructed calls, never opaque provider calldata. */
 export function relayCalls(
   quote: RelayApiQuote,
-  request: RelayRequest,
+  request: CrossChainRequest,
   depository: Address,
   depositAddress = false,
 ) {

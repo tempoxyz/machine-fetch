@@ -94,7 +94,8 @@ Historical authorization attempts without durable nonce metadata require manual 
 
 ```text
 machine-fetch        core orchestration and errors
-machine-fetch/interfaces shared payment, funding, route, and operation contracts
+machine-fetch/interfaces chain-neutral payment, policy, and funding contracts
+machine-fetch/interfaces/evm EVM and cross-chain route and operation contracts
 machine-fetch/adapters/mppx   Mppx adapter, direct Fetch constructor, and CLI extension
 machine-fetch/adapters/x402   official x402 adapter and direct Fetch constructor
 machine-fetch/funders/evm    Viem token resolution and trusted exact-output routes
@@ -438,8 +439,8 @@ and payment remain separate operations unless the upstream payment client provid
 
 ### Cross-network relay funding
 
-`relayFund()` prepares an exact payment across networks through explicitly configured
-`RelayRoute` values. For example, it can acquire Base USDC from OUSD held on Tempo:
+`crossChainFund()` prepares an exact payment across networks through explicitly configured
+`CrossChainRoute` values. For example, it can acquire Base USDC from OUSD held on Tempo:
 
 ```text
 Base USDC x402 challenge
@@ -452,7 +453,7 @@ Base USDC x402 challenge
 `tempoOusd({ account, asset })` and `baseUsdc(account)` construct the `from` and `to` accounts.
 OUSD's deployed Tempo address remains explicit; Base USDC is taken from Viem's canonical
 token registry. Relay routes receive exact output, slippage, deadline, `from`, `to`,
-abort signal, and stable operation ID in `RelayRequest`.
+abort signal, and stable operation ID in `CrossChainRequest`.
 
 All routes are quoted independently with at most `concurrency` active calls (default four)
 and a per-route timeout (default ten seconds). A route rejection, timeout, or malformed quote
@@ -461,13 +462,11 @@ execution. The cheapest live quote is executed once; execution never falls throu
 route because submission can be ambiguous. The destination balance is then independently
 verified.
 
-`relayProtocol({ execute })` is the named Relay Protocol adapter. It requests
-`EXACT_OUTPUT` from Relay's v2 API and validates accounts, assets, chains, and amounts. The
-application-supplied callback owns wallet validation, signing, step submission, and terminal status
-confirmation, preserving explicit Relay service trust. Any execution error is ambiguous and exposes a
-stable operation ID that must be reconciled before retrying.
+`relayProtocol({ guarantees, submit, status })` is the Relay Protocol implementation. It requests
+`EXACT_OUTPUT` quotes from Relay v2 and validates accounts, assets, chains, and amounts. Application
+callbacks validate executable spending bounds, sign and submit wallet actions, and verify status.
 
-Both Relay Protocol adapters accept `useDepositAddress: true` to request a strict,
+The Relay Protocol adapter accepts `useDepositAddress: true` to request a strict,
 single-use deposit address while retaining exact-output semantics and the configured
 refund account. Unsupported origin chains reject the quote; the adapter never silently
 downgrades to an open-ended address or changes the trade type. Executors validate the
@@ -476,11 +475,12 @@ include protocol data so contract-deposit executors can recompute and validate o
 
 ### Resumable relay funding
 
-`relayFund` also accepts `GuaranteedResumableRelayRoute`: `quote`, `submit`, and `status` instead of
-`quote` and `execute`. Existing `RelayRoute` implementations remain supported. Resumable routes
-require an application-owned durable `RelayOperationStore` and stable `id` callback.
+Every `CrossChainRoute` uses `quote`, `submit`, and `status`. All cross-chain funders require an
+application-owned durable `CrossChainOperationStore` and stable `id` callback. Each payment attempt
+needs its own persisted ID; identical requirement keys across separate purchases must not share
+one. Reuse an ID only for recovery of the original attempt.
 
-`GuaranteedRelayQuote` requires `amountOut`, `minAmountOut`, `maxAmountIn`, `expiresAt`, and
+`BoundedCrossChainQuote` requires `amountOut`, `minAmountOut`, `maxAmountIn`, `expiresAt`, and
 complete itemized `fees`. Minimum delivery must cover the requested shortfall; overdelivery is
 allowed. Maximum input cannot exceed the quoted input plus policy slippage. Each fee identifies
 its network, asset, maximum atomic amount, kind (`provider` or `gas`), and whether it is already
@@ -506,23 +506,30 @@ different intent or account is rejected. A lost claim never authorizes another s
 
 `status` returns `pending`, `completed`, `refunded`, or `actionRequired`. Only `completed` followed
 by an independent destination balance check allows payment. Pending operations are polled until
-the local deadline or cancellation. All ambiguous outcomes preserve `RelayReconciliationError`.
+the local deadline or cancellation. All ambiguous outcomes preserve `CrossChainRecoveryError`.
 Recovery must work using the operation ID and saved quote even when no submission reference was
 saved. Providers unable to recover that identity require operator reconciliation, never blind
 resubmission. This is not an exactly-once guarantee from an arbitrary external provider.
 
-`relayFund(...).ensureBalance({ minimum, target, operationId, policy?, signal? })` explicitly
+`crossChainFund(...).ensureBalance({ minimum, target, operationId, policy?, signal? })` explicitly
 replenishes the configured `to` account. With no existing operation and a balance at least
 `minimum`, it does nothing. Otherwise it obtains the shortfall to `target`, using the same
 funding machinery and an independent policy. Callers schedule it; the library starts no background
 worker. Reuse its ID for recovery only; each new replenishment needs a new ID. Limits apply per
 operation, not as a cumulative wallet budget. Separate operations do not reserve wallet balances.
 
-`resumableRelayProtocol` provides Relay v2 quoting with required application callbacks for
+`relayProtocol` provides Relay v2 quoting with required application callbacks for
 `guarantees`, `submit`, and `status`. The guarantees callback bounds wallet-side gas, approvals,
 input spend, and executable expiry; the library does not invent those values from a quote estimate.
-Signing and provider status verification remain application responsibilities. The existing
-`relayProtocol({ execute })` executes in memory; `resumableRelayProtocol` uses durable operations.
+Signing and provider status verification remain application responsibilities.
+
+`crossChainFund(...).recover(operationId, { signal?, deadlineSeconds? })` reconciles a saved
+operation without a payment challenge. It validates the configured endpoints, polls the saved
+route, and independently verifies destination balance. It never quotes, claims, submits, or creates
+a payment credential. The default recovery deadline is 30 seconds and includes storage lookup. Cancellation is checked
+before lookup and after it completes; a late storage response cannot restart provider polling.
+Unknown IDs fail explicitly. Failed or invalid destination balance reads after submission or during
+recovery preserve the operation ID and original cause in `CrossChainRecoveryError`.
 
 ### Cancellation
 
@@ -611,7 +618,7 @@ MachineFetchError
 └── FundingError
     ├── NoRouteError
     ├── InsufficientFundsError
-    └── RelayReconciliationError
+    └── CrossChainRecoveryError
 ```
 
 - `PaymentPolicyError`: invalid policy or a selected payment rejected by policy.
@@ -619,7 +626,7 @@ MachineFetchError
 - `NoRouteError`: no configured trusted route can acquire the required asset; preserves one quote
   failure as `cause`, or multiple failures in an `AggregateError`.
 - `InsufficientFundsError`: no configured source asset has spendable balance.
-- `RelayReconciliationError`: relay work may have moved funds and must be reconciled before retry;
+- `CrossChainRecoveryError`: relay work may have moved funds and must be reconciled before retry;
   exposes the stable operation ID and preserves the underlying cause for diagnostics.
 
 Protocol-client and route errors may propagate unchanged when they are already `Error` values.
@@ -712,3 +719,26 @@ cross-chain examples check settlement and funding transfers. CI runs the same Do
 The cross-chain example uses a local inventory relay with a fixed 1:1 exchange rate and real
 source/destination transfers. It emulates the relay boundary, not a production provider, bridge,
 or solver. Nodes and state are discarded after each run, including failures.
+
+## Built-in operation stores
+
+Operation persistence is explicitly selected; `crossChainFund` never defaults to volatile state.
+`stores/memory` exports `memoryStore()` for tests and demos, isolated per factory call.
+`stores/local-storage` exports `localStorageStore({ prefix?, storage?, locks? })`, using browser
+localStorage plus required origin-scoped exclusive Web Locks for claims and reference attachment.
+`stores/file` exports `fileStore(directory)` for small Node applications on local POSIX filesystems.
+It publishes flushed immutable operation and reference files with atomic hard links; filenames
+hash IDs, directories default to `0700`, and records to `0600`. Existing directory modes are retained.
+It syncs the directory before returning publication success. Concurrent claim losers never submit;
+a reference cannot overwrite a different winner. Orphaned temporary files are ignored.
+
+All stores implement `get`, `claim`, and `setReference`. Returned snapshots cannot mutate stored
+state. Same-reference retries are idempotent; missing operations and conflicting references fail.
+Persistent stores use versioned JSON with collision-safe bigint encoding and require otherwise
+JSON-serializable quote data. Invalid records and I/O/quota errors are never interpreted as missing
+operations. There is no automatic deletion, migration, retry submission, or memory fallback.
+
+Browser retention depends on browser storage policy and user clearing; the memory implementation
+has no restart durability. File storage is not a distributed database or network-filesystem lock.
+Applications retain their unique payment-attempt IDs separately and choose storage appropriate to
+their recovery requirements. All metadata is plaintext and must exclude secrets and credentials.

@@ -4,13 +4,13 @@ import { Types as X402 } from 'mppx/x402'
 import { immutableSnapshot } from '../core/immutable.js'
 import { machineFetch } from '../core/machine-fetch.js'
 import { createBeforePayment } from '../core/prepare.js'
+import type { MaybePromise } from '../interfaces/common.js'
 import type {
   MachineFetch,
   MachineFetchOptions,
-  MaybePromise,
   PaymentClient,
   PaymentRequirement,
-} from '../interfaces/index.js'
+} from '../interfaces/payment.js'
 
 /** Mppx CLI payment-extension contract. */
 export type MppxExtension = Readonly<{

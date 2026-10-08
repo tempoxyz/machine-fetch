@@ -21,10 +21,11 @@ and operation identity. Execution callbacks own wallet signing and must validate
 submit. Never retry through another provider after ambiguous submission; reconcile the stable
 operation ID first.
 
-Resumable routes require durable atomic operation claims before submission. The store and route
+All cross-chain routes require durable atomic operation claims before submission. The store and route
 implementations are trusted application code: keep saved identities immutable and make provider
 status lookup work even when the submission response was lost. A local claim cannot guarantee
-exactly-once effects at an arbitrary provider. Never delete an ambiguous operation to retry it.
+exactly-once effects at an arbitrary provider. Never delete an ambiguous operation to retry it. Use `recover(operationId)` for status-only
+reconciliation. Each separate purchase needs a unique persisted operation ID, even for identical terms.
 
 Funding caps are per-operation, asset-denominated maximum debits, including all gas and approval
 costs. A route must validate those maxima against the transactions it signs; an estimate is not
@@ -58,3 +59,14 @@ The local E2E tests load precompiled Uniswap factory, router, and quoter artifac
 compile Uniswap Solidity sources. Scoped pnpm overrides remove the unused OpenZeppelin source
 dependencies from `@uniswap/swap-router-contracts` and `@uniswap/v3-periphery`. Revisit these
 overrides if tests begin compiling those packages. Security scanning remains enabled.
+
+## Built-in operation storage
+
+Choose persistence explicitly. `memoryStore` is disposable and cannot prevent duplicate submissions
+after restart. `localStorageStore` requires Web Locks for cooperating same-origin tabs, but browser
+storage can be cleared or evicted and is accessible to same-origin scripts. `fileStore` requires a
+trusted local POSIX directory, uses private creation modes and atomic immutable publication, and
+is not intended for network filesystems or multiple hosts. Storage and quota errors stop funding;
+there is no automatic volatile fallback. Store public operation metadata only, never credentials
+or keys. Keep operation IDs and records until reconciliation and application retention requirements
+allow removal; clearing a store cannot establish that a transfer failed.

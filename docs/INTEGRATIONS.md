@@ -28,7 +28,7 @@ The ceiling is in the selected asset's atomic units; it is not a universal dolla
 For a long-lived service, dispose during shutdown after pending requests finish. One active
 wrapper is allowed per x402 client. Never reuse a disposed wrapper.
 
-[Typed factory](../examples/client-transport.ts).
+[Typed factory](https://github.com/tempoxyz/machine-fetch/blob/main/examples/client-transport.ts).
 
 ## Tempo Mppx with one slippage policy
 
@@ -56,7 +56,7 @@ A display-value ceiling fails closed when the selected payment lacks currency or
 For an existing Mppx client, use `machineFetch({ client: fromMppx(client, options), policy })`.
 Re-supply create-time settings in `options`; original event listeners are not transferred.
 
-[Complete signer setup](../examples/tempo-autoswap.ts).
+[Complete signer setup](https://github.com/tempoxyz/machine-fetch/blob/main/examples/tempo-autoswap.ts).
 
 ## Privy-managed funding
 
@@ -95,7 +95,7 @@ pre-execution input or fee ceiling.
 later acquisition. Privy uses it as the idempotency key, preventing a retry after ambiguous status
 polling from submitting another swap.
 
-Use `privyRoute({ client, wallet })` inside `relayFund` for cross-chain routes. Configure a durable
+Use `privyRoute({ client, wallet })` inside `crossChainFund` for cross-chain routes. Configure a durable
 operation store and stable ID as for other resumable routes; the Privy wallet-action ID is persisted
 and polled before the destination balance is verified.
 
@@ -103,15 +103,17 @@ and polled before the destination balance is verified.
 
 ```ts
 import { baseUsdc, tempoOusd } from 'machine-fetch/presets'
-import { relayFund } from 'machine-fetch/funders/cross-chain'
+import { crossChainFund } from 'machine-fetch/funders/cross-chain'
 import { relayProtocol } from 'machine-fetch/routes/relay-protocol'
 import { x402Fetch } from 'machine-fetch/adapters/x402'
 
 const fetchPaid = x402Fetch(x402, {
-  funders: [relayFund({
+  funders: [crossChainFund({
     from: tempoOusd({ account: tempoAccount.address, asset: ousd }),
     to: baseUsdc(baseAccount.address),
-    routes: [relayProtocol({ execute: executeQuoteAndWait })],
+    routes: [relayProtocol({ guarantees: validateBounds, submit: signAndSubmit, status: checkStatus })],
+    operations: durableStore,
+    id: () => persistedPaymentAttemptId,
     balance: readDestinationBalance,
   })],
   policy: {
@@ -121,25 +123,25 @@ const fetchPaid = x402Fetch(x402, {
 })
 ```
 
-The application's `executeQuoteAndWait` validates and signs trusted provider steps, then waits for
-terminal success. `readDestinationBalance` independently reads atomic USDC balance on Base. The
+The application validates executable bounds, signs trusted provider steps, and reconciles status.
+Use a unique persisted ID per purchase and reuse it only for recovery. `readDestinationBalance` independently reads atomic USDC balance on Base. The
 x402 payer must match `baseAccount`. Funding orchestration, shortfall calculations, quote selection,
-deadlines, and post-balance verification are provided by `relayFund`.
+deadlines, and post-balance verification are provided by `crossChainFund`.
 
-Factories for [x402](../examples/cross-chain-x402.ts), [Mppx](../examples/cross-chain-mppx.ts), and
-[Mppx CLI config](../examples/mppx-cross-chain.config.ts) accept these dependencies as arguments.
+Factories for [x402](https://github.com/tempoxyz/machine-fetch/blob/main/examples/cross-chain-x402.ts), [Mppx](https://github.com/tempoxyz/machine-fetch/blob/main/examples/cross-chain-mppx.ts), and
+[Mppx CLI config](https://github.com/tempoxyz/machine-fetch/blob/main/examples/mppx-cross-chain.config.ts) accept these dependencies as arguments.
 The CLI factory's result should be the default export of your config file; it requires an upstream
 Mppx CLI version supporting extensions, beyond the installed direct-client baseline of 0.12.0.
 
 ## Typed failures
 
 ```ts
-import { PaymentPolicyError, RelayReconciliationError } from 'machine-fetch'
+import { PaymentPolicyError, CrossChainRecoveryError } from 'machine-fetch'
 
 try {
   await fetchPaid('https://api.example.com/data')
 } catch (error) {
-  if (error instanceof RelayReconciliationError) {
+  if (error instanceof CrossChainRecoveryError) {
     await reconcileOperation(error.operationId)
   } else if (error instanceof PaymentPolicyError) {
     // Surface the rejected payment to the application without retrying it.

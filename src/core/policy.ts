@@ -1,8 +1,5 @@
-import type {
-  PaymentPolicy,
-  PaymentRequirement,
-  ResolvedPaymentPolicy,
-} from '../interfaces/index.js'
+import type { PaymentRequirement } from '../interfaces/payment.js'
+import type { PaymentPolicy, ResolvedPaymentPolicy } from '../interfaces/policy.js'
 import { PaymentPolicyError } from './errors.js'
 import { immutableSnapshot } from './immutable.js'
 

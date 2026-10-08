@@ -1,7 +1,7 @@
 import { HTTPFacilitatorClient } from '@x402/core/server'
 import type { PaymentPayload, PaymentRequirements } from '@x402/core/types'
-import { relayFund } from 'machine-fetch/funders/cross-chain'
-import type { RelayQuote, RelayRoute } from 'machine-fetch/interfaces'
+import { crossChainFund } from 'machine-fetch/funders/cross-chain'
+import type { CrossChainFundOptions, CrossChainRoute } from 'machine-fetch/interfaces/evm'
 import { evm, Mppx } from 'mppx/client'
 import { Types as X402, Header as X402Header } from 'mppx/x402'
 import { createClient, createPublicClient, erc20Abi, type Hex, http } from 'viem'
@@ -14,6 +14,8 @@ export const baseUsdc = '0x036CbD53842c5426634e7929541eC2318f3dCF7e'
 
 /** Test accounts used by the inventory relay. */
 export type RelayOptions = Readonly<{
+  id: CrossChainFundOptions['id']
+  operations: CrossChainFundOptions['operations']
   facilitator?: string | undefined
   payerPrivateKey: Hex
   relayPrivateKey: Hex
@@ -41,8 +43,8 @@ export function relay(options: RelayOptions) {
     url: options.facilitator ?? process.env.X402_FACILITATOR_URL ?? 'https://facilitator.x402.rs',
   })
   const completed = new Map<string, string>()
-  const transfers = new WeakMap<
-    RelayQuote,
+  const transfers = new Map<
+    string,
     Readonly<{
       payload: PaymentPayload
       requirements: PaymentRequirements
@@ -50,8 +52,11 @@ export function relay(options: RelayOptions) {
   >()
   let confirmedMinimumBalance: bigint | undefined
 
-  const route: RelayRoute = Object.freeze({
+  const route: CrossChainRoute = Object.freeze({
     name: 'tempo-testnet-inventory-relay',
+    status: (operation) => ({
+      status: completed.has(operation.id) ? 'completed' : 'actionRequired',
+    }),
     async quote(request) {
       const code = await basePublicClient.getCode({ address: relay.address })
       if (code && code !== '0x')
@@ -98,18 +103,22 @@ export function relay(options: RelayOptions) {
           `Facilitator rejected the inventory transfer: ${verified.invalidReason ?? verified.invalidMessage ?? 'unknown reason'}`,
         )
       const quote = Object.freeze({
+        maxAmountIn: request.amountOut,
+        amountOut: request.amountOut,
+        minAmountOut: request.amountOut,
+        fees: [],
         amountIn: request.amountOut,
         expiresAt: request.deadline,
         reference: request.id,
       })
-      transfers.set(quote, Object.freeze({ payload, requirements }))
+      transfers.set(request.id, Object.freeze({ payload, requirements }))
       return quote
     },
-    async execute({ quote, request }) {
+    async submit({ quote, request }) {
       const previous = completed.get(request.id)
       if (previous) return Object.freeze({ reference: previous, status: 'confirmed' as const })
       if (request.signal.aborted) throw new Error('Inventory relay operation was aborted')
-      const transfer = transfers.get(quote)
+      const transfer = transfers.get(request.id)
       if (!transfer) throw new Error('Inventory relay can execute only its own quotes')
       const balanceBefore = await readBaseUsdcBalance()
 
@@ -131,7 +140,9 @@ export function relay(options: RelayOptions) {
     },
   })
 
-  return relayFund({
+  return crossChainFund({
+    id: options.id,
+    operations: options.operations,
     from: Object.freeze({
       account: payer.address,
       asset: Addresses.pathUsd,

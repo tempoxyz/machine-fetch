@@ -1,6 +1,6 @@
 # Public API
 
-Import shared types from `machine-fetch/interfaces`. Runtime entry points use
+Import chain-neutral types from `machine-fetch/interfaces` and EVM/cross-chain types from `machine-fetch/interfaces/evm`. Runtime entry points use
 `machine-fetch/adapters/*`, `machine-fetch/funders/*`, and `machine-fetch/routes/*`.
 The root exports `machineFetch`, `plan`, `runPlan`, and errors.
 
@@ -186,15 +186,15 @@ type MachineFetchEvent =
 ### Errors
 
 `MachineFetchError`, `PaymentPolicyError`, `FundingError`, `NoRouteError`,
-`InsufficientFundsError`, and `RelayReconciliationError`.
+`InsufficientFundsError`, and `CrossChainRecoveryError`.
 
 Mppx and official x402 Fetch wrappers preserve preparation `Error` instances, including the
-`operationId` on `RelayReconciliationError`. Non-Error failures become a generic `Error`.
+`operationId` on `CrossChainRecoveryError`. Non-Error failures become a generic `Error`.
 The x402 hook throws before signing and outside upstream credential recovery, so recovery hooks
 cannot bypass rejected preparation. See [client integrations](./INTEGRATIONS.md) for typed handling.
 
 `NoRouteError.cause` preserves a sole route quote failure or aggregates multiple failures.
-`RelayReconciliationError` exposes the stable `operationId` and preserves the underlying `cause`
+`CrossChainRecoveryError` exposes the stable `operationId` and preserves the underlying `cause`
 for diagnostics. Its constructor is `(operationId, { cause?, message? }?)`. Reconcile the operation
 before retrying.
 
@@ -341,7 +341,7 @@ Omitted `executionMode` means `bounded` and requires execution to enforce `maxAm
 `provider-managed` routes receive `maxSlippageBps`, may execute from a fresh provider price, and
 report actual `amountIn` separately from the estimate. They cannot satisfy `maxFundingSpend`.
 
-`machine-fetch/interfaces` exports `EvmClient`, `EvmToken`, `EvmQuote`, `EvmQuoteRequest`, `EvmExec`,
+`machine-fetch/interfaces/evm` exports `EvmClient`, `EvmToken`, `EvmQuote`, `EvmQuoteRequest`, `EvmExec`,
 `EvmRoute`, and `EvmFundOptions`.
 
 ## `machine-fetch/routes/privy`
@@ -356,8 +356,8 @@ as the idempotency key so retrying an ambiguous execution reconciles the same wa
 
 ### `privyRoute(options)`
 
-Creates a `ProviderManagedRelayRoute` for cross-chain Privy swaps. The relay operation ID
-is the Privy idempotency key. The returned wallet-action ID is durably saved by `relayFund`, polled
+Creates a provider-managed `CrossChainRoute` for cross-chain Privy swaps. The relay operation ID
+is the Privy idempotency key. The returned wallet-action ID is durably saved by `crossChainFund`, polled
 to terminal success, and followed by destination-balance verification. `maxFundingSpend` rejects
 the route because Privy does not expose a machine-fetch-enforceable input/fee maximum.
 
@@ -383,7 +383,7 @@ Create Mppx/Viem signing accounts with `createViemAccount` from `@privy-io/node/
 Return explicit `EvmAccount` records. Both set chain ID, CAIP-2 network, USD currency, and six
 decimals. `baseUsdc` also selects canonical Base USDC. `tempoOusd` requires the deployed OUSD address
 because machine-fetch does not guess application token deployments. `baseUsdcToken()` returns the
-corresponding Viem token definition for `evmFund`. Import `EvmAccount` from `machine-fetch/interfaces`.
+corresponding Viem token definition for `evmFund`. Import `EvmAccount` from `machine-fetch/interfaces/evm`.
 
 ## `machine-fetch/funders/tempo`
 
@@ -399,158 +399,174 @@ mainnet default. The subpath also exports `TempoDexOptions`.
 
 ## `machine-fetch/funders/cross-chain`
 
-### `relayFund(options)`
+### `crossChainFund(options)`
 
 ```ts
-type RelayFundOptions = {
+type CrossChainFundOptions = {
   from: EvmAccount
   to: EvmAccount
-  routes: readonly (RelayRoute | GuaranteedResumableRelayRoute)[]
+  routes: readonly CrossChainRoute[]
   balance(account: EvmAccount): MaybePromise<bigint>
-  id?(requirementKey: string): string
+  id(requirementKey: string): string
+  operations: CrossChainOperationStore
   concurrency?: number // default 4
   timeoutMs?: number // default 10000
-  operations?: RelayOperationStore // required for resumable routes
   pollIntervalMs?: number // default 1000
-}
-
-type RelayRoute = {
-  name: string
-  quote(request: RelayRequest): MaybePromise<RelayQuote>
-  execute(request: RelayExec): MaybePromise<{
-    reference: string
-    status: 'confirmed'
-  }>
 }
 ```
 
-The funder calculates only the destination shortfall, quotes all trusted routes independently,
-chooses the lowest valid `amountIn`, executes it once, and verifies the final destination balance.
-The request carries policy slippage, deadline, abort signal, and stable operation ID. Quote errors
-are isolated; quotes are revalidated before execution. Execution errors do not fall through to
-another route and require operation-ID reconciliation before retrying.
+All cross-chain routes use `quote → submit → status`. The funder calculates the destination
+shortfall, independently quotes trusted routes, chooses the cheapest valid quote, persists an
+operation before submission, and verifies completion against the destination balance. Quote
+failures are isolated. Submission failures never fall through to another route.
 
-Exported from `machine-fetch/interfaces`: `RelayRequest`, `RelayQuote`, `RelayExec`, `RelayResult`, `RelayRoute`, and
-`RelayFundOptions`.
+`id` must return a persisted, unique ID for each payment attempt. Reuse it only to recover that
+same attempt. The requirement key describes payment terms; it is not a globally unique payment ID.
+Two separate purchases with identical terms still need different IDs.
 
-### Resumable routes and funding budgets
+`CrossChainRoute` is a union of bounded and explicitly `provider-managed` routes. Both expose
+`name`, `quote(request)`, `submit({ quote, request })`, and `status(operation, { signal })`.
+`CrossChainRequest` includes immutable endpoints, exact output, slippage, deadline, signal, and ID.
+
+A `BoundedCrossChainQuote` contains `amountIn`, `amountOut`, `minAmountOut`, `maxAmountIn`,
+`expiresAt` (Unix seconds), `reference`, complete `fees`, and optional provider `data`.
+Each fee specifies `network`, `asset`, atomic `amount`, `kind` (`provider` or `gas`), and
+`includedInAmountIn`. The trusted route must validate those bounds against executable actions.
+An `EstimatedCrossChainQuote` omits maximum input and fee guarantees; it is allowed only on
+`executionMode: 'provider-managed'` routes and only without `maxFundingSpend`.
+
+### Durable operations and recovery
 
 ```ts
-type FundingSpend = { network: string; asset: string; amount: bigint }
-type RelayFee = FundingSpend & {
-  kind: 'provider' | 'gas'
-  includedInAmountIn: boolean
-}
-type GuaranteedRelayQuote = RelayQuote & {
-  amountOut: bigint
-  minAmountOut: bigint
-  maxAmountIn: bigint
-  expiresAt: number // Unix seconds
-  fees: readonly RelayFee[]
-}
-type ProviderManagedRelayQuote = RelayQuote & {
-  amountOut: bigint
-  minAmountOut: bigint
-  expiresAt: number
-}
-type GuaranteedResumableRelayRoute = {
-  name: string
-  quote(request: RelayRequest): MaybePromise<GuaranteedRelayQuote>
-  submit(input: RelayExec & { quote: GuaranteedRelayQuote }): MaybePromise<{ reference: string }>
-  status(operation: RelayOperation, context: { signal: AbortSignal }): MaybePromise<{
-    status: 'pending' | 'completed' | 'refunded' | 'actionRequired'
-    amountIn?: bigint
-    amountOut?: bigint
-  }>
-}
-type ProviderManagedRelayRoute = {
-  name: string
-  executionMode: 'provider-managed'
-  quote(request: RelayRequest): MaybePromise<ProviderManagedRelayQuote>
-  submit(input: RelayExec & { quote: ProviderManagedRelayQuote }): MaybePromise<{
-    reference: string
-  }>
-  status: GuaranteedResumableRelayRoute['status']
-}
-type AnyResumableRelayRoute = GuaranteedResumableRelayRoute | ProviderManagedRelayRoute
-type RelayOperation<Quote extends RelayQuote = GuaranteedRelayQuote> = {
+type CrossChainOperation = {
   id: string
   route: string
   requirementKey: string
-  request: Omit<RelayRequest, 'signal'>
-  quote: Quote
+  request: Omit<CrossChainRequest, 'signal'>
+  quote: CrossChainQuote
   reference?: string
 }
-type RelayOperationStore = {
-  get(id: string): MaybePromise<RelayOperation | undefined>
-  claim(operation: RelayOperation): MaybePromise<boolean>
+type CrossChainOperationStore = {
+  get(id: string): MaybePromise<CrossChainOperation | undefined>
+  claim(operation: CrossChainOperation): MaybePromise<boolean>
   setReference(id: string, reference: string): MaybePromise<void>
 }
 ```
 
-`claim` must durably and atomically insert only when the ID is absent. `setReference` attaches
-the provider reference without overwriting a different one. Serialize bigint amounts explicitly
-in database adapters and restore them on read. Persist only validated public transaction/quote
-data, never credentials or private keys. The application owns storage and retention.
+`claim` must durably and atomically insert only when the ID is absent. `setReference` must reject
+replacement of a different reference. Serialize bigint amounts explicitly and restore them on
+read. Store validated public quote/transaction data, never credentials or keys. Storage and
+retention belong to the application.
 
-Resumable routes require both `operations` and `id`. A retry with the same ID uses `status`
-without another quote or submission. Status must support recovery from the saved ID/quote when a
-submission response was lost. Only completion plus a sufficient destination balance permits payment.
-An unknown or unresolvable operation needs reconciliation, not a new ID and automatic retry.
+Retrying with the same ID reconciles the saved operation without quoting or submitting again.
+`status` returns `pending`, `completed`, `refunded`, or `actionRequired`, with optional actual
+`amountIn` and `amountOut`. It must work from the saved ID/quote even if a submission response was
+lost. Only completion plus sufficient destination balance permits payment. Ambiguous outcomes
+raise `CrossChainRecoveryError` with an `operationId`; never delete that operation to retry it.
 
-`maxFundingSpend` is a list of per-operation maximum debits in atomic units. All additional gas
-and provider fees are added to maximum source spend; included fees are not counted twice. Every
-asset spent needs an explicit limit. Quotes lacking complete accounting fail closed. Custom
-funders must declare `supportsFundingSpend: true` and enforce this policy; the existing EVM/Tempo
-DEX funders reject it. It is independent of `maxPayment` and is not a cumulative spending budget.
+The returned `CrossChainFunder` exposes status-only recovery independently of a new challenge:
 
-`RelayFundOptions.routes` accepts `RelayRoute | AnyResumableRelayRoute`. Provider-managed resumable
-routes omit strict input and fee guarantees. They remain exact-output,
-durable, status-reconciled, and destination-balance-verified, but are eligible only when
-`maxFundingSpend` is absent. Successful status may report terminal `amountIn` and `amountOut`.
+```ts
+const receipt = await funding.recover(savedOperationId, {
+  deadlineSeconds: 30,
+  signal,
+})
+```
 
-The returned `RelayFunder` additionally exposes:
+Recovery checks the configured accounts and route, polls status, and verifies destination balance.
+It returns a funding receipt; it does not create or retry a payment credential.
+
+Explicit top-ups use the same lifecycle:
 
 ```ts
 await funding.ensureBalance({
   minimum: 5_000_000n,
   target: 20_000_000n,
-  operationId: 'persisted-unique-top-up-id',
+  operationId: savedTopUpId,
   policy: { maxFundingSpend: limits },
   signal,
 })
 ```
 
-This uses the configured destination account and returns a `FundingReceipt`, or `undefined`
-when no top-up is needed. It reconciles existing operations first. Use a new ID for each new
-top-up and reuse it only for recovery. Scheduling and coordination across separate top-ups belong
-to the application. Exported from `machine-fetch/interfaces`: `RelayFunder`, `EnsureBalanceOptions`, `GuaranteedRelayQuote`,
-`RelayFee`, `RelayOperation`, `RelayOperationStore`, `RelayStatus`, `ResumableRelayOperation`, and
-`GuaranteedResumableRelayRoute`.
+This reconciles existing operations first, otherwise funds to `target` only below `minimum`.
+It returns `undefined` when no top-up is needed. Use a new ID for each new top-up. Scheduling and
+coordination across operations belong to the application.
+
+`maxFundingSpend` caps per-operation debits in atomic units. Additional gas and provider fees
+are added to maximum input; included fees are not counted twice. Every spent asset needs a limit.
+Custom funders must declare and enforce `supportsFundingSpend`; EVM/Tempo DEX funders reject this
+policy. It is independent of `maxPayment` and is not a cumulative wallet budget.
+
+Import cross-chain and EVM contracts from `machine-fetch/interfaces/evm`, including
+`CrossChainFundOptions`, `CrossChainFunder`, `CrossChainRoute`, `CrossChainQuote`,
+`BoundedCrossChainQuote`, `EstimatedCrossChainQuote`, `CrossChainRequest`, `CrossChainSubmission`,
+`CrossChainOperation`, `CrossChainOperationStore`, `CrossChainStatus`, and `CrossChainFee`.
 
 ## `machine-fetch/routes/relay-protocol`
 
-### `relayProtocol({ execute, fetch?, url? })`
+### `relayProtocol({ guarantees, submit, status, fetch?, url?, useDepositAddress? })`
 
-Returns the named Relay Protocol route. It posts an exact-output quote to Relay's v2 API and
-validates source/destination chains, assets, accounts, and amounts. The required
-`execute` callback executes the returned steps through an application-trusted wallet
-integration and waits for terminal Relay success. It returns `{ status: 'confirmed' }` only after
-destination completion. `fetch` and `url` are optional test/private-endpoint overrides.
-The subpath also exports `RelayApiQuote` and `RelayProtocolOptions`.
+Creates the Relay Protocol implementation of the durable route contract. It requests exact-output
+Relay v2 quotes and validates chains, assets, accounts, and amounts. Returned provider data is an
+immutable snapshot. Signing and execution remain application-owned:
 
-Set `useDepositAddress: true` on either Relay Protocol adapter to request a strict,
-single-use deposit address. Exact output and `refundTo` remain fixed. Some origins
-do not support strict addresses and return a quote error; there is no automatic
-fallback to an open address. The application executor must validate the returned
-transfer and independently verify destination delivery before allowing payment.
+- `guarantees(quote, request)` validates executable bounds and returns `{ maxAmountIn, fees, expiresAt }`.
+- `submit(quote, request)` validates, signs, and submits wallet actions, returning `{ reference }`.
+- `status(operation, { signal })` verifies provider state, using the saved quote/ID when no submission reference exists.
 
-### `resumableRelayProtocol({ guarantees, submit, status, fetch?, url? })`
+The adapter never signs, infers missing gas costs, or automatically resubmits a saved operation.
+`fetch` and `url` override transport and endpoint. `useDepositAddress: true` requests a strict,
+single-use deposit address with fixed exact output and refund account. Unsupported routes fail
+without falling back to an open address. Executors must validate every transfer and its destination.
+The subpath exports `relayProtocol`, `RelayApiQuote`, and `RelayProtocolOptions`.
 
-Creates the same validated exact-output Relay v2 quotes with the resumable route contract.
-`guarantees(quote, request)` returns `{ maxAmountIn, fees, expiresAt }` after validating the
-executable input bounds, all gas/approval fee maxima, and expiry. `submit(quote, request)` returns
-`{ reference }` after application-owned signing/submission. `status(operation, { signal })`
-verifies provider state, using `operation.quote.reference` when no submission reference exists.
-The adapter never signs, infers missing gas costs, or automatically re-submits a saved operation.
-Also exported: `ResumableRelayProtocolOptions`.
+## Operation stores
+
+Choose a store explicitly when constructing `crossChainFund`. Each implements
+`CrossChainOperationStore`: `get`, atomic `claim`, and immutable `setReference`.
+Repeated writes of the same reference are allowed; a different reference is rejected.
+Operations are copied on write/read, and persistent stores preserve bigint amounts.
+No store creates operation IDs, clears records, or silently falls back to memory.
+
+| Import | Factory | Persistence and coordination |
+| --- | --- | --- |
+| `machine-fetch/stores/memory` | `memoryStore()` | One instance in one process; tests and disposable demos only. |
+| `machine-fetch/stores/local-storage` | `localStorageStore({ prefix? })` | Browser localStorage across reloads; Web Locks serialize same-origin tabs. |
+| `machine-fetch/stores/file` | `fileStore(directory)` | Node, local POSIX filesystem; atomic hard-link publication coordinates processes. |
+
+```ts
+// Browser (HTTPS or localhost with Web Locks support)
+import { localStorageStore } from 'machine-fetch/stores/local-storage'
+const operations = localStorageStore({ prefix: 'my-app:funding' })
+
+const funding = crossChainFund({
+  from, to, routes: [route], balance,
+  id: () => persistedPaymentAttemptId,
+  operations,
+})
+```
+
+```ts
+// Node
+import { fileStore } from 'machine-fetch/stores/file'
+const operations = fileStore('./private/funding-operations')
+```
+
+`localStorageStore` also accepts `storage` (`getItem`/`setItem`) and `locks` (`request`) overrides.
+Use the same storage, lock manager, and prefix in every cooperating context. Web Locks are required;
+unsupported contexts, quota errors, blocked storage, and corrupt records fail rather than permitting
+an untracked submission. Site-data clearing, private browsing, and browser eviction can erase
+records: keep important operation IDs in application state, and use server-backed storage when
+browser retention is insufficient. localStorage is accessible to scripts on the same origin.
+
+`fileStore` creates directories with mode `0700` and records with `0600`; existing directory
+permissions are not changed. IDs are hashed into filenames. Complete records are flushed before
+atomic publication, and the containing directory is synced before success. Operations and
+references are separate immutable files; a lost response never makes a saved claim reusable.
+The synchronous API targets small local stores on macOS/Linux, not network filesystems or a
+multi-host database. Use a trusted persistent directory and retain it across application restarts.
+An interrupted process may leave an ignored `.tmp` file; it does not authorize submission.
+
+Persistent stores use versioned JSON and preserve bigint values, including nested quote data.
+Provider `data` must otherwise be JSON serializable; functions, symbols, and cycles are rejected.
+Store only public operation metadata, never wallet keys, credentials, or signed authorizations.

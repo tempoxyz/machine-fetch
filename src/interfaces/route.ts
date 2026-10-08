@@ -1,5 +1,6 @@
 import type { Address } from 'viem'
-import type { EvmAccount, EvmClient, EvmToken, MaybePromise } from './index.js'
+import type { MaybePromise } from './common.js'
+import type { EvmAccount, EvmClient, EvmToken } from './evm.js'
 
 /** A trusted exact-output route quote. */
 export type EvmQuote = Readonly<{
@@ -51,7 +52,7 @@ export type EvmRoute = Readonly<{
 }>
 
 /** Inputs shared by every quote for one exact-output relay operation. */
-export type RelayRequest = Readonly<{
+export type CrossChainRequest = Readonly<{
   /** Exact destination shortfall in atomic units of the destination asset. */
   amountOut: bigint
   /** Unix timestamp in seconds bounding the funding operation. */
@@ -66,7 +67,7 @@ export type RelayRequest = Readonly<{
 }>
 
 /** A route-bound exact-output quote. */
-export type RelayQuote = Readonly<{
+export type CrossChainQuoteBase = Readonly<{
   /** Quoted input in atomic units of the source asset. */
   amountIn: bigint
   /** Opaque provider-owned quote data; execution must independently validate it. */
@@ -77,22 +78,15 @@ export type RelayQuote = Readonly<{
 }>
 
 /** Inputs used to execute a previously validated relay quote. */
-export type RelayExec = Readonly<{
-  quote: RelayQuote
-  request: RelayRequest
+export type CrossChainSubmission = Readonly<{
+  quote: CrossChainQuoteBase
+  request: CrossChainRequest
 }>
 
 /** Proof that route execution reached a terminal, successful destination state. */
-export type RelayResult = Readonly<{
+export type CrossChainResult = Readonly<{
   reference: string
   status: 'confirmed'
   amountIn?: bigint
   amountOut?: bigint
-}>
-
-/** A relay route explicitly trusted by the application. */
-export type RelayRoute = Readonly<{
-  name: string
-  quote(request: RelayRequest): MaybePromise<RelayQuote>
-  execute(request: RelayExec): MaybePromise<RelayResult>
 }>

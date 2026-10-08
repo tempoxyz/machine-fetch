@@ -1,8 +1,9 @@
 import type { Address } from 'viem'
 import { describe, expect, test, vi } from 'vitest'
 import { tempoOusdToBaseUsdc } from '../examples/tempo-base-relay.js'
+import { fundingState } from '../test/cross-chain.js'
 import { plan, runPlan } from './index.js'
-import type { RelayRoute } from './interfaces/index.js'
+import type { BoundedCrossChainRoute } from './interfaces/operation.js'
 import { baseUsdc } from './presets.js'
 
 const account = '0x0000000000000000000000000000000000000001' as Address
@@ -22,18 +23,29 @@ describe('Tempo-to-Base example composition', () => {
     'uses shared relay funding with a starting balance of %s',
     async (balance) => {
       let current = balance
-      const quoteExactOutput = vi.fn<RelayRoute['quote']>(() => ({
+      const quoteExactOutput = vi.fn<BoundedCrossChainRoute['quote']>((request) => ({
+        maxAmountIn: 61n,
+        amountOut: request.amountOut,
+        minAmountOut: request.amountOut,
+        fees: [],
+        expiresAt: request.deadline,
         amountIn: 61n,
 
         reference: 'quote',
       }))
-      const execute = vi.fn<RelayRoute['execute']>(() => {
+      const submit = vi.fn<BoundedCrossChainRoute['submit']>(() => {
         current = 100n
         return { status: 'confirmed', reference: 'fill' }
       })
       const readBaseUsdcBalance = vi.fn(async () => current)
       const source = tempoOusdToBaseUsdc({
-        relay: { name: 'trusted', quote: quoteExactOutput, execute },
+        ...fundingState(),
+        relay: {
+          name: 'trusted',
+          status: () => ({ status: 'completed' }),
+          quote: quoteExactOutput,
+          submit,
+        },
         ousd,
         sourceAccount: account,
         destinationAccount: account,
@@ -49,7 +61,7 @@ describe('Tempo-to-Base example composition', () => {
       expect(readBaseUsdcBalance).toHaveBeenCalledWith(account)
       if (balance === 100n) {
         expect(quoteExactOutput).not.toHaveBeenCalled()
-        expect(execute).not.toHaveBeenCalled()
+        expect(submit).not.toHaveBeenCalled()
       } else {
         expect(quoteExactOutput).toHaveBeenCalledWith(
           expect.objectContaining({
@@ -58,7 +70,7 @@ describe('Tempo-to-Base example composition', () => {
             to: destination,
           }),
         )
-        expect(execute).toHaveBeenCalledOnce()
+        expect(submit).toHaveBeenCalledOnce()
       }
     },
   )
