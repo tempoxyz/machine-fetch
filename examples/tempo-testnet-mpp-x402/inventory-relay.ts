@@ -1,6 +1,7 @@
 import { HTTPFacilitatorClient } from '@x402/core/server'
 import type { PaymentPayload, PaymentRequirements } from '@x402/core/types'
-import { type RelayQuote, type RelayRoute, relayFund } from 'machine-fetch/relay'
+import { relayFund } from 'machine-fetch/funders/cross-chain'
+import type { RelayQuote, RelayRoute } from 'machine-fetch/interfaces'
 import { evm, Mppx } from 'mppx/client'
 import { Types as X402, Header as X402Header } from 'mppx/x402'
 import { createClient, createPublicClient, erc20Abi, type Hex, http } from 'viem'

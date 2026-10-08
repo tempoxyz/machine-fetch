@@ -1,0 +1,446 @@
+import { afterEach, describe, expect, test, vi } from 'vitest'
+import { relayFund } from '../funders/cross-chain.js'
+import type {
+  GuaranteedRelayQuote,
+  GuaranteedResumableRelayRoute,
+  RelayFundOptions,
+  RelayOperation,
+  RelayOperationStore,
+  RelayRequest,
+} from '../interfaces/index.js'
+import { baseUsdc, tempoOusd } from '../presets.js'
+import { resolvePolicy } from './policy.js'
+import { createBeforePayment } from './prepare.js'
+
+const account = '0x0000000000000000000000000000000000000001'
+const asset = '0x0000000000000000000000000000000000000002'
+const gas = '0x0000000000000000000000000000000000000000'
+const from = tempoOusd({ account, asset })
+const to = baseUsdc(account)
+const requirement = {
+  protocol: 'x402',
+  method: 'exact',
+  intent: 'charge',
+  network: to.network,
+  asset: to.asset,
+  amount: 100n,
+}
+const policy = resolvePolicy({
+  maxFundingSpend: [
+    { network: from.network, asset: from.asset, amount: 105n },
+    { network: from.network, asset: gas, amount: 3n },
+  ],
+})
+
+function memoryStore() {
+  const entries = new Map<string, RelayOperation>()
+  const store: RelayOperationStore = {
+    get: (id) => entries.get(id),
+    claim: (operation) => {
+      if (entries.has(operation.id)) return false
+      entries.set(operation.id, structuredClone(operation))
+      return true
+    },
+    setReference: (id, reference) => {
+      const operation = entries.get(id) as RelayOperation
+      entries.set(id, { ...operation, reference })
+    },
+  }
+  return { entries, store }
+}
+
+function quote(request: RelayRequest): GuaranteedRelayQuote {
+  return {
+    amountIn: 100n,
+    maxAmountIn: 101n,
+    amountOut: request.amountOut,
+    minAmountOut: request.amountOut,
+    reference: 'quote-id',
+    expiresAt: request.deadline,
+    fees: [
+      { network: from.network, asset: gas, amount: 3n, kind: 'gas', includedInAmountIn: false },
+      {
+        network: from.network,
+        asset: from.asset,
+        amount: 1n,
+        kind: 'provider',
+        includedInAmountIn: true,
+      },
+    ],
+  }
+}
+
+function setup(overrides: Partial<GuaranteedResumableRelayRoute> = {}) {
+  const { entries, store } = memoryStore()
+  let balance = 0n
+  const submit = vi.fn(() => ({ reference: 'transfer-id' }))
+  const status = vi.fn(() => {
+    balance = 100n
+    return { status: 'completed' as const }
+  })
+  const route: GuaranteedResumableRelayRoute = {
+    name: 'resumable',
+    quote,
+    submit,
+    status,
+    ...overrides,
+  }
+  const options: RelayFundOptions = {
+    from,
+    to,
+    routes: [route],
+    balance: () => balance,
+    operations: store,
+    id: () => 'operation',
+    pollIntervalMs: 1,
+  }
+  return {
+    options,
+    entries,
+    store,
+    submit,
+    status,
+    route,
+    setBalance: (amount: bigint) => {
+      balance = amount
+    },
+  }
+}
+
+afterEach(() => vi.useRealTimers())
+
+describe('resumable funding', () => {
+  test('runs through the core funding pipeline and supports uncapped explicit top-ups', async () => {
+    const f = setup()
+    const before = createBeforePayment({ funders: [relayFund(f.options)], policy })
+    await before(requirement)
+    const uncapped = setup()
+    const controller = new AbortController()
+    await expect(
+      relayFund(uncapped.options).ensureBalance({
+        minimum: 1n,
+        target: 100n,
+        operationId: 'top',
+        signal: controller.signal,
+      }),
+    ).resolves.toMatchObject({ status: 'acquired' })
+  })
+
+  test('stops if cancellation occurs while assigning the operation identity', async () => {
+    const f = setup()
+    const controller = new AbortController()
+    const funder = relayFund({
+      ...f.options,
+      id: () => {
+        controller.abort()
+        return 'operation'
+      },
+    })
+    await expect(
+      funder.prepare(requirement, { policy, signal: controller.signal }),
+    ).rejects.toMatchObject({ operationId: 'operation' })
+    expect(f.submit).not.toHaveBeenCalled()
+  })
+  test('saves intent before submission and resumes across funder instances without requoting', async () => {
+    const f = setup()
+    f.submit.mockImplementation(() => {
+      expect(f.entries.get('operation')?.quote.minAmountOut).toBe(100n)
+      return { reference: 'transfer-id' }
+    })
+    const first = await relayFund(f.options).prepare(requirement, { policy })
+    expect(first?.funding?.reference).toBe('transfer-id')
+    expect(f.entries.get('operation')?.reference).toBe('transfer-id')
+    const resumed = await relayFund(f.options).prepare(requirement, { policy })
+    expect(resumed?.funding).toMatchObject({ status: 'acquired', amountOut: 100n, amountIn: 100n })
+    expect(f.submit).toHaveBeenCalledTimes(1)
+    expect(f.status).toHaveBeenCalledTimes(2)
+  })
+
+  test('recovers a submission whose response was lost using the saved quote identity', async () => {
+    const f = setup({
+      submit: () => {
+        throw new Error('response lost')
+      },
+    })
+    await expect(relayFund(f.options).prepare(requirement, { policy })).rejects.toMatchObject({
+      operationId: 'operation',
+    })
+    expect(f.entries.get('operation')?.reference).toBeUndefined()
+    const recovered = await relayFund(f.options).prepare(requirement, { policy })
+    expect(recovered?.funding?.reference).toBe('operation')
+    expect(f.status).toHaveBeenCalledWith(
+      expect.objectContaining({ quote: expect.objectContaining({ reference: 'quote-id' }) }),
+      expect.anything(),
+    )
+  })
+
+  test('never broadcasts twice when concurrent workers race to claim an operation', async () => {
+    const f = setup()
+    const results = await Promise.allSettled(
+      [1, 2].map(() => relayFund(f.options).prepare(requirement, { policy })),
+    )
+    expect(results.some((result) => result.status === 'fulfilled')).toBe(true)
+    expect(f.submit).toHaveBeenCalledTimes(1)
+  })
+
+  test.each(['refunded', 'actionRequired'] as const)(
+    'does not pay or resubmit after %s',
+    async (status) => {
+      const f = setup({ status: () => ({ status }) })
+      for (let i = 0; i < 2; i++)
+        await expect(relayFund(f.options).prepare(requirement, { policy })).rejects.toMatchObject({
+          operationId: 'operation',
+        })
+      expect(f.submit).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  test('polls pending transfers until completion', async () => {
+    const f = setup()
+    f.status.mockImplementationOnce(() => ({ status: 'pending' as 'completed' }))
+    await expect(relayFund(f.options).prepare(requirement, { policy })).resolves.toBeDefined()
+    expect(f.status).toHaveBeenCalledTimes(2)
+  })
+
+  test('cancels waiting but persists a late submission reference for recovery', async () => {
+    const controller = new AbortController()
+    const f = setup({
+      submit: async () => {
+        controller.abort(new Error('stopped'))
+        return { reference: 'late-reference' }
+      },
+    })
+    await expect(
+      relayFund(f.options).prepare(requirement, { policy, signal: controller.signal }),
+    ).rejects.toMatchObject({ operationId: 'operation' })
+    await vi.waitFor(() => expect(f.entries.get('operation')?.reference).toBe('late-reference'))
+    await expect(relayFund(f.options).prepare(requirement, { policy })).resolves.toBeDefined()
+  })
+
+  test('aborts a pending status poll without another submission', async () => {
+    const controller = new AbortController()
+    const f = setup({ status: () => ({ status: 'pending' }) })
+    const pending = relayFund({ ...f.options, pollIntervalMs: 5000 }).prepare(requirement, {
+      policy,
+      signal: controller.signal,
+    })
+    const rejected = expect(pending).rejects.toMatchObject({ operationId: 'operation' })
+    await vi.waitFor(() => expect(f.submit).toHaveBeenCalledOnce())
+    controller.abort()
+    await rejected
+  })
+
+  test('rejects operation reuse for another payment or source account', async () => {
+    const f = setup()
+    await relayFund(f.options).prepare(requirement, { policy })
+    await expect(
+      relayFund(f.options).prepare({ ...requirement, amount: 101n }, { policy }),
+    ).rejects.toThrow('different funding intent')
+    await expect(
+      relayFund({ ...f.options, from: { ...from, account: asset } }).prepare(requirement, {
+        policy,
+      }),
+    ).rejects.toThrow('different funding intent')
+    await expect(
+      relayFund({ ...f.options, routes: [{ ...f.route, name: 'other' }] }).prepare(requirement, {
+        policy,
+      }),
+    ).rejects.toMatchObject({ operationId: 'operation' })
+    f.setBalance(0n)
+    f.status.mockImplementation(() => ({ status: 'completed' }))
+    await expect(relayFund(f.options).prepare(requirement, { policy })).rejects.toMatchObject({
+      operationId: 'operation',
+    })
+  })
+
+  test('checks expiry again after durable storage, before submitting', async () => {
+    const f = setup()
+    const claim = f.store.claim
+    const operations: RelayOperationStore = {
+      ...f.store,
+      claim: async (operation) => {
+        const result = await claim(operation)
+        vi.useFakeTimers()
+        vi.setSystemTime(new Date(operation.quote.expiresAt * 1000 + 1))
+        return result
+      },
+    }
+    await expect(
+      relayFund({ ...f.options, operations }).prepare(requirement, { policy }),
+    ).rejects.toMatchObject({ operationId: 'operation' })
+    expect(f.submit).not.toHaveBeenCalled()
+  })
+
+  test('stops before submission if the durable write fails', async () => {
+    const f = setup()
+    await expect(
+      relayFund({
+        ...f.options,
+        operations: {
+          ...f.store,
+          claim: () => {
+            throw new Error('storage down')
+          },
+        },
+      }).prepare(requirement, { policy }),
+    ).rejects.toThrow()
+    expect(f.submit).not.toHaveBeenCalled()
+  })
+
+  test('rejects empty submission references', async () => {
+    const f = setup({ submit: () => ({ reference: ' ' }) })
+    await expect(relayFund(f.options).prepare(requirement, { policy })).rejects.toMatchObject({
+      operationId: 'operation',
+    })
+  })
+
+  test('requires durable storage, stable operation identity, and positive polling intervals', () => {
+    const f = setup()
+    const { operations: _store, ...withoutStore } = f.options
+    const { id: _id, ...withoutId } = f.options
+    expect(() => relayFund(withoutStore)).toThrow('require operations')
+    expect(() => relayFund(withoutId)).toThrow('require operations')
+    expect(() => relayFund({ ...f.options, pollIntervalMs: 0 })).toThrow('pollIntervalMs')
+  })
+})
+
+describe('quote guarantees and funding limits', () => {
+  test.each([
+    { minAmountOut: 99n },
+    { amountOut: 99n },
+    { maxAmountIn: 99n },
+    { maxAmountIn: 102n },
+    { expiresAt: undefined },
+    { fees: undefined },
+    {
+      fees: [
+        { network: from.network, asset: gas, amount: 4n, kind: 'gas', includedInAmountIn: false },
+      ],
+    },
+    {
+      fees: [
+        { network: from.network, asset: gas, amount: -1n, kind: 'gas', includedInAmountIn: false },
+      ],
+    },
+    {
+      fees: [
+        { network: from.network, asset: gas, amount: 1n, kind: 'gas', includedInAmountIn: true },
+      ],
+    },
+  ])('rejects insufficient guarantees or excessive fees %#', async (changes) => {
+    const f = setup({
+      quote: (request) => ({ ...quote(request), ...changes }) as GuaranteedRelayQuote,
+    })
+    await expect(relayFund(f.options).prepare(requirement, { policy })).rejects.toThrow(
+      'No trusted relay',
+    )
+    expect(f.submit).not.toHaveBeenCalled()
+  })
+
+  test('requires a cap for every additional fee asset and sums duplicate fee entries', async () => {
+    const f = setup()
+    await expect(
+      relayFund(f.options).prepare(requirement, {
+        policy: resolvePolicy({
+          maxFundingSpend: [{ network: from.network, asset, amount: 1000n }],
+        }),
+      }),
+    ).rejects.toThrow('No trusted relay')
+    const costly = setup({
+      quote: (request) => {
+        const q = quote(request)
+        return { ...q, fees: [...q.fees, ...q.fees] }
+      },
+    })
+    await expect(relayFund(costly.options).prepare(requirement, { policy })).rejects.toThrow(
+      'No trusted relay',
+    )
+  })
+
+  test('accepts overdelivery when its minimum covers the shortfall', async () => {
+    const f = setup({
+      quote: (request) => ({ ...quote(request), amountOut: 120n, minAmountOut: 110n }),
+    })
+    await expect(relayFund(f.options).prepare(requirement, { policy })).resolves.toBeDefined()
+  })
+
+  test('preserves legacy routes without limits, but rejects missing accounting when capped', async () => {
+    const f = setup()
+    const legacy = {
+      name: 'legacy',
+      quote: () => ({ amountIn: 100n, reference: 'quote' }),
+      execute: () => ({ status: 'confirmed' as const, reference: 'tx' }),
+    }
+    await expect(
+      relayFund({ ...f.options, routes: [legacy] }).prepare(requirement, { policy }),
+    ).rejects.toThrow('No trusted relay')
+    const guaranteed = { ...legacy, quote }
+    f.setBalance(100n)
+    await expect(
+      relayFund({ ...f.options, routes: [guaranteed] }).prepare(requirement, { policy }),
+    ).resolves.toMatchObject({ funding: { status: 'available' } })
+  })
+})
+
+describe('explicit replenishment and preparation context', () => {
+  test('tops up to target only below minimum, with its own budget and stable identity', async () => {
+    const f = setup()
+    const funder = relayFund(f.options)
+    f.setBalance(80n)
+    await expect(
+      funder.ensureBalance({ minimum: 50n, target: 100n, operationId: 'top-up', policy }),
+    ).resolves.toBeUndefined()
+    f.setBalance(10n)
+    await expect(
+      funder.ensureBalance({ minimum: 50n, target: 100n, operationId: 'top-up', policy }),
+    ).resolves.toMatchObject({ amountOut: 90n, status: 'acquired' })
+    await funder.ensureBalance({ minimum: 50n, target: 100n, operationId: 'top-up', policy })
+    expect(f.submit).toHaveBeenCalledTimes(1)
+    expect(f.entries.has('top-up')).toBe(true)
+  })
+
+  test.each([
+    { minimum: -1n, target: 1n, operationId: 'a' },
+    { minimum: 2n, target: 1n, operationId: 'a' },
+    { minimum: 1n, target: 2n, operationId: '' },
+  ])('validates replenishment settings %#', async (input) => {
+    await expect(relayFund(setup().options).ensureBalance(input)).rejects.toThrow('Invalid balance')
+  })
+
+  test('propagates cancellation and rejects unsupported funding spend policies', async () => {
+    const prepare = vi.fn(() => undefined)
+    const before = createBeforePayment({ funders: [{ name: 'old', prepare }], policy })
+    await expect(before(requirement)).rejects.toThrow('does not support maxFundingSpend')
+    expect(prepare).not.toHaveBeenCalled()
+    const controller = new AbortController()
+    const cancellable = createBeforePayment({
+      funders: [
+        {
+          name: 'new',
+          prepare: (_requirement, context) => {
+            expect(context.signal).toBe(controller.signal)
+            controller.abort(new Error('cancelled'))
+          },
+        },
+      ],
+    })
+    await expect(cancellable(requirement, { signal: controller.signal })).rejects.toThrow(
+      'cancelled',
+    )
+    await expect(cancellable(requirement, { signal: controller.signal })).rejects.toThrow(
+      'cancelled',
+    )
+  })
+
+  test.each([
+    [{ network: '', asset, amount: 1n }],
+    [{ network: from.network, asset: '', amount: 1n }],
+    [{ network: from.network, asset, amount: -1n }],
+    [
+      { network: from.network, asset, amount: 1n },
+      { network: from.network, asset, amount: 2n },
+    ],
+  ])('validates funding spend limits %#', (...limits) => {
+    expect(() => resolvePolicy({ maxFundingSpend: limits })).toThrow('maxFundingSpend')
+  })
+})

@@ -3,14 +3,14 @@ description: "Wrap an official x402 client while preserving its schemes, selecto
 showSearch: false
 ---
 
-# `machine-fetch/x402` [Add preparation without replacing your x402 client]
+# `machine-fetch/adapters/x402` [Add preparation without replacing your x402 client]
 
 ## `x402Fetch`
 
 Creates a paid Fetch function from an existing official `x402Client`.
 
 ```ts
-import { x402Fetch } from 'machine-fetch/x402'
+import { x402Fetch } from 'machine-fetch/adapters/x402'
 
 const fetchPaid = x402Fetch(x402, {
   fetch: customFetch,
@@ -27,7 +27,7 @@ Creates a `PaymentClient` adapter and preserves all schemes, extensions, selecto
 
 ```ts
 import { machineFetch } from 'machine-fetch'
-import { fromX402 } from 'machine-fetch/x402'
+import { fromX402 } from 'machine-fetch/adapters/x402'
 
 const fetchPaid = machineFetch({
   payment: fromX402(x402, { fetch: customFetch }), // [!code hl]

@@ -1,0 +1,441 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "relay-metadata",
+      "group": "setup",
+      "dependsOn": [],
+      "readOnly": true,
+      "always": true,
+      "stages": ["load-chain-metadata"]
+    },
+    {
+      "id": "tempo-rpc",
+      "group": "setup",
+      "dependsOn": [],
+      "readOnly": true,
+      "always": true,
+      "stages": ["verify-chain-4217"]
+    },
+    {
+      "id": "base-rpc",
+      "group": "setup",
+      "dependsOn": [],
+      "readOnly": true,
+      "always": true,
+      "stages": ["verify-chain-8453"]
+    },
+    {
+      "id": "ethereum-rpc",
+      "group": "diagnostics",
+      "dependsOn": [],
+      "readOnly": true,
+      "always": true,
+      "stages": ["verify-chain-1"]
+    },
+    {
+      "id": "base-merchant-gas",
+      "group": "payments",
+      "dependsOn": ["relay-metadata", "tempo-rpc", "base-rpc"],
+      "stages": [
+        "validate-quote",
+        "prepare-source-transaction",
+        "submit-source-transaction",
+        "wait-source-receipt",
+        "poll-relay-status",
+        "verify-destination-receipt",
+        "verify-topup-balance"
+      ]
+    },
+    {
+      "id": "mppx-relay-payment",
+      "group": "payments",
+      "dependsOn": ["base-merchant-gas"],
+      "resources": ["payer-base-usdc"],
+      "stages": [
+        "validate-quote",
+        "prepare-source-transaction",
+        "submit-source-transaction",
+        "wait-source-receipt",
+        "poll-relay-status",
+        "verify-destination-receipt",
+        "authorize-payment",
+        "verify-paid-http-response",
+        "verify-merchant-balance",
+        "verify-payment-events"
+      ]
+    },
+    {
+      "id": "x402-relay-payment",
+      "group": "payments",
+      "dependsOn": ["base-merchant-gas"],
+      "resources": ["payer-base-usdc"],
+      "stages": [
+        "validate-quote",
+        "prepare-source-transaction",
+        "submit-source-transaction",
+        "wait-source-receipt",
+        "poll-relay-status",
+        "verify-destination-receipt",
+        "authorize-payment",
+        "verify-paid-http-response",
+        "verify-merchant-balance",
+        "verify-payment-events"
+      ]
+    },
+    {
+      "id": "base-payer-gas",
+      "group": "base-roundtrip",
+      "dependsOn": ["relay-metadata", "tempo-rpc", "base-rpc"],
+      "stages": [
+        "validate-quote",
+        "prepare-source-transaction",
+        "submit-source-transaction",
+        "wait-source-receipt",
+        "poll-relay-status",
+        "verify-destination-receipt",
+        "verify-topup-balance"
+      ]
+    },
+    {
+      "id": "tempo-to-base-ousd",
+      "group": "base-roundtrip",
+      "dependsOn": ["relay-metadata", "tempo-rpc", "base-rpc"],
+      "stages": [
+        "validate-quote",
+        "prepare-source-transaction",
+        "submit-source-transaction",
+        "wait-source-receipt",
+        "poll-relay-status",
+        "verify-destination-receipt",
+        "verify-topup-balance"
+      ]
+    },
+    {
+      "id": "base-deposit-to-tempo",
+      "group": "base-roundtrip",
+      "dependsOn": ["base-payer-gas", "tempo-to-base-ousd"],
+      "stages": [
+        "validate-quote",
+        "prepare-source-transaction",
+        "submit-source-transaction",
+        "wait-source-receipt",
+        "poll-relay-status",
+        "verify-destination-receipt",
+        "verify-topup-balance"
+      ]
+    },
+    {
+      "id": "quote-tempo-base-10000-contract",
+      "group": "quotes",
+      "dependsOn": ["relay-metadata"],
+      "readOnly": true,
+      "quote": {
+        "from": 4217,
+        "to": 8453,
+        "amount": "10000",
+        "depositAddress": false
+      },
+      "stages": ["read-only-quote"]
+    },
+    {
+      "id": "quote-tempo-base-10000-strict",
+      "group": "quotes",
+      "dependsOn": ["relay-metadata"],
+      "readOnly": true,
+      "quote": {
+        "from": 4217,
+        "to": 8453,
+        "amount": "10000",
+        "depositAddress": true
+      },
+      "stages": ["read-only-quote"]
+    },
+    {
+      "id": "quote-tempo-base-50000-contract",
+      "group": "quotes",
+      "dependsOn": ["relay-metadata"],
+      "readOnly": true,
+      "quote": {
+        "from": 4217,
+        "to": 8453,
+        "amount": "50000",
+        "depositAddress": false
+      },
+      "stages": ["read-only-quote"]
+    },
+    {
+      "id": "quote-tempo-base-50000-strict",
+      "group": "quotes",
+      "dependsOn": ["relay-metadata"],
+      "readOnly": true,
+      "quote": {
+        "from": 4217,
+        "to": 8453,
+        "amount": "50000",
+        "depositAddress": true
+      },
+      "stages": ["read-only-quote"]
+    },
+    {
+      "id": "quote-tempo-ethereum-10000-contract",
+      "group": "quotes",
+      "dependsOn": ["relay-metadata"],
+      "readOnly": true,
+      "quote": {
+        "from": 4217,
+        "to": 1,
+        "amount": "10000",
+        "depositAddress": false
+      },
+      "stages": ["read-only-quote"]
+    },
+    {
+      "id": "quote-tempo-ethereum-10000-strict",
+      "group": "quotes",
+      "dependsOn": ["relay-metadata"],
+      "readOnly": true,
+      "quote": {
+        "from": 4217,
+        "to": 1,
+        "amount": "10000",
+        "depositAddress": true
+      },
+      "stages": ["read-only-quote"]
+    },
+    {
+      "id": "quote-tempo-ethereum-50000-contract",
+      "group": "quotes",
+      "dependsOn": ["relay-metadata"],
+      "readOnly": true,
+      "quote": {
+        "from": 4217,
+        "to": 1,
+        "amount": "50000",
+        "depositAddress": false
+      },
+      "stages": ["read-only-quote"]
+    },
+    {
+      "id": "quote-tempo-ethereum-50000-strict",
+      "group": "quotes",
+      "dependsOn": ["relay-metadata"],
+      "readOnly": true,
+      "quote": {
+        "from": 4217,
+        "to": 1,
+        "amount": "50000",
+        "depositAddress": true
+      },
+      "stages": ["read-only-quote"]
+    },
+    {
+      "id": "quote-base-tempo-10000-contract",
+      "group": "quotes",
+      "dependsOn": ["relay-metadata"],
+      "readOnly": true,
+      "quote": {
+        "from": 8453,
+        "to": 4217,
+        "amount": "10000",
+        "depositAddress": false
+      },
+      "stages": ["read-only-quote"]
+    },
+    {
+      "id": "quote-base-tempo-10000-strict",
+      "group": "quotes",
+      "dependsOn": ["relay-metadata"],
+      "readOnly": true,
+      "quote": {
+        "from": 8453,
+        "to": 4217,
+        "amount": "10000",
+        "depositAddress": true
+      },
+      "stages": ["read-only-quote"]
+    },
+    {
+      "id": "quote-base-tempo-50000-contract",
+      "group": "quotes",
+      "dependsOn": ["relay-metadata"],
+      "readOnly": true,
+      "quote": {
+        "from": 8453,
+        "to": 4217,
+        "amount": "50000",
+        "depositAddress": false
+      },
+      "stages": ["read-only-quote"]
+    },
+    {
+      "id": "quote-base-tempo-50000-strict",
+      "group": "quotes",
+      "dependsOn": ["relay-metadata"],
+      "readOnly": true,
+      "quote": {
+        "from": 8453,
+        "to": 4217,
+        "amount": "50000",
+        "depositAddress": true
+      },
+      "stages": ["read-only-quote"]
+    },
+    {
+      "id": "quote-base-ethereum-10000-contract",
+      "group": "quotes",
+      "dependsOn": ["relay-metadata"],
+      "readOnly": true,
+      "quote": {
+        "from": 8453,
+        "to": 1,
+        "amount": "10000",
+        "depositAddress": false
+      },
+      "stages": ["read-only-quote"]
+    },
+    {
+      "id": "quote-base-ethereum-10000-strict",
+      "group": "quotes",
+      "dependsOn": ["relay-metadata"],
+      "readOnly": true,
+      "quote": {
+        "from": 8453,
+        "to": 1,
+        "amount": "10000",
+        "depositAddress": true
+      },
+      "stages": ["read-only-quote"]
+    },
+    {
+      "id": "quote-base-ethereum-50000-contract",
+      "group": "quotes",
+      "dependsOn": ["relay-metadata"],
+      "readOnly": true,
+      "quote": {
+        "from": 8453,
+        "to": 1,
+        "amount": "50000",
+        "depositAddress": false
+      },
+      "stages": ["read-only-quote"]
+    },
+    {
+      "id": "quote-base-ethereum-50000-strict",
+      "group": "quotes",
+      "dependsOn": ["relay-metadata"],
+      "readOnly": true,
+      "quote": {
+        "from": 8453,
+        "to": 1,
+        "amount": "50000",
+        "depositAddress": true
+      },
+      "stages": ["read-only-quote"]
+    },
+    {
+      "id": "quote-ethereum-tempo-10000-contract",
+      "group": "quotes",
+      "dependsOn": ["relay-metadata"],
+      "readOnly": true,
+      "quote": {
+        "from": 1,
+        "to": 4217,
+        "amount": "10000",
+        "depositAddress": false
+      },
+      "stages": ["read-only-quote"]
+    },
+    {
+      "id": "quote-ethereum-tempo-10000-strict",
+      "group": "quotes",
+      "dependsOn": ["relay-metadata"],
+      "readOnly": true,
+      "quote": {
+        "from": 1,
+        "to": 4217,
+        "amount": "10000",
+        "depositAddress": true
+      },
+      "stages": ["read-only-quote"]
+    },
+    {
+      "id": "quote-ethereum-tempo-50000-contract",
+      "group": "quotes",
+      "dependsOn": ["relay-metadata"],
+      "readOnly": true,
+      "quote": {
+        "from": 1,
+        "to": 4217,
+        "amount": "50000",
+        "depositAddress": false
+      },
+      "stages": ["read-only-quote"]
+    },
+    {
+      "id": "quote-ethereum-tempo-50000-strict",
+      "group": "quotes",
+      "dependsOn": ["relay-metadata"],
+      "readOnly": true,
+      "quote": {
+        "from": 1,
+        "to": 4217,
+        "amount": "50000",
+        "depositAddress": true
+      },
+      "stages": ["read-only-quote"]
+    },
+    {
+      "id": "quote-ethereum-base-10000-contract",
+      "group": "quotes",
+      "dependsOn": ["relay-metadata"],
+      "readOnly": true,
+      "quote": {
+        "from": 1,
+        "to": 8453,
+        "amount": "10000",
+        "depositAddress": false
+      },
+      "stages": ["read-only-quote"]
+    },
+    {
+      "id": "quote-ethereum-base-10000-strict",
+      "group": "quotes",
+      "dependsOn": ["relay-metadata"],
+      "readOnly": true,
+      "quote": {
+        "from": 1,
+        "to": 8453,
+        "amount": "10000",
+        "depositAddress": true
+      },
+      "stages": ["read-only-quote"]
+    },
+    {
+      "id": "quote-ethereum-base-50000-contract",
+      "group": "quotes",
+      "dependsOn": ["relay-metadata"],
+      "readOnly": true,
+      "quote": {
+        "from": 1,
+        "to": 8453,
+        "amount": "50000",
+        "depositAddress": false
+      },
+      "stages": ["read-only-quote"]
+    },
+    {
+      "id": "quote-ethereum-base-50000-strict",
+      "group": "quotes",
+      "dependsOn": ["relay-metadata"],
+      "readOnly": true,
+      "quote": {
+        "from": 1,
+        "to": 8453,
+        "amount": "50000",
+        "depositAddress": true
+      },
+      "stages": ["read-only-quote"]
+    }
+  ]
+}

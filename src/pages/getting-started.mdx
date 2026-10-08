@@ -26,8 +26,8 @@ npm install machine-fetch @x402/core @x402/fetch @x402/evm viem
 This recommended Tempo setup uses Mppx's atomic stablecoin swap. The requested payment, optional swap, and credential submission stay in one transaction.
 
 ```ts
-import { mppxFetch } from 'machine-fetch/mppx'
-import { tempoDex } from 'machine-fetch/tempo'
+import { mppxFetch } from 'machine-fetch/adapters/mppx'
+import { tempoDex } from 'machine-fetch/funders/tempo'
 import { tempo } from 'mppx/client'
 import { getAddress } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
@@ -56,7 +56,7 @@ Registrations, extensions, selection policy, spend controls, and lifecycle hooks
 ```ts
 import { x402Client } from '@x402/core/client'
 import { ExactEvmScheme } from '@x402/evm/exact/client'
-import { x402Fetch } from 'machine-fetch/x402'
+import { x402Fetch } from 'machine-fetch/adapters/x402'
 
 const x402 = new x402Client().register(
   'eip155:8453',

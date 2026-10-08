@@ -1,5 +1,5 @@
-import { mppxFetch } from 'machine-fetch/mppx'
-import { tempoDex } from 'machine-fetch/tempo'
+import { mppxFetch } from 'machine-fetch/adapters/mppx'
+import { tempoDex } from 'machine-fetch/funders/tempo'
 import { tempo } from 'mppx/client'
 import type { Address, Chain, Client, PrivateKeyAccount, Transport } from 'viem'
 import { Addresses } from 'viem/tempo'

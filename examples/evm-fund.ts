@@ -1,6 +1,7 @@
 import type { x402Client } from '@x402/core/client'
-import { type EvmFundOptions, evmFund } from 'machine-fetch/evm'
-import { x402Fetch } from 'machine-fetch/x402'
+import { x402Fetch } from 'machine-fetch/adapters/x402'
+import { evmFund } from 'machine-fetch/funders/evm'
+import type { EvmFundOptions } from 'machine-fetch/interfaces'
 
 /** Adds trusted token metadata and exact-output routes to an existing x402 client. */
 export function createEvmFundingFetch(client: x402Client, funding: EvmFundOptions) {

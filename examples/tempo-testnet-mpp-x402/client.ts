@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert'
-import { mppxFetch } from 'machine-fetch/mppx'
+import { mppxFetch } from 'machine-fetch/adapters/mppx'
 import { evm } from 'mppx/client'
 import { createClient, type Hex, http } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'

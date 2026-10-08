@@ -1,4 +1,4 @@
-import type { FundContext, Funder, PaymentRequirement } from 'machine-fetch'
+import type { FundContext, Funder, PaymentRequirement } from 'machine-fetch/interfaces'
 
 /** Creates a source whose treasury enforces funding policy and confirms the requested balance. */
 export function treasuryFunder(

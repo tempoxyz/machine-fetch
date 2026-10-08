@@ -22,7 +22,16 @@ const authorizationAbi = parseAbi([
 
 /** Creates a USDC endpoint on the configured EVM chain; the local server pays settlement gas itself. */
 export function x402Server(
-  options: { chain?: Chain; rpcUrl?: string; account?: PrivateKeyAccount; currency?: Address } = {},
+  options: {
+    chain?: Chain
+    rpcUrl?: string
+    account?: PrivateKeyAccount
+    currency?: Address
+    amount?: string
+    authorization?: { name: string; version: string }
+    onSubmitted?: (hash: Hex) => void
+    onSettlement?: (receipt: { hash: Hex; blockNumber: bigint }) => void
+  } = {},
 ) {
   const chain = options.chain ?? base
   const currency = options.currency ?? evm.assets.base.USDC.address
@@ -41,7 +50,7 @@ export function x402Server(
     currency,
     chainId: chain.id,
     decimals: 6,
-    authorization: { name: 'USDC', version: '2' },
+    authorization: options.authorization ?? { name: 'USDC', version: '2' },
     recipient: account.address,
     async settle({ payload }) {
       // Mppx verifies the authorization before this callback; USDC enforces nonce replay protection.
@@ -64,8 +73,10 @@ export function x402Server(
         ],
       })
       const hash = await writeContract(wallet, request)
+      options.onSubmitted?.(hash)
       const receipt = await waitForTransactionReceipt(client, { hash })
       if (receipt.status !== 'success') throw new Error('USDC settlement reverted')
+      options.onSettlement?.({ hash, blockNumber: receipt.blockNumber })
       return { reference: hash }
     },
   })
@@ -80,7 +91,7 @@ export function x402Server(
     ],
     secretKey: randomBytes(32).toString('hex'),
   })
-  const paid = payments.evm.charge({ amount: '0.10' })
+  const paid = payments.evm.charge({ amount: options.amount ?? '0.10' })
   return async (request: Request): Promise<Response> => {
     if (new URL(request.url).pathname !== '/api/paid')
       return new Response('Not found', { status: 404 })

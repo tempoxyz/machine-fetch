@@ -7,7 +7,7 @@ assume your application has already configured its signer and trusted payment cl
 ## Existing x402 client and custom transport
 
 ```ts
-import { x402Fetch } from 'machine-fetch/x402'
+import { x402Fetch } from 'machine-fetch/adapters/x402'
 
 const fetchPaid = x402Fetch(x402, {
   fetch: instrumentedFetch,
@@ -33,8 +33,8 @@ wrapper is allowed per x402 client. Never reuse a disposed wrapper.
 ## Tempo Mppx with one slippage policy
 
 ```ts
-import { mppxFetch } from 'machine-fetch/mppx'
-import { tempoDex } from 'machine-fetch/tempo'
+import { mppxFetch } from 'machine-fetch/adapters/mppx'
+import { tempoDex } from 'machine-fetch/funders/tempo'
 import { tempo } from 'mppx/client'
 
 const fetchPaid = mppxFetch({
@@ -60,14 +60,14 @@ Re-supply create-time settings in `options`; original event listeners are not tr
 
 ## Privy-managed funding
 
-`machine-fetch/privy` connects Privy server wallets to same-chain EVM funding and resumable
+`machine-fetch/routes/privy` connects Privy server wallets to same-chain EVM funding and resumable
 cross-chain funding. Create the payment signer with Privy's `createViemAccount`; machine-fetch does
 not handle or copy its authorization material.
 
 ```ts
 import { createViemAccount } from '@privy-io/node/viem'
-import { evmFund } from 'machine-fetch/evm'
-import { privySwap } from 'machine-fetch/privy'
+import { evmFund } from 'machine-fetch/funders/evm'
+import { privySwap } from 'machine-fetch/routes/privy'
 
 const account = createViemAccount(privy, { walletId: wallet.id, address: wallet.address })
 const funding = evmFund({
@@ -103,9 +103,9 @@ and polled before the destination balance is verified.
 
 ```ts
 import { baseUsdc, tempoOusd } from 'machine-fetch/presets'
-import { relayFund } from 'machine-fetch/relay'
-import { relayProtocol } from 'machine-fetch/relay/protocol'
-import { x402Fetch } from 'machine-fetch/x402'
+import { relayFund } from 'machine-fetch/funders/cross-chain'
+import { relayProtocol } from 'machine-fetch/routes/relay-protocol'
+import { x402Fetch } from 'machine-fetch/adapters/x402'
 
 const fetchPaid = x402Fetch(x402, {
   funders: [relayFund({

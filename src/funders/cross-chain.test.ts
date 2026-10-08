@@ -1,0 +1,540 @@
+import type { Address } from 'viem'
+import { describe, expect, test, vi } from 'vitest'
+import { FundingError, NoRouteError, RelayReconciliationError } from '../core/errors.js'
+import type {
+  FundContext,
+  PaymentRequirement,
+  RelayQuote,
+  RelayRequest,
+  RelayRoute,
+} from '../interfaces/index.js'
+import { baseUsdc, tempoOusd } from '../presets.js'
+import { relayFund } from './cross-chain.js'
+
+const account = '0x0000000000000000000000000000000000000001' as Address
+const ousd = '0x0000000000000000000000000000000000000002' as Address
+const sourceAccount = tempoOusd({ account, asset: ousd })
+const destinationAccount = baseUsdc(account)
+const requirement: PaymentRequirement = {
+  protocol: 'x402',
+  method: 'exact',
+  intent: 'charge',
+  network: destinationAccount.network,
+  asset: destinationAccount.asset,
+  amount: 100n,
+}
+const context: FundContext = {
+  policy: { sameCurrencyOnly: true, maxSlippageBps: 50, deadlineSeconds: 30 },
+}
+
+function route(name: string, overrides: Partial<RelayRoute> = {}): RelayRoute {
+  return {
+    name,
+    quote: (request) => quote(name, request),
+    execute: () => ({ reference: `${name}-execution`, status: 'confirmed' }),
+    ...overrides,
+  }
+}
+
+function quote(
+  name: string,
+  _request: RelayRequest,
+  overrides: Partial<RelayQuote> = {},
+): RelayQuote {
+  return {
+    amountIn: 50n,
+    reference: `${name}-quote`,
+    ...overrides,
+  }
+}
+
+describe('relayFund', () => {
+  test('resolves only its configured destination', async () => {
+    const relay = relayFund({
+      from: sourceAccount,
+      to: destinationAccount,
+      routes: [route('relay')],
+      balance: () => 100n,
+    })
+
+    expect(relay.resolve?.(requirement)).toMatchObject({
+      asset: destinationAccount.asset,
+      currency: 'USD',
+      decimals: 6,
+    })
+    expect(relay.resolve?.({ ...requirement, network: 'eip155:1' })).toBeUndefined()
+    expect(relay.resolve?.({ ...requirement, asset: ousd })).toBeUndefined()
+  })
+
+  test('returns without quoting when the destination balance is available', async () => {
+    const quote = vi.fn<RelayRoute['quote']>()
+    const relay = relayFund({
+      from: sourceAccount,
+      to: destinationAccount,
+      routes: [route('relay', { quote })],
+      balance: () => 100n,
+    })
+
+    await expect(relay.prepare(requirement, context)).resolves.toMatchObject({
+      funding: { amountOut: 100n, status: 'available' },
+    })
+    expect(quote).not.toHaveBeenCalled()
+  })
+
+  test('isolates quote failures and executes the cheapest valid route', async () => {
+    const balances = [0n, 100n]
+    const execute = vi.fn(() => ({ reference: 'fill', status: 'confirmed' as const }))
+    const relay = relayFund({
+      from: sourceAccount,
+      to: destinationAccount,
+      routes: [
+        route('offline', { quote: () => Promise.reject(new Error('offline')) }),
+        route('expensive', {
+          quote: (request) => quote('expensive', request, { amountIn: 60n }),
+        }),
+        route('cheap', {
+          quote: (request) => quote('cheap', request, { amountIn: 40n }),
+          execute,
+        }),
+      ],
+      id: (key) => `operation:${key}`,
+      balance: () => balances.shift() ?? 100n,
+    })
+
+    await expect(relay.prepare(requirement, context)).resolves.toMatchObject({
+      funding: {
+        amountIn: 40n,
+        amountOut: 100n,
+        reference: 'fill',
+        route: 'cheap',
+        status: 'acquired',
+      },
+    })
+    expect(execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        request: expect.objectContaining({
+          amountOut: 100n,
+          maxSlippageBps: 50,
+          id: expect.stringContaining('operation:x402:exact'),
+        }),
+      }),
+    )
+  })
+
+  test('preserves the only relay quote failure', async () => {
+    const cause = new Error('relay offline')
+    const relay = relayFund({
+      from: sourceAccount,
+      to: destinationAccount,
+      routes: [route('offline', { quote: () => Promise.reject(cause) })],
+      balance: () => 0n,
+    })
+
+    await expect(relay.prepare(requirement, context)).rejects.toMatchObject({ cause })
+  })
+
+  test('collects multiple relay quote failures', async () => {
+    const relay = relayFund({
+      from: sourceAccount,
+      to: destinationAccount,
+      routes: [
+        route('one', { quote: () => Promise.reject(new Error('one')) }),
+        route('two', { quote: () => Promise.reject(new Error('two')) }),
+      ],
+      balance: () => 0n,
+    })
+
+    const error = await Promise.resolve(relay.prepare(requirement, context)).catch(
+      (cause: unknown) => cause,
+    )
+    expect(error).toBeInstanceOf(NoRouteError)
+    expect((error as Error).cause).toBeInstanceOf(AggregateError)
+    expect(((error as Error).cause as AggregateError).errors).toHaveLength(2)
+  })
+
+  test('bounds concurrent route quotes', async () => {
+    let active = 0
+    let maximum = 0
+    let started = 0
+    const releases: (() => void)[] = []
+    const relay = relayFund({
+      from: sourceAccount,
+      to: destinationAccount,
+      routes: Array.from({ length: 5 }, (_, index) =>
+        route(`relay-${index}`, {
+          quote: async (request) => {
+            active++
+            started++
+            maximum = Math.max(maximum, active)
+            await new Promise<void>((resolve) => releases.push(resolve))
+            active--
+            return quote(`relay-${index}`, request)
+          },
+        }),
+      ),
+      concurrency: 2,
+      balance: () => 0n,
+    })
+
+    const preparation = relay.prepare(requirement, context)
+    await vi.waitFor(() => expect(releases).toHaveLength(2))
+    while (started < 5) {
+      const previous = started
+      releases.shift()?.()
+      await vi.waitFor(() => expect(started).toBeGreaterThan(previous))
+    }
+    for (const release of releases) release()
+    await expect(preparation).rejects.toThrow('reconcile operation')
+    expect(maximum).toBe(2)
+  })
+
+  test('keeps route order when quote inputs tie', async () => {
+    const balances = [0n, 100n]
+    const first = vi.fn(() => ({ reference: 'first', status: 'confirmed' as const }))
+    const second = vi.fn(() => ({ reference: 'second', status: 'confirmed' as const }))
+    const relay = relayFund({
+      from: sourceAccount,
+      to: destinationAccount,
+      routes: [route('first', { execute: first }), route('second', { execute: second })],
+      balance: () => balances.shift() ?? 100n,
+    })
+
+    await relay.prepare(requirement, context)
+    expect(first).toHaveBeenCalledOnce()
+    expect(second).not.toHaveBeenCalled()
+  })
+
+  test('keeps an earlier lower quote ahead of a later higher quote', async () => {
+    const balances = [0n, 100n]
+    const lower = vi.fn(() => ({ reference: 'lower', status: 'confirmed' as const }))
+    const relay = relayFund({
+      from: sourceAccount,
+      to: destinationAccount,
+      routes: [
+        route('lower', {
+          execute: lower,
+          quote: (request) => quote('lower', request, { amountIn: 40n }),
+        }),
+        route('higher', {
+          quote: (request) => quote('higher', request, { amountIn: 60n }),
+        }),
+      ],
+      balance: () => balances.shift() ?? 100n,
+    })
+
+    await relay.prepare(requirement, context)
+    expect(lower).toHaveBeenCalledOnce()
+  })
+
+  test.each([
+    ['input amount', (request: RelayRequest) => quote('relay', request, { amountIn: 0n })],
+    [
+      'input amount type',
+      (request: RelayRequest) => quote('relay', request, { amountIn: 1 as unknown as bigint }),
+    ],
+    ['reference', (request: RelayRequest) => quote('relay', request, { reference: '' })],
+    [
+      'reference type',
+      (request: RelayRequest) => quote('relay', request, { reference: 1 as unknown as string }),
+    ],
+    ['expiry', (request: RelayRequest) => quote('relay', request, { expiresAt: 1 })],
+    ['expiry type', (request: RelayRequest) => quote('relay', request, { expiresAt: 1.5 })],
+  ])('rejects a quote with an invalid %s', async (_name, quote) => {
+    const relay = relayFund({
+      from: sourceAccount,
+      to: destinationAccount,
+      routes: [route('relay', { quote })],
+      balance: () => 0n,
+    })
+    await expect(relay.prepare(requirement, context)).rejects.toThrow(NoRouteError)
+  })
+
+  test('rejects mismatched preparation and currency', async () => {
+    const relay = relayFund({
+      from: { ...sourceAccount, currency: 'EUR' },
+      to: destinationAccount,
+      routes: [route('relay')],
+      balance: () => 0n,
+    })
+    await expect(relay.prepare({ ...requirement, asset: ousd }, context)).rejects.toThrow(
+      'destination does not match',
+    )
+    await expect(relay.prepare(requirement, context)).rejects.toThrow('currencies do not match')
+    await expect(
+      relay.prepare(requirement, {
+        policy: { ...context.policy, sameCurrencyOnly: false },
+      }),
+    ).rejects.toThrow('reconcile operation')
+  })
+
+  test('fails when execution does not deliver the destination balance', async () => {
+    const relay = relayFund({
+      from: sourceAccount,
+      to: destinationAccount,
+      routes: [route('relay')],
+      balance: () => 0n,
+    })
+    await expect(relay.prepare(requirement, context)).rejects.toThrow('reconcile operation')
+  })
+
+  test('times out with a reconcilable operation ID', async () => {
+    vi.useFakeTimers()
+    const relay = relayFund({
+      from: sourceAccount,
+      to: destinationAccount,
+      routes: [route('relay', { execute: () => new Promise(() => undefined) })],
+      id: () => 'stable-operation',
+      balance: () => 0n,
+    })
+    const preparation = relay.prepare(requirement, {
+      policy: { ...context.policy, deadlineSeconds: 1 },
+    })
+    const rejection = expect(preparation).rejects.toThrow('reconcile operation stable-operation')
+    await vi.advanceTimersByTimeAsync(1_000)
+    await rejection
+    vi.useRealTimers()
+  })
+
+  test('drops quotes that expire while slower routes finish', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-09-02T18:00:00Z'))
+    const balances = [0n, 100n]
+    const expiredExecute = vi.fn(() => ({ reference: 'expired', status: 'confirmed' as const }))
+    const liveExecute = vi.fn(() => ({ reference: 'live', status: 'confirmed' as const }))
+    const relay = relayFund({
+      from: sourceAccount,
+      to: destinationAccount,
+      routes: [
+        route('expiring', {
+          execute: expiredExecute,
+          quote: (request) =>
+            quote('expiring', request, { amountIn: 1n, expiresAt: 1_788_372_001 }),
+        }),
+        route('slow-live', {
+          execute: liveExecute,
+          quote: async (request) => {
+            await new Promise((resolve) => setTimeout(resolve, 1_500))
+            return quote('slow-live', request, { amountIn: 2n })
+          },
+        }),
+      ],
+      balance: () => balances.shift() ?? 100n,
+    })
+
+    const preparation = relay.prepare(requirement, context)
+    await vi.advanceTimersByTimeAsync(1_500)
+    await expect(preparation).resolves.toMatchObject({
+      funding: { route: 'slow-live' },
+    })
+    expect(expiredExecute).not.toHaveBeenCalled()
+    expect(liveExecute).toHaveBeenCalledOnce()
+    vi.useRealTimers()
+  })
+
+  test('times out one hung quote and still tries queued routes', async () => {
+    vi.useFakeTimers()
+    const balances = [0n, 100n]
+    const healthyExecute = vi.fn(() => ({ reference: 'healthy', status: 'confirmed' as const }))
+    const relay = relayFund({
+      from: sourceAccount,
+      to: destinationAccount,
+      routes: [
+        route('hung', { quote: () => new Promise(() => undefined) }),
+        route('healthy', { execute: healthyExecute }),
+      ],
+      concurrency: 1,
+      timeoutMs: 1_000,
+      balance: () => balances.shift() ?? 100n,
+    })
+
+    const preparation = relay.prepare(requirement, context)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await expect(preparation).resolves.toMatchObject({
+      funding: { route: 'healthy' },
+    })
+    expect(healthyExecute).toHaveBeenCalledOnce()
+    vi.useRealTimers()
+  })
+
+  test('marks every execution failure as requiring reconciliation', async () => {
+    const cause = new Error('submitted')
+    const relay = relayFund({
+      from: sourceAccount,
+      to: destinationAccount,
+      routes: [route('relay', { execute: () => Promise.reject(cause) })],
+      id: () => 'durable-operation',
+      balance: () => 0n,
+    })
+
+    const error = await Promise.resolve(relay.prepare(requirement, context)).catch(
+      (cause: unknown) => cause,
+    )
+    expect(error).toBeInstanceOf(RelayReconciliationError)
+    expect(error).toMatchObject({ cause, operationId: 'durable-operation' })
+  })
+
+  test('requires reconciliation when the post-execution balance read fails', async () => {
+    let reads = 0
+    const relay = relayFund({
+      from: sourceAccount,
+      to: destinationAccount,
+      routes: [route('relay')],
+      id: () => 'durable-operation',
+      balance: () => {
+        if (reads++ === 0) return 0n
+        throw new Error('RPC unavailable')
+      },
+    })
+
+    await expect(relay.prepare(requirement, context)).rejects.toMatchObject({
+      name: 'RelayReconciliationError',
+      operationId: 'durable-operation',
+    })
+  })
+
+  test.each([
+    ['missing result', undefined],
+    ['null result', null],
+    ['primitive result', true],
+    ['status', { reference: 'fill', status: 'pending' }],
+    ['reference', { reference: '', status: 'confirmed' }],
+    ['blank reference', { reference: ' ', status: 'confirmed' }],
+  ])('rejects execution without confirmed %s', async (_field, result) => {
+    const relay = relayFund({
+      from: sourceAccount,
+      to: destinationAccount,
+      routes: [
+        route('relay', {
+          execute: (() => result) as RelayRoute['execute'],
+        }),
+      ],
+      balance: () => 0n,
+    })
+
+    await expect(relay.prepare(requirement, context)).rejects.toThrow(RelayReconciliationError)
+  })
+
+  test.each(['', 1 as unknown as string])(
+    'rejects an invalid operation ID %# before quoting',
+    async (operationId) => {
+      const relay = relayFund({
+        from: sourceAccount,
+        to: destinationAccount,
+        routes: [route('relay')],
+        id: () => operationId,
+        balance: () => 0n,
+      })
+
+      await expect(relay.prepare(requirement, context)).rejects.toThrow('non-empty string')
+    },
+  )
+
+  test('aborts an active route quote at the overall deadline', async () => {
+    vi.useFakeTimers()
+    const aborted = vi.fn()
+    const relay = relayFund({
+      from: sourceAccount,
+      to: destinationAccount,
+      routes: [
+        route('hung', {
+          quote: (request) => {
+            request.signal.addEventListener('abort', aborted)
+            return new Promise(() => undefined)
+          },
+        }),
+      ],
+      timeoutMs: 10_000,
+      balance: () => 0n,
+    })
+
+    const preparation = relay.prepare(requirement, {
+      policy: { ...context.policy, deadlineSeconds: 1 },
+    })
+    const rejection = expect(preparation).rejects.toThrow('reconcile operation')
+    await vi.advanceTimersByTimeAsync(1_000)
+    await rejection
+    expect(aborted).toHaveBeenCalledOnce()
+    vi.useRealTimers()
+  })
+
+  test('passes immutable account and request snapshots to routes', async () => {
+    const balances = [0n, 100n]
+    const inspect = route('relay', {
+      quote: (request) => {
+        expect(Object.isFrozen(request)).toBe(true)
+        expect(Object.isFrozen(request.from)).toBe(true)
+        expect(Object.isFrozen(request.to)).toBe(true)
+        return quote('relay', request)
+      },
+    })
+    const relay = relayFund({
+      from: { ...sourceAccount },
+      to: { ...destinationAccount },
+      routes: [inspect],
+      balance: () => balances.shift() ?? 100n,
+    })
+
+    await expect(relay.prepare(requirement, context)).resolves.toBeDefined()
+  })
+
+  test.each([
+    [{ routes: [] }, 'At least one trusted relay route'],
+    [{ concurrency: 0 }, 'concurrency must be a positive integer'],
+    [{ concurrency: 1.5 }, 'concurrency must be a positive integer'],
+    [{ timeoutMs: 0 }, 'timeoutMs must be a positive number'],
+    [{ routes: [route('')] }, 'route name must be a non-empty string'],
+    [{ routes: [route(1 as unknown as string)] }, 'route name must be a non-empty string'],
+    [{ routes: [route('same'), route('same')] }, 'Duplicate relay route'],
+    [{ from: { ...sourceAccount, chainId: 0 } }, 'chainId must be a positive safe integer'],
+    [{ from: { ...sourceAccount, network: 'eip155:1' as const } }, 'network must match chainId'],
+    [
+      { from: { ...sourceAccount, account: 'invalid' as Address } },
+      'account and asset must be EVM addresses',
+    ],
+    [
+      { from: { ...sourceAccount, asset: 'invalid' as Address } },
+      'account and asset must be EVM addresses',
+    ],
+    [{ from: { ...sourceAccount, currency: ' ' } }, 'currency must be a non-empty string'],
+    [
+      { from: { ...sourceAccount, currency: 1 as unknown as string } },
+      'currency must be a non-empty string',
+    ],
+    [{ from: { ...sourceAccount, decimals: 256 } }, 'decimals must be an integer'],
+  ])('validates option %#', (overrides, message) => {
+    expect(() =>
+      relayFund({
+        from: sourceAccount,
+        to: destinationAccount,
+        routes: [route('relay')],
+        balance: () => 0n,
+        ...overrides,
+      }),
+    ).toThrow(FundingError)
+    expect(() =>
+      relayFund({
+        from: sourceAccount,
+        to: destinationAccount,
+        routes: [route('relay')],
+        balance: () => 0n,
+        ...overrides,
+      }),
+    ).toThrow(message)
+  })
+
+  test.each([-1n, 1 as unknown as bigint])(
+    'rejects an invalid destination balance %#',
+    async (balance) => {
+      const relay = relayFund({
+        from: sourceAccount,
+        to: destinationAccount,
+        routes: [route('relay')],
+        balance: () => balance,
+      })
+
+      await expect(relay.prepare(requirement, context)).rejects.toThrow(
+        'Destination balance must be a non-negative bigint',
+      )
+    },
+  )
+})

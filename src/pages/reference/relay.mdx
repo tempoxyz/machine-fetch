@@ -3,14 +3,14 @@ description: "Fund exact cross-chain payment shortfalls through explicit routes 
 showSearch: false
 ---
 
-# `machine-fetch/relay` [Fund cross-chain payments through trusted routes]
+# `machine-fetch/funders/cross-chain` [Fund cross-chain payments through trusted routes]
 
 ## `relayFund`
 
 Creates a funder that obtains an exact destination shortfall through explicitly configured relay routes.
 
 ```ts
-import { relayFund } from 'machine-fetch/relay'
+import { relayFund } from 'machine-fetch/funders/cross-chain'
 import { baseUsdc, tempoOusd } from 'machine-fetch/presets'
 
 const source = relayFund({
@@ -75,7 +75,7 @@ If execution throws, confirmation is invalid, or the final balance read fails, m
 
 ## Resumable routes
 
-`ResumableRelayRoute` separates `submit` from `status`. Its quotes additionally require
+`GuaranteedResumableRelayRoute` separates `submit` from `status`. Its quotes additionally require
 `amountOut`, `minAmountOut`, `maxAmountIn`, `expiresAt`, and complete `fees`, including gas and
 approval costs. Minimum delivery must cover the shortfall; maximum input must respect slippage.
 
@@ -106,7 +106,7 @@ to the application. Reuse an operation ID for recovery only.
 
 `RelayFunder`, `EnsureBalanceOptions`, `GuaranteedRelayQuote`, `ProviderManagedRelayQuote`,
 `GuaranteedResumableRelayRoute`, `ProviderManagedRelayRoute`, `RelayFee`, `RelayOperation`,
-`RelayOperationStore`, `RelayStatus`, `ResumableRelayOperation`, `ResumableRelayRoute`, and
+`RelayOperationStore`, `RelayStatus`, `ResumableRelayOperation`, `GuaranteedResumableRelayRoute`, and
 `AnyResumableRelayRoute`.
 
 The subpath exports `RelayRequest`, `RelayQuote`, `RelayExec`, `RelayResult`, `RelayRoute`, and `RelayFundOptions`.

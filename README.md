@@ -41,8 +41,8 @@ npm install machine-fetch @privy-io/node viem
 Pay an API over Tempo with automatic stablecoin swaps and a $0.25 payment limit:
 
 ```ts
-import { mppxFetch } from 'machine-fetch/mppx'
-import { tempoDex } from 'machine-fetch/tempo'
+import { mppxFetch } from 'machine-fetch/adapters/mppx'
+import { tempoDex } from 'machine-fetch/funders/tempo'
 import { tempo } from 'mppx/client'
 import { privateKeyToAccount } from 'viem/accounts'
 
@@ -68,7 +68,7 @@ atomically with the payment. Set `inputs` and `outputs` to use other supported t
 Wrap your configured client, keeping its registered schemes and hooks:
 
 ```ts
-import { x402Fetch } from 'machine-fetch/x402'
+import { x402Fetch } from 'machine-fetch/adapters/x402'
 
 const fetchPaid = x402Fetch(client, {
   policy: { maxPayment: 100_000n },
@@ -87,9 +87,9 @@ Add funders to either wrapper's `funders` array. Routes and wallets are configur
 
 | Interface | Use |
 | --- | --- |
-| [`tempoDex`](./docs/API.md#machine-fetchtempo) | Atomic Tempo swaps via the Stablecoin dex |
-| [`evmFund`](./docs/API.md#machine-fetchevm) | Swap ERC-20 tokens before payment via pluggable dexes |
-| [`relayFund`](./docs/API.md#machine-fetchrelay) | Acquire the payment token on another chain |
+| [`tempoDex`](./docs/API.md#machine-fetchfunderstempo) | Atomic Tempo swaps via the Stablecoin dex |
+| [`evmFund`](./docs/API.md#machine-fetchfundersevm) | Swap ERC-20 tokens before payment via pluggable dexes |
+| [`relayFund`](./docs/API.md#machine-fetchfunderscross-chain) | Acquire the payment token on another chain |
 | [`privySwap` / `privyRoute`](./docs/API.md#machine-fetchprivy) | Fund through Privy wallet actions |
 
 See the [integration guide](./docs/INTEGRATIONS.md) for client setup, custom transports,
@@ -105,6 +105,17 @@ cross-chain funding, and error handling. See the [API reference](./docs/API.md) 
 | [Cross-chain + x402](./examples/cross-chain-swap/) | Tempo → EVM funding through a local relay |
 
 Run all four locally with Docker Compose: `pnpm test:e2e`. See [setup](./examples/README.md).
+
+## Development
+
+Run `pnpm check`, `pnpm test`, and `pnpm build`. Tests are colocated with implementations;
+Vitest projects separate unit, local HTTP integration, fixture, and verification tests.
+Use `pnpm test:integration` or `pnpm test:verification` for a partial run.
+
+Shared contracts live in `src/interfaces/`; implementations live in `src/core/`,
+`src/adapters/`, `src/funders/`, and `src/routes/`. Package subpaths mirror these directories; shared types are exported from `machine-fetch/interfaces`.
+See the [opt-in mainnet verification guide](./scripts/verify/README.md) for the resumable
+matrix runner, wallet registry, and spending cap.
 
 ## License
 

@@ -3,7 +3,7 @@ description: "Use the named Relay Protocol quote adapter while retaining explici
 showSearch: false
 ---
 
-# `machine-fetch/relay/protocol` [Fetch validated Relay Protocol quotes]
+# `machine-fetch/routes/relay-protocol` [Fetch validated Relay Protocol quotes]
 
 ## `relayProtocol`
 
@@ -11,8 +11,8 @@ Creates the included route backed by Relay Protocol. It requests exact-output qu
 v2 API and validates source and destination chains, assets, accounts, and amounts.
 
 ```ts
-import { relayFund } from 'machine-fetch/relay'
-import { relayProtocol } from 'machine-fetch/relay/protocol'
+import { relayFund } from 'machine-fetch/funders/cross-chain'
+import { relayProtocol } from 'machine-fetch/routes/relay-protocol'
 
 const route = relayProtocol({
   // [!code hl:start]

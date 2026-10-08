@@ -2,8 +2,8 @@ import type { Address } from 'viem'
 import { describe, expect, test, vi } from 'vitest'
 import { tempoOusdToBaseUsdc } from '../examples/tempo-base-relay.js'
 import { plan, runPlan } from './index.js'
+import type { RelayRoute } from './interfaces/index.js'
 import { baseUsdc } from './presets.js'
-import type { RelayRoute } from './relay.js'
 
 const account = '0x0000000000000000000000000000000000000001' as Address
 const ousd = '0x0000000000000000000000000000000000000002' as Address

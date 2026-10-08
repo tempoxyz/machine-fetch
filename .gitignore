@@ -4,3 +4,7 @@ docs-dist
 node_modules
 *.log
 .DS_Store
+
+# Local verification evidence
+test/mainnet/results/
+scripts/verify/results/

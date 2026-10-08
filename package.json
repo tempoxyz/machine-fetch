@@ -24,7 +24,8 @@
   "sideEffects": false,
   "files": [
     "dist",
-    "docs",
+    "docs/API.md",
+    "docs/INTEGRATIONS.md",
     "examples",
     "LICENSE",
     "README.md",
@@ -41,37 +42,41 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
-    "./mppx": {
-      "types": "./dist/mppx.d.ts",
-      "default": "./dist/mppx.js"
-    },
-    "./x402": {
-      "types": "./dist/x402.d.ts",
-      "default": "./dist/x402.js"
-    },
-    "./evm": {
-      "types": "./dist/evm.d.ts",
-      "default": "./dist/evm.js"
+    "./interfaces": {
+      "types": "./dist/interfaces/index.d.ts",
+      "default": "./dist/interfaces/index.js"
     },
     "./presets": {
       "types": "./dist/presets.d.ts",
       "default": "./dist/presets.js"
     },
-    "./privy": {
-      "types": "./dist/privy.d.ts",
-      "default": "./dist/privy.js"
+    "./adapters/mppx": {
+      "types": "./dist/adapters/mppx.d.ts",
+      "default": "./dist/adapters/mppx.js"
     },
-    "./relay": {
-      "types": "./dist/relay.d.ts",
-      "default": "./dist/relay.js"
+    "./adapters/x402": {
+      "types": "./dist/adapters/x402.d.ts",
+      "default": "./dist/adapters/x402.js"
     },
-    "./relay/protocol": {
-      "types": "./dist/relay/relay-protocol.d.ts",
-      "default": "./dist/relay/relay-protocol.js"
+    "./funders/evm": {
+      "types": "./dist/funders/evm.d.ts",
+      "default": "./dist/funders/evm.js"
     },
-    "./tempo": {
-      "types": "./dist/routes/tempo.d.ts",
-      "default": "./dist/routes/tempo.js"
+    "./funders/cross-chain": {
+      "types": "./dist/funders/cross-chain.d.ts",
+      "default": "./dist/funders/cross-chain.js"
+    },
+    "./funders/tempo": {
+      "types": "./dist/funders/tempo.d.ts",
+      "default": "./dist/funders/tempo.js"
+    },
+    "./routes/privy": {
+      "types": "./dist/routes/privy.d.ts",
+      "default": "./dist/routes/privy.js"
+    },
+    "./routes/relay-protocol": {
+      "types": "./dist/routes/relay-protocol.d.ts",
+      "default": "./dist/routes/relay-protocol.js"
     }
   },
   "scripts": {
@@ -79,7 +84,7 @@
     "changeset": "changeset",
     "changeset:publish": "pnpm build && changeset publish",
     "changeset:version": "changeset version && pnpm install --lockfile-only && pnpm format",
-    "check": "pnpm run \"/^(check:docs|check:examples|check:format|check:types)$/\"",
+    "check": "pnpm run \"/^(check:docs|check:examples|check:format|check:types|check:tests)$/\"",
     "check:docs": "vocs build",
     "check:examples": "tsc -p examples/tsconfig.json",
     "check:format": "biome check .",
@@ -91,16 +96,21 @@
     "example:tempo-testnet:client": "tsx --tsconfig examples/tsconfig.json examples/tempo-testnet-mpp-x402/client.ts",
     "example:tempo-testnet:server": "tsx --tsconfig examples/tsconfig.json examples/tempo-testnet-mpp-x402/server.ts",
     "format": "biome check --write .",
-    "test": "pnpm test:unit && pnpm test:integration",
-    "test:unit": "vitest run --coverage",
-    "test:integration": "vitest run --config vitest.integration.config.ts",
+    "test": "vitest run --coverage",
+    "test:unit": "vitest run --project unit --coverage",
+    "test:integration": "vitest run --project integration",
     "audit": "pnpm audit --prod",
     "prepublishOnly": "pnpm check && pnpm test && pnpm build",
     "example:swap-and-pay": "pnpm test:e2e swap-and-pay",
     "example:swap-with-limits": "pnpm test:e2e swap-with-limits",
     "example:swap-x402": "pnpm test:e2e swap-x402",
     "example:cross-chain-swap": "pnpm test:e2e cross-chain-swap",
-    "test:e2e": "tsx --tsconfig examples/tsconfig.json test/e2e/run.ts"
+    "test:e2e": "tsx --tsconfig examples/tsconfig.json test/e2e/run.ts",
+    "test:verification": "vitest run --project verification",
+    "check:tests": "tsc -p test/tsconfig.json",
+    "verify": "tsx --tsconfig test/tsconfig.json scripts/verify/cli.ts",
+    "verify:quotes": "tsx --tsconfig test/tsconfig.json scripts/verify/relay-quotes.ts",
+    "verify:tempo": "tsx --tsconfig test/tsconfig.json scripts/verify/tempo.ts"
   },
   "engines": {
     "node": ">=18"
@@ -129,6 +139,7 @@
     "@biomejs/biome": "2.5.13",
     "@changesets/cli": "3.0.2",
     "@modelcontextprotocol/sdk": "1.30.0",
+    "@relay-protocol/settlement-sdk": "0.0.143",
     "@types/node": "^24.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
@@ -164,7 +175,10 @@
       "js-yaml": "4.3.2",
       "qs": "6.16.0",
       "solc>tmp": "0.2.7",
-      "toml": "4.3.0"
+      "toml": "4.3.0",
+      "axios": "1.20.0",
+      "@solana/web3.js>jayson": "5.0.0",
+      "viem@2.47.6>ws": "8.21.0"
     }
   }
 }

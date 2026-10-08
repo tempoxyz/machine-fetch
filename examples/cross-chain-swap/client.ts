@@ -1,7 +1,7 @@
 import { x402Client } from '@x402/core/client'
 import { ExactEvmScheme } from '@x402/evm/exact/client'
-import { relayFund } from 'machine-fetch/relay'
-import { x402Fetch } from 'machine-fetch/x402'
+import { x402Fetch } from 'machine-fetch/adapters/x402'
+import { relayFund } from 'machine-fetch/funders/cross-chain'
 import type { PrivateKeyAccount } from 'viem'
 
 /** Funds destination USDC through a trusted relay, then pays the x402 endpoint. */
