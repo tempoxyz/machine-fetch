@@ -26,7 +26,7 @@ The included Relay Protocol adapter fetches and validates quotes, but requires `
 
 ## Treat relay submission as non-idempotent
 
-Quote failures are safe to isolate because no funds moved. Execution failures are different. If relay execution throws, confirmation is invalid, or the final balance check fails, machine-fetch throws `RelayReconciliationError` with a stable `operationId`.
+Quote failures are safe to isolate because no funds moved. Execution failures are different. If relay execution throws, confirmation is invalid, or the final balance check fails, machine-fetch throws `CrossChainRecoveryError` with a stable `operationId`.
 
 Do not automatically try another route. Reconcile that operation with the relay service before retrying.
 

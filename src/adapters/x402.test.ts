@@ -2,7 +2,7 @@ import { type PaymentCreationContext, x402Client } from '@x402/core/client'
 import { encodePaymentRequiredHeader } from '@x402/core/http'
 import type { SchemeNetworkClient } from '@x402/core/types'
 import { describe, expect, test, vi } from 'vitest'
-import { PaymentPolicyError, RelayReconciliationError } from '../core/errors.js'
+import { CrossChainRecoveryError, PaymentPolicyError } from '../core/errors.js'
 import { fromX402, x402Fetch, x402Requirement } from './x402.js'
 
 const context = {
@@ -269,10 +269,7 @@ describe('fromX402', () => {
 
 describe('x402 structured preparation failures', () => {
   test('preserves concurrent error identities without invoking recovery or signing', async () => {
-    const failures = [
-      new PaymentPolicyError('blocked'),
-      new RelayReconciliationError('operation-2'),
-    ]
+    const failures = [new PaymentPolicyError('blocked'), new CrossChainRecoveryError('operation-2')]
     const createPaymentPayload = vi.fn<SchemeNetworkClient['createPaymentPayload']>()
     const recover = vi.fn(async () => undefined)
     const client = x402Client.fromConfig({

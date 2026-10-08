@@ -1,7 +1,7 @@
 import { type Address, getAddress } from 'viem'
 import { base } from 'viem/chains'
 import { defineToken, type Token, usdc } from 'viem/tokens'
-import type { EvmAccount } from './interfaces/index.js'
+import type { EvmAccount } from './interfaces/evm.js'
 
 const baseUsdcAddress = usdc.addresses[base.id] as Address
 

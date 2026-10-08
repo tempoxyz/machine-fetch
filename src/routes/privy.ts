@@ -1,15 +1,13 @@
 import { type Address, getAddress } from 'viem'
 import { FundingError } from '../core/errors.js'
 import { evmRoute } from '../funders/evm.js'
+import type { MaybePromise } from '../interfaces/common.js'
 import type {
-  EvmExec,
-  EvmRoute,
-  MaybePromise,
-  ProviderManagedRelayQuote,
-  ProviderManagedRelayRoute,
-  RelayOperation,
-  RelayRequest,
-} from '../interfaces/index.js'
+  CrossChainOperation,
+  EstimatedCrossChainQuote,
+  EstimatedCrossChainRoute,
+} from '../interfaces/operation.js'
+import type { CrossChainRequest, EvmExec, EvmRoute } from '../interfaces/route.js'
 
 /** Narrow Privy SDK surface consumed by the adapters. */
 export type PrivyClient = Readonly<{
@@ -173,7 +171,7 @@ export function privySwap(options: PrivySwapOptions): EvmRoute {
 }
 
 /** Creates a resumable, estimate-only Privy route for cross-network exact-output funding. */
-export function privyRoute(options: PrivyRouteOptions): ProviderManagedRelayRoute {
+export function privyRoute(options: PrivyRouteOptions): EstimatedCrossChainRoute {
   const configured = validateOptions(options)
   return Object.freeze({
     name: 'privy',
@@ -216,7 +214,7 @@ export function privyRoute(options: PrivyRouteOptions): ProviderManagedRelayRout
         throw new FundingError(`Privy swap was ${action.status}`)
       return Object.freeze({ reference: action.id })
     },
-    async status(operation: RelayOperation<ProviderManagedRelayQuote>, { signal }) {
+    async status(operation: CrossChainOperation<EstimatedCrossChainQuote>, { signal }) {
       signal.throwIfAborted()
       if (!operation.reference)
         throw new FundingError(
@@ -278,7 +276,7 @@ function withAuthorization<const value extends object>(
     : Object.freeze(value)
 }
 
-function swapParameters(request: RelayRequest) {
+function swapParameters(request: CrossChainRequest) {
   return {
     base_amount: request.amountOut.toString(),
     amount_type: 'exact_output' as const,
@@ -292,7 +290,7 @@ function swapParameters(request: RelayRequest) {
   }
 }
 
-function operationTerms(request: Omit<RelayRequest, 'signal'>): Terms {
+function operationTerms(request: Omit<CrossChainRequest, 'signal'>): Terms {
   return {
     amountOut: request.amountOut,
     fromAsset: request.from.asset,
@@ -404,7 +402,7 @@ function pause(milliseconds: number, deadline: number, signal?: AbortSignal): Pr
   })
 }
 
-function assertRelayWallet(request: Omit<RelayRequest, 'signal'>, wallet: Address): void {
+function assertRelayWallet(request: Omit<CrossChainRequest, 'signal'>, wallet: Address): void {
   assertWallet(request.from.account, wallet)
 }
 

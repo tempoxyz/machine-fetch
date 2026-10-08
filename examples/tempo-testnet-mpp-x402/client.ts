@@ -5,6 +5,7 @@ import { createClient, type Hex, http } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { Actions, Chain } from 'viem/tempo'
 import { baseUsdc, relay } from './inventory-relay.js'
+import { demoOperations } from './operations.js'
 
 /** Configuration for the full testnet client flow. */
 export type ClientOptions = Readonly<{
@@ -28,6 +29,8 @@ export async function run(options: ClientOptions): Promise<void> {
   await Actions.faucet.fundSync(tempoClient, { account, timeout: 30_000 })
 
   const funder = relay({
+    id: () => 'demo-payment',
+    operations: demoOperations(),
     payerPrivateKey: privateKey,
     relayPrivateKey: options.relayPrivateKey,
   })

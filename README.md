@@ -1,7 +1,7 @@
 <h1 align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/machine-fetch-wordmark-dark.png">
-    <img src="./docs/assets/machine-fetch-wordmark-light.png" alt="Machine Fetch" width="408">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/tempoxyz/machine-fetch/main/docs/assets/machine-fetch-wordmark-dark.png">
+    <img src="https://raw.githubusercontent.com/tempoxyz/machine-fetch/main/docs/assets/machine-fetch-wordmark-light.png" alt="Machine Fetch" width="408">
   </picture>
 </h1>
 
@@ -23,7 +23,7 @@ and configured funders acquire the requested token when needed.
 
 ## Install
 
-Requires Node.js 18+ and ESM. Install the integration you use:
+Requires Node.js 22+ and ESM. Install the integration you use:
 
 ```bash
 # Mppx
@@ -89,7 +89,7 @@ Add funders to either wrapper's `funders` array. Routes and wallets are configur
 | --- | --- |
 | [`tempoDex`](./docs/API.md#machine-fetchfunderstempo) | Atomic Tempo swaps via the Stablecoin dex |
 | [`evmFund`](./docs/API.md#machine-fetchfundersevm) | Swap ERC-20 tokens before payment via pluggable dexes |
-| [`relayFund`](./docs/API.md#machine-fetchfunderscross-chain) | Acquire the payment token on another chain |
+| [`crossChainFund`](./docs/API.md#machine-fetchfunderscross-chain) | Acquire the payment token on another chain |
 | [`privySwap` / `privyRoute`](./docs/API.md#machine-fetchprivy) | Fund through Privy wallet actions |
 
 See the [integration guide](./docs/INTEGRATIONS.md) for client setup, custom transports,
@@ -99,12 +99,12 @@ cross-chain funding, and error handling. See the [API reference](./docs/API.md) 
 
 | Example | Demonstrates |
 | --- | --- |
-| [Swap and pay on Tempo](./examples/swap-and-pay/) | Atomic pathUSD → USDC swap and payment |
-| [Spending limits](./examples/swap-with-limits/) | Successful payment and policy rejection |
-| [Uniswap + x402](./examples/swap-x402/) | Swap USDT into USDC, then pay |
-| [Cross-chain + x402](./examples/cross-chain-swap/) | Tempo → EVM funding through a local relay |
+| [Swap and pay on Tempo](https://github.com/tempoxyz/machine-fetch/tree/main/examples/swap-and-pay/) | Atomic pathUSD → USDC swap and payment |
+| [Spending limits](https://github.com/tempoxyz/machine-fetch/tree/main/examples/swap-with-limits/) | Successful payment and policy rejection |
+| [Uniswap + x402](https://github.com/tempoxyz/machine-fetch/tree/main/examples/swap-x402/) | Swap USDT into USDC, then pay |
+| [Cross-chain + x402](https://github.com/tempoxyz/machine-fetch/tree/main/examples/cross-chain-swap/) | Tempo → EVM funding through a local relay |
 
-Run all four locally with Docker Compose: `pnpm test:e2e`. See [setup](./examples/README.md).
+Run all four locally with Docker Compose: `pnpm test:e2e`. See [setup](https://github.com/tempoxyz/machine-fetch/tree/main/examples/README.md).
 
 ## Development
 
@@ -113,8 +113,8 @@ Vitest projects separate unit, local HTTP integration, fixture, and verification
 Use `pnpm test:integration` or `pnpm test:verification` for a partial run.
 
 Shared contracts live in `src/interfaces/`; implementations live in `src/core/`,
-`src/adapters/`, `src/funders/`, and `src/routes/`. Package subpaths mirror these directories; shared types are exported from `machine-fetch/interfaces`.
-See the [opt-in mainnet verification guide](./scripts/verify/README.md) for the resumable
+`src/adapters/`, `src/funders/`, and `src/routes/`. Package subpaths mirror these directories; chain-neutral types are exported from `machine-fetch/interfaces`, and EVM/cross-chain types from `machine-fetch/interfaces/evm`.
+See the [opt-in mainnet verification guide](https://github.com/tempoxyz/machine-fetch/blob/main/scripts/verify/README.md) for the resumable
 matrix runner, wallet registry, and spending cap.
 
 ## License

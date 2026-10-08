@@ -1,26 +1,25 @@
 import type {
-  AnyResumableRelayRoute,
-  GuaranteedRelayQuote,
-  ProviderManagedRelayQuote,
-  RelayOperation,
-  RelayOperationStore,
-  ResumableRelayOperation,
-} from '../interfaces/index.js'
-import type { RelayResult } from '../interfaces/route.js'
-import { FundingError, RelayReconciliationError } from './errors.js'
+  BoundedCrossChainQuote,
+  CrossChainOperation,
+  CrossChainOperationStore,
+  CrossChainRoute,
+  EstimatedCrossChainQuote,
+} from '../interfaces/operation.js'
+import type { CrossChainResult } from '../interfaces/route.js'
+import { CrossChainRecoveryError, FundingError } from './errors.js'
 import { immutableSnapshot } from './immutable.js'
 
 /** Submits only a newly claimed operation, then waits for provider completion. */
 export async function settleOperation(
   options: Readonly<{
-    operation: ResumableRelayOperation
-    route: AnyResumableRelayRoute
-    store: RelayOperationStore<ResumableRelayOperation>
+    operation: CrossChainOperation
+    route: CrossChainRoute
+    store: CrossChainOperationStore<CrossChainOperation>
     signal: AbortSignal
     submit: boolean
     pollIntervalMs: number
   }>,
-): Promise<RelayResult> {
+): Promise<CrossChainResult> {
   let operation = immutableSnapshot(options.operation)
   const { route, store, signal } = options
   try {
@@ -32,11 +31,11 @@ export async function settleOperation(
       const result =
         route.executionMode === 'provider-managed'
           ? await route.submit({
-              quote: operation.quote as ProviderManagedRelayQuote,
+              quote: operation.quote as EstimatedCrossChainQuote,
               request,
             })
           : await route.submit({
-              quote: operation.quote as GuaranteedRelayQuote,
+              quote: operation.quote as BoundedCrossChainQuote,
               request,
             })
       if (!result.reference.trim()) throw new FundingError('Relay submission has no reference')
@@ -48,8 +47,10 @@ export async function settleOperation(
       signal.throwIfAborted()
       const result =
         route.executionMode === 'provider-managed'
-          ? await route.status(operation as RelayOperation<ProviderManagedRelayQuote>, { signal })
-          : await route.status(operation as RelayOperation, { signal })
+          ? await route.status(operation as CrossChainOperation<EstimatedCrossChainQuote>, {
+              signal,
+            })
+          : await route.status(operation as CrossChainOperation<BoundedCrossChainQuote>, { signal })
       signal.throwIfAborted()
       if (result.status === 'completed')
         return {
@@ -63,7 +64,7 @@ export async function settleOperation(
       await pause(options.pollIntervalMs, signal)
     }
   } catch (cause) {
-    throw new RelayReconciliationError(operation.id, { cause })
+    throw new CrossChainRecoveryError(operation.id, { cause })
   }
 }
 

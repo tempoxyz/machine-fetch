@@ -1,19 +1,6 @@
-import type { Address } from 'viem'
-import type { Token } from 'viem/tokens'
-import type {
-  AnyResumableRelayRoute,
-  EvmAccount,
-  EvmClient,
-  EvmRoute,
-  EvmToken,
-  MaybePromise,
-  PaymentPolicy,
-  PaymentRequirement,
-  RelayOperationStore,
-  RelayRoute,
-  ResolvedPaymentPolicy,
-  ResumableRelayOperation,
-} from './index.js'
+import type { MaybePromise } from './common.js'
+import type { PaymentRequirement } from './payment.js'
+import type { ResolvedPaymentPolicy } from './policy.js'
 
 /** Evidence that a payment asset was already available or acquired. */
 export type FundingReceipt = Readonly<{
@@ -86,64 +73,3 @@ export type PaymentPlan =
       policy: ResolvedPaymentPolicy
       funder: Funder
     }>
-
-/** Options for the Viem-backed EVM funder. */
-export type EvmFundOptions = Readonly<{
-  /** Trusted metadata for payment assets the server may request. */
-  outputs: readonly Token[]
-  /** Trusted funding assets the account may spend. */
-  inputs: readonly Token[]
-  /** Caller-trusted exact-output integrations; never populate from server metadata. */
-  routes: readonly EvmRoute[]
-  /** Resolve a client for the requested chain; undefined means unavailable. */
-  client(chainId: number): MaybePromise<EvmClient | undefined>
-  /** Payer address override; defaults to the resolved client account. */
-  account?: Address
-  /** Maximum simultaneous route quote calls. @default 4 */
-  concurrency?: number
-  /** Maximum time allowed for one route quote. @default 10000 */
-  timeoutMs?: number
-  /** Override ERC-20 balanceOf reads; return atomic units for the requested token. */
-  balance?(
-    parameters: Readonly<{
-      client: EvmClient
-      account: Address
-      token: EvmToken
-    }>,
-  ): MaybePromise<bigint>
-}>
-
-/** Options for exact-output cross-network payment funding. */
-export type RelayFundOptions = Readonly<{
-  /** Read the destination balance independently of the relay; return atomic units. */
-  balance(account: EvmAccount): MaybePromise<bigint>
-  from: EvmAccount
-  routes: readonly (RelayRoute | AnyResumableRelayRoute)[]
-  to: EvmAccount
-  /** Stable operation identity override for durable reconciliation. */
-  id?(requirementKey: string): string
-  /** Maximum simultaneous route quote calls. @default 4 */
-  concurrency?: number
-  /** Maximum time allowed for one route quote. @default 10000 */
-  timeoutMs?: number
-  /** Required for resumable routes; storage must survive process restarts. */
-  operations?: RelayOperationStore<ResumableRelayOperation>
-  /** Status polling interval; defaults to 1000 milliseconds. */
-  pollIntervalMs?: number
-}>
-
-/** Explicit replenishment settings for the funder's configured destination account. */
-export type EnsureBalanceOptions = Readonly<{
-  minimum: bigint
-  target: bigint
-  /** Identity shared by quoting and execution; persist it to reconcile ambiguous submission. */
-  operationId: string
-  policy?: PaymentPolicy
-  signal?: AbortSignal
-}>
-
-/** Payment funding plus explicit, independently budgeted balance replenishment. */
-export type RelayFunder = Funder &
-  Readonly<{
-    ensureBalance(options: EnsureBalanceOptions): Promise<FundingReceipt | undefined>
-  }>

@@ -52,6 +52,6 @@ An x402 funder may acquire funds, but it cannot provide credential context. Retu
 
 ## Typed errors
 
-Preparation errors retain their identity through Fetch rejection. Catch `RelayReconciliationError`
+Preparation errors retain their identity through Fetch rejection. Catch `CrossChainRecoveryError`
 and reconcile its `operationId` before retrying. The hook throws before credential creation and
 outside upstream credential recovery. Non-Error failures become generic errors.

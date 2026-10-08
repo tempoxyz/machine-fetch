@@ -180,7 +180,7 @@ type FundingReceipt = Readonly<{
 | `FundingError` | A funder could not prepare the asset |
 | `NoRouteError` | No trusted route produced an executable quote |
 | `InsufficientFundsError` | Configured funding assets have no usable balance |
-| `RelayReconciliationError` | Relay execution may have moved funds; reconcile `operationId` before retrying |
+| `CrossChainRecoveryError` | Relay execution may have moved funds; reconcile `operationId` before retrying |
 
 The error preserves the underlying `cause` for diagnostics.
 

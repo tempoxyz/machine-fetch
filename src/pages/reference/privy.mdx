@@ -42,9 +42,9 @@ not require submitting another swap.
 
 ```ts
 import { privyRoute } from 'machine-fetch/routes/privy'
-import { relayFund } from 'machine-fetch/funders/cross-chain'
+import { crossChainFund } from 'machine-fetch/funders/cross-chain'
 
-const funding = relayFund({
+const funding = crossChainFund({
   from: tempoOusd({ account: wallet.address, asset: ousd }),
   to: baseUsdc(wallet.address),
   routes: [privyRoute({ client: privy, wallet })],
@@ -54,7 +54,7 @@ const funding = relayFund({
 })
 ```
 
-The operation ID becomes Privy's idempotency key. `relayFund` saves the returned action ID before
+The operation ID becomes Privy's idempotency key. `crossChainFund` saves the returned action ID before
 polling terminal status and verifying destination balance. If submission may have succeeded but the
 action ID was lost, the route requires operator reconciliation and never blindly resubmits.
 

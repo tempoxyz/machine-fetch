@@ -7,10 +7,10 @@ test('preserves safe nested error categories without messages or stacks', () => 
     code: 'ECONNRESET',
   })
   const error = Object.assign(new Error('secret signature', { cause }), {
-    name: 'RelayReconciliationError',
+    name: 'CrossChainRecoveryError',
   })
   expect(errorSummary(error)).toEqual([
-    { name: 'RelayReconciliationError' },
+    { name: 'CrossChainRecoveryError' },
     { name: 'HttpRequestError', code: 'ECONNRESET' },
   ])
 })

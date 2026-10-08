@@ -21,10 +21,11 @@ and operation identity. Execution callbacks own wallet signing and must validate
 submit. Never retry through another provider after ambiguous submission; reconcile the stable
 operation ID first.
 
-Resumable routes require durable atomic operation claims before submission. The store and route
+All cross-chain routes require durable atomic operation claims before submission. The store and route
 implementations are trusted application code: keep saved identities immutable and make provider
 status lookup work even when the submission response was lost. A local claim cannot guarantee
-exactly-once effects at an arbitrary provider. Never delete an ambiguous operation to retry it.
+exactly-once effects at an arbitrary provider. Never delete an ambiguous operation to retry it. Use `recover(operationId)` for status-only
+reconciliation. Each separate purchase needs a unique persisted operation ID, even for identical terms.
 
 Funding caps are per-operation, asset-denominated maximum debits, including all gas and approval
 costs. A route must validate those maxima against the transactions it signs; an estimate is not

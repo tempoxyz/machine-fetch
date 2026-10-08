@@ -7,7 +7,7 @@ import type {
   MachineFetchOptions,
   PaymentClient,
   PaymentRequirement,
-} from '../interfaces/index.js'
+} from '../interfaces/payment.js'
 
 type ClientState = {
   handler: BeforePayment | undefined

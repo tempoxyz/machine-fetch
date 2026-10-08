@@ -1,13 +1,14 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { relayFund } from '../funders/cross-chain.js'
+import { fundingState } from '../../test/cross-chain.js'
+import { crossChainFund } from '../funders/cross-chain.js'
+import type { CrossChainFundOptions } from '../interfaces/evm.js'
 import type {
-  GuaranteedRelayQuote,
-  GuaranteedResumableRelayRoute,
-  RelayFundOptions,
-  RelayOperation,
-  RelayOperationStore,
-  RelayRequest,
-} from '../interfaces/index.js'
+  BoundedCrossChainQuote,
+  BoundedCrossChainRoute,
+  CrossChainOperation,
+  CrossChainOperationStore,
+} from '../interfaces/operation.js'
+import type { CrossChainRequest } from '../interfaces/route.js'
 import { baseUsdc, tempoOusd } from '../presets.js'
 import { resolvePolicy } from './policy.js'
 import { createBeforePayment } from './prepare.js'
@@ -33,8 +34,8 @@ const policy = resolvePolicy({
 })
 
 function memoryStore() {
-  const entries = new Map<string, RelayOperation>()
-  const store: RelayOperationStore = {
+  const entries = new Map<string, CrossChainOperation>()
+  const store: CrossChainOperationStore = {
     get: (id) => entries.get(id),
     claim: (operation) => {
       if (entries.has(operation.id)) return false
@@ -42,14 +43,14 @@ function memoryStore() {
       return true
     },
     setReference: (id, reference) => {
-      const operation = entries.get(id) as RelayOperation
+      const operation = entries.get(id) as CrossChainOperation
       entries.set(id, { ...operation, reference })
     },
   }
   return { entries, store }
 }
 
-function quote(request: RelayRequest): GuaranteedRelayQuote {
+function quote(request: CrossChainRequest): BoundedCrossChainQuote {
   return {
     amountIn: 100n,
     maxAmountIn: 101n,
@@ -70,7 +71,7 @@ function quote(request: RelayRequest): GuaranteedRelayQuote {
   }
 }
 
-function setup(overrides: Partial<GuaranteedResumableRelayRoute> = {}) {
+function setup(overrides: Partial<BoundedCrossChainRoute> = {}) {
   const { entries, store } = memoryStore()
   let balance = 0n
   const submit = vi.fn(() => ({ reference: 'transfer-id' }))
@@ -78,14 +79,14 @@ function setup(overrides: Partial<GuaranteedResumableRelayRoute> = {}) {
     balance = 100n
     return { status: 'completed' as const }
   })
-  const route: GuaranteedResumableRelayRoute = {
+  const route: BoundedCrossChainRoute = {
     name: 'resumable',
     quote,
     submit,
     status,
     ...overrides,
   }
-  const options: RelayFundOptions = {
+  const options: CrossChainFundOptions = {
     from,
     to,
     routes: [route],
@@ -112,12 +113,12 @@ afterEach(() => vi.useRealTimers())
 describe('resumable funding', () => {
   test('runs through the core funding pipeline and supports uncapped explicit top-ups', async () => {
     const f = setup()
-    const before = createBeforePayment({ funders: [relayFund(f.options)], policy })
+    const before = createBeforePayment({ funders: [crossChainFund(f.options)], policy })
     await before(requirement)
     const uncapped = setup()
     const controller = new AbortController()
     await expect(
-      relayFund(uncapped.options).ensureBalance({
+      crossChainFund(uncapped.options).ensureBalance({
         minimum: 1n,
         target: 100n,
         operationId: 'top',
@@ -129,7 +130,8 @@ describe('resumable funding', () => {
   test('stops if cancellation occurs while assigning the operation identity', async () => {
     const f = setup()
     const controller = new AbortController()
-    const funder = relayFund({
+    const funder = crossChainFund({
+      ...fundingState(),
       ...f.options,
       id: () => {
         controller.abort()
@@ -147,26 +149,26 @@ describe('resumable funding', () => {
       expect(f.entries.get('operation')?.quote.minAmountOut).toBe(100n)
       return { reference: 'transfer-id' }
     })
-    const first = await relayFund(f.options).prepare(requirement, { policy })
+    const first = await crossChainFund(f.options).prepare(requirement, { policy })
     expect(first?.funding?.reference).toBe('transfer-id')
     expect(f.entries.get('operation')?.reference).toBe('transfer-id')
-    const resumed = await relayFund(f.options).prepare(requirement, { policy })
+    const resumed = await crossChainFund(f.options).prepare(requirement, { policy })
     expect(resumed?.funding).toMatchObject({ status: 'acquired', amountOut: 100n, amountIn: 100n })
     expect(f.submit).toHaveBeenCalledTimes(1)
     expect(f.status).toHaveBeenCalledTimes(2)
   })
 
   test('recovers a submission whose response was lost using the saved quote identity', async () => {
-    const f = setup({
-      submit: () => {
-        throw new Error('response lost')
-      },
+    const submit = vi.fn(() => {
+      throw new Error('response lost')
     })
-    await expect(relayFund(f.options).prepare(requirement, { policy })).rejects.toMatchObject({
+    const quoted = vi.fn(quote)
+    const f = setup({ submit, quote: quoted })
+    await expect(crossChainFund(f.options).prepare(requirement, { policy })).rejects.toMatchObject({
       operationId: 'operation',
     })
     expect(f.entries.get('operation')?.reference).toBeUndefined()
-    const recovered = await relayFund(f.options).prepare(requirement, { policy })
+    const recovered = await crossChainFund(f.options).prepare(requirement, { policy })
     expect(recovered?.funding?.reference).toBe('operation')
     expect(f.status).toHaveBeenCalledWith(
       expect.objectContaining({ quote: expect.objectContaining({ reference: 'quote-id' }) }),
@@ -177,7 +179,7 @@ describe('resumable funding', () => {
   test('never broadcasts twice when concurrent workers race to claim an operation', async () => {
     const f = setup()
     const results = await Promise.allSettled(
-      [1, 2].map(() => relayFund(f.options).prepare(requirement, { policy })),
+      [1, 2].map(() => crossChainFund(f.options).prepare(requirement, { policy })),
     )
     expect(results.some((result) => result.status === 'fulfilled')).toBe(true)
     expect(f.submit).toHaveBeenCalledTimes(1)
@@ -188,7 +190,9 @@ describe('resumable funding', () => {
     async (status) => {
       const f = setup({ status: () => ({ status }) })
       for (let i = 0; i < 2; i++)
-        await expect(relayFund(f.options).prepare(requirement, { policy })).rejects.toMatchObject({
+        await expect(
+          crossChainFund(f.options).prepare(requirement, { policy }),
+        ).rejects.toMatchObject({
           operationId: 'operation',
         })
       expect(f.submit).toHaveBeenCalledTimes(1)
@@ -198,7 +202,7 @@ describe('resumable funding', () => {
   test('polls pending transfers until completion', async () => {
     const f = setup()
     f.status.mockImplementationOnce(() => ({ status: 'pending' as 'completed' }))
-    await expect(relayFund(f.options).prepare(requirement, { policy })).resolves.toBeDefined()
+    await expect(crossChainFund(f.options).prepare(requirement, { policy })).resolves.toBeDefined()
     expect(f.status).toHaveBeenCalledTimes(2)
   })
 
@@ -211,16 +215,20 @@ describe('resumable funding', () => {
       },
     })
     await expect(
-      relayFund(f.options).prepare(requirement, { policy, signal: controller.signal }),
+      crossChainFund(f.options).prepare(requirement, { policy, signal: controller.signal }),
     ).rejects.toMatchObject({ operationId: 'operation' })
     await vi.waitFor(() => expect(f.entries.get('operation')?.reference).toBe('late-reference'))
-    await expect(relayFund(f.options).prepare(requirement, { policy })).resolves.toBeDefined()
+    await expect(crossChainFund(f.options).prepare(requirement, { policy })).resolves.toBeDefined()
   })
 
   test('aborts a pending status poll without another submission', async () => {
     const controller = new AbortController()
     const f = setup({ status: () => ({ status: 'pending' }) })
-    const pending = relayFund({ ...f.options, pollIntervalMs: 5000 }).prepare(requirement, {
+    const pending = crossChainFund({
+      ...fundingState(),
+      ...f.options,
+      pollIntervalMs: 5000,
+    }).prepare(requirement, {
       policy,
       signal: controller.signal,
     })
@@ -232,23 +240,31 @@ describe('resumable funding', () => {
 
   test('rejects operation reuse for another payment or source account', async () => {
     const f = setup()
-    await relayFund(f.options).prepare(requirement, { policy })
+    await crossChainFund(f.options).prepare(requirement, { policy })
     await expect(
-      relayFund(f.options).prepare({ ...requirement, amount: 101n }, { policy }),
+      crossChainFund(f.options).prepare({ ...requirement, amount: 101n }, { policy }),
     ).rejects.toThrow('different funding intent')
     await expect(
-      relayFund({ ...f.options, from: { ...from, account: asset } }).prepare(requirement, {
+      crossChainFund({
+        ...fundingState(),
+        ...f.options,
+        from: { ...from, account: asset },
+      }).prepare(requirement, {
         policy,
       }),
     ).rejects.toThrow('different funding intent')
     await expect(
-      relayFund({ ...f.options, routes: [{ ...f.route, name: 'other' }] }).prepare(requirement, {
+      crossChainFund({
+        ...fundingState(),
+        ...f.options,
+        routes: [{ ...f.route, name: 'other' }],
+      }).prepare(requirement, {
         policy,
       }),
     ).rejects.toMatchObject({ operationId: 'operation' })
     f.setBalance(0n)
     f.status.mockImplementation(() => ({ status: 'completed' }))
-    await expect(relayFund(f.options).prepare(requirement, { policy })).rejects.toMatchObject({
+    await expect(crossChainFund(f.options).prepare(requirement, { policy })).rejects.toMatchObject({
       operationId: 'operation',
     })
   })
@@ -256,7 +272,7 @@ describe('resumable funding', () => {
   test('checks expiry again after durable storage, before submitting', async () => {
     const f = setup()
     const claim = f.store.claim
-    const operations: RelayOperationStore = {
+    const operations: CrossChainOperationStore = {
       ...f.store,
       claim: async (operation) => {
         const result = await claim(operation)
@@ -266,7 +282,9 @@ describe('resumable funding', () => {
       },
     }
     await expect(
-      relayFund({ ...f.options, operations }).prepare(requirement, { policy }),
+      crossChainFund({ ...fundingState(), ...f.options, operations }).prepare(requirement, {
+        policy,
+      }),
     ).rejects.toMatchObject({ operationId: 'operation' })
     expect(f.submit).not.toHaveBeenCalled()
   })
@@ -274,7 +292,8 @@ describe('resumable funding', () => {
   test('stops before submission if the durable write fails', async () => {
     const f = setup()
     await expect(
-      relayFund({
+      crossChainFund({
+        ...fundingState(),
         ...f.options,
         operations: {
           ...f.store,
@@ -289,7 +308,7 @@ describe('resumable funding', () => {
 
   test('rejects empty submission references', async () => {
     const f = setup({ submit: () => ({ reference: ' ' }) })
-    await expect(relayFund(f.options).prepare(requirement, { policy })).rejects.toMatchObject({
+    await expect(crossChainFund(f.options).prepare(requirement, { policy })).rejects.toMatchObject({
       operationId: 'operation',
     })
   })
@@ -298,9 +317,11 @@ describe('resumable funding', () => {
     const f = setup()
     const { operations: _store, ...withoutStore } = f.options
     const { id: _id, ...withoutId } = f.options
-    expect(() => relayFund(withoutStore)).toThrow('require operations')
-    expect(() => relayFund(withoutId)).toThrow('require operations')
-    expect(() => relayFund({ ...f.options, pollIntervalMs: 0 })).toThrow('pollIntervalMs')
+    expect(() => crossChainFund(withoutStore as CrossChainFundOptions)).toThrow('operation store')
+    expect(() => crossChainFund(withoutId as CrossChainFundOptions)).toThrow('stable operation ID')
+    expect(() => crossChainFund({ ...fundingState(), ...f.options, pollIntervalMs: 0 })).toThrow(
+      'pollIntervalMs',
+    )
   })
 })
 
@@ -329,9 +350,9 @@ describe('quote guarantees and funding limits', () => {
     },
   ])('rejects insufficient guarantees or excessive fees %#', async (changes) => {
     const f = setup({
-      quote: (request) => ({ ...quote(request), ...changes }) as GuaranteedRelayQuote,
+      quote: (request) => ({ ...quote(request), ...changes }) as BoundedCrossChainQuote,
     })
-    await expect(relayFund(f.options).prepare(requirement, { policy })).rejects.toThrow(
+    await expect(crossChainFund(f.options).prepare(requirement, { policy })).rejects.toThrow(
       'No trusted relay',
     )
     expect(f.submit).not.toHaveBeenCalled()
@@ -340,7 +361,7 @@ describe('quote guarantees and funding limits', () => {
   test('requires a cap for every additional fee asset and sums duplicate fee entries', async () => {
     const f = setup()
     await expect(
-      relayFund(f.options).prepare(requirement, {
+      crossChainFund(f.options).prepare(requirement, {
         policy: resolvePolicy({
           maxFundingSpend: [{ network: from.network, asset, amount: 1000n }],
         }),
@@ -352,7 +373,7 @@ describe('quote guarantees and funding limits', () => {
         return { ...q, fees: [...q.fees, ...q.fees] }
       },
     })
-    await expect(relayFund(costly.options).prepare(requirement, { policy })).rejects.toThrow(
+    await expect(crossChainFund(costly.options).prepare(requirement, { policy })).rejects.toThrow(
       'No trusted relay',
     )
   })
@@ -361,31 +382,12 @@ describe('quote guarantees and funding limits', () => {
     const f = setup({
       quote: (request) => ({ ...quote(request), amountOut: 120n, minAmountOut: 110n }),
     })
-    await expect(relayFund(f.options).prepare(requirement, { policy })).resolves.toBeDefined()
+    await expect(crossChainFund(f.options).prepare(requirement, { policy })).resolves.toBeDefined()
   })
 
-  test('preserves legacy routes without limits, but rejects missing accounting when capped', async () => {
-    const f = setup()
-    const legacy = {
-      name: 'legacy',
-      quote: () => ({ amountIn: 100n, reference: 'quote' }),
-      execute: () => ({ status: 'confirmed' as const, reference: 'tx' }),
-    }
-    await expect(
-      relayFund({ ...f.options, routes: [legacy] }).prepare(requirement, { policy }),
-    ).rejects.toThrow('No trusted relay')
-    const guaranteed = { ...legacy, quote }
-    f.setBalance(100n)
-    await expect(
-      relayFund({ ...f.options, routes: [guaranteed] }).prepare(requirement, { policy }),
-    ).resolves.toMatchObject({ funding: { status: 'available' } })
-  })
-})
-
-describe('explicit replenishment and preparation context', () => {
   test('tops up to target only below minimum, with its own budget and stable identity', async () => {
     const f = setup()
-    const funder = relayFund(f.options)
+    const funder = crossChainFund(f.options)
     f.setBalance(80n)
     await expect(
       funder.ensureBalance({ minimum: 50n, target: 100n, operationId: 'top-up', policy }),
@@ -404,7 +406,9 @@ describe('explicit replenishment and preparation context', () => {
     { minimum: 2n, target: 1n, operationId: 'a' },
     { minimum: 1n, target: 2n, operationId: '' },
   ])('validates replenishment settings %#', async (input) => {
-    await expect(relayFund(setup().options).ensureBalance(input)).rejects.toThrow('Invalid balance')
+    await expect(crossChainFund(setup().options).ensureBalance(input)).rejects.toThrow(
+      'Invalid balance',
+    )
   })
 
   test('propagates cancellation and rejects unsupported funding spend policies', async () => {
@@ -442,5 +446,73 @@ describe('explicit replenishment and preparation context', () => {
     ],
   ])('validates funding spend limits %#', (...limits) => {
     expect(() => resolvePolicy({ maxFundingSpend: limits })).toThrow('maxFundingSpend')
+  })
+})
+
+describe('explicit recovery', () => {
+  test('recovers a lost submission response without another quote or submission', async () => {
+    const submit = vi.fn(() => {
+      throw new Error('response lost')
+    })
+    const quoted = vi.fn(quote)
+    const f = setup({ submit, quote: quoted })
+    const funder = crossChainFund(f.options)
+    await expect(funder.prepare(requirement, { policy })).rejects.toMatchObject({
+      operationId: 'operation',
+    })
+    await expect(funder.recover('operation')).resolves.toMatchObject({
+      amountOut: 100n,
+      reference: 'operation',
+    })
+    expect(f.entries.size).toBe(1)
+    expect(submit).toHaveBeenCalledOnce()
+    expect(quoted).toHaveBeenCalledOnce()
+  })
+  test('rejects unknown operations and routes', async () => {
+    const f = setup()
+    const funder = crossChainFund(f.options)
+    await expect(funder.recover('missing')).rejects.toThrow('Unknown funding operation')
+    await funder.prepare(requirement, { policy })
+    const operation = f.entries.get('operation')
+    if (!operation) throw new Error('Missing claimed operation')
+    f.entries.set('operation', { ...operation, route: 'missing' })
+    await expect(funder.recover('operation')).rejects.toMatchObject({ operationId: 'operation' })
+  })
+  test('requires destination delivery and accepts a recovery deadline and cancellation', async () => {
+    const f = setup()
+    const funder = crossChainFund(f.options)
+    await funder.prepare(requirement, { policy })
+    f.status.mockImplementation(() => ({ status: 'completed' }))
+    f.setBalance(0n)
+    await expect(funder.recover('operation', { deadlineSeconds: 5 })).rejects.toMatchObject({
+      operationId: 'operation',
+    })
+    await expect(funder.recover('operation', { signal: AbortSignal.abort() })).rejects.toThrow()
+    f.setBalance(100n)
+    await expect(funder.recover('operation')).resolves.toMatchObject({ reference: 'transfer-id' })
+    expect(f.submit).toHaveBeenCalledOnce()
+  })
+  test('retains estimated spend separately from provider-reported actual spend', async () => {
+    const f = setup()
+    const funder = crossChainFund(f.options)
+    await funder.prepare(requirement, { policy })
+    const managed = crossChainFund({
+      ...f.options,
+      routes: [
+        {
+          name: f.route.name,
+          executionMode: 'provider-managed',
+          quote,
+          submit: () => {
+            throw new Error('must not submit')
+          },
+          status: () => ({ status: 'completed', amountIn: 99n }),
+        },
+      ],
+    })
+    await expect(managed.recover('operation')).resolves.toMatchObject({
+      amountIn: 99n,
+      estimatedAmountIn: 100n,
+    })
   })
 })

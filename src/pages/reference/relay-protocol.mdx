@@ -1,5 +1,5 @@
 ---
-description: "Use the named Relay Protocol quote adapter while retaining explicit wallet and execution trust."
+description: "Validated Relay Protocol quotes with application-owned signing and recovery."
 showSearch: false
 ---
 
@@ -7,66 +7,32 @@ showSearch: false
 
 ## `relayProtocol`
 
-Creates the included route backed by Relay Protocol. It requests exact-output quotes from Relay's
-v2 API and validates source and destination chains, assets, accounts, and amounts.
-
 ```ts
-import { relayFund } from 'machine-fetch/funders/cross-chain'
 import { relayProtocol } from 'machine-fetch/routes/relay-protocol'
 
 const route = relayProtocol({
-  // [!code hl:start]
-  async execute(quote, { request, signal }) {
-    const reference = await executeRelaySteps({ quote, request, signal })
-    await waitForRelaySuccess(reference, { signal })
-    return { reference, status: 'confirmed' }
-  },
-  // [!code hl:end]
-})
-
-const source = relayFund({
-  from: source,
-  to: destination,
-  routes: [route],
-  balance,
+  guarantees: validateExecutableBounds,
+  submit: signAndSubmit,
+  status: reconcileProviderStatus,
 })
 ```
 
-### Options
+Returns a bounded `CrossChainRoute` using Relay v2 exact-output quotes. The adapter validates
+source/destination chains, assets, accounts, and amounts, and snapshots provider data immutably.
+Use it in `crossChainFund` with a durable operation store and stable payment-attempt ID.
 
-```ts
-type RelayProtocolOptions = Readonly<{
-  execute(
-    quote: RelayApiQuote,
-    context: Readonly<{
-      request: RelayRequest
-      signal: AbortSignal
-    }>,
-  ): MaybePromise<Readonly<{
-    reference?: string
-    status: 'confirmed'
-  }>>
-  url?: string               // default https://api.relay.link
-  fetch?: typeof globalThis.fetch // default globalThis.fetch
-}>
-```
+Required application callbacks:
 
-`execute` is required. It is the application's trust boundary for wallet selection, signing, step submission, and terminal success confirmation. The adapter never executes provider-returned calldata by itself.
+- `guarantees(quote, request)` validates executable spending limits and returns `{ maxAmountIn, fees, expiresAt }`. Include gas and approval maxima.
+- `submit(quote, request)` validates and signs wallet actions, returning `{ reference }`. Honor `request.signal` before submitting.
+- `status(operation, { signal })` returns `pending`, `completed`, `refunded`, or `actionRequired`, optionally with actual amounts. Recover from the saved quote/ID even when a submission response was lost.
 
-Quotes are route-bound in memory: this adapter executes only quote objects it created and
-validated. Returned quote, step, transaction, and currency data are immutable snapshots.
+The adapter never signs or automatically resubmits. Provider-returned calldata needs wallet-side
+validation; quoted amounts alone do not prove a transaction's spending bound.
 
-## `resumableRelayProtocol`
+Optional `url` and `fetch` override the endpoint/transport. `useDepositAddress: true` requests a
+strict single-use deposit address, retaining exact output and the configured refund account.
+Unsupported origins fail without falling back to an open address. Validate deposit transfers
+and independently verify destination completion.
 
-Uses Relay v2 quoting with the resumable funding contract. Supply `guarantees(quote, request)`
-to validate and return `{ maxAmountIn, fees, expiresAt }`, `submit(quote, request)` to sign and
-submit, and `status(operation, { signal })` to verify provider state. The adapter provides exact
-`amountOut` and `minAmountOut` from the validated response.
-
-The guarantees callback must bound source debits and every gas/approval cost. The status callback
-must support recovery via `operation.quote.reference` even if the submission reference was never
-saved. These callbacks are application-owned; the adapter never signs or automatically resubmits.
-
-Also exported: `resumableRelayProtocol` and `ResumableRelayProtocolOptions`.
-
-The subpath exports `RelayApiQuote`, `RelayProtocolOptions`, and `relayProtocol`.
+Exports: `relayProtocol`, `RelayProtocolOptions`, and `RelayApiQuote`.

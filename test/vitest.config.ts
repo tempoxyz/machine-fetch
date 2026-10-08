@@ -3,6 +3,7 @@ import { defineConfig } from 'vitest/config'
 
 const source = (path: string) => fileURLToPath(new URL(`../src/${path}`, import.meta.url))
 const alias = {
+  'machine-fetch/interfaces/evm': source('interfaces/evm.ts'),
   'machine-fetch/interfaces': source('interfaces/index.ts'),
   'machine-fetch/presets': source('presets.ts'),
   'machine-fetch/adapters/mppx': source('adapters/mppx.ts'),

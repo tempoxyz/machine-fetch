@@ -7,7 +7,8 @@ import { base, tempo } from 'viem/chains'
 import { usdc } from 'viem/tokens'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { tempoOusdToBaseUsdc } from '../../examples/tempo-base-relay.js'
-import type { RelayRequest } from '../interfaces/index.js'
+import { fundingState } from '../../test/cross-chain.js'
+import type { CrossChainRequest } from '../interfaces/route.js'
 
 import { mppxFetch } from './mppx.js'
 
@@ -146,7 +147,7 @@ describe('Mppx live HTTP integration', () => {
     })
     const requirements: string[] = []
     const fundExactOutput = vi.fn<
-      (request: RelayRequest) => Promise<{ amountIn: bigint; reference: string }>
+      (request: CrossChainRequest) => Promise<{ amountIn: bigint; reference: string }>
     >(async (request) => {
       steps.push('relay')
       expect(request).toMatchObject({
@@ -164,14 +165,21 @@ describe('Mppx live HTTP integration', () => {
       return { amountIn: 101n, reference: 'base-fill-1' }
     })
     const source = tempoOusdToBaseUsdc({
+      ...fundingState(),
       relay: {
         name: 'tempo-base-relay',
+        status: () => ({ status: 'completed' }),
         quote: (_request) => ({
+          maxAmountIn: 101n,
+          amountOut: _request.amountOut,
+          minAmountOut: _request.amountOut,
+          fees: [],
+          expiresAt: _request.deadline,
           amountIn: 101n,
 
           reference: 'quote-1',
         }),
-        execute: async ({ request }) => ({
+        submit: async ({ request }) => ({
           reference: (await fundExactOutput(request)).reference,
           status: 'confirmed',
         }),

@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
-import type { RelayRequest, RelayRoute } from 'machine-fetch/interfaces'
+import type { CrossChainRequest, CrossChainRoute } from 'machine-fetch/interfaces/evm'
 
 import { erc20Abi } from 'viem'
 import { Actions, Addresses } from 'viem/tempo'
 import type { Localnet } from './setup.js'
 
 /** Local inventory relay: real source deposit and destination transfer, with an explicit 1:1 test rate. */
-export function inventoryRelay(local: Localnet): RelayRoute {
-  const validate = (request: RelayRequest) => {
+export function inventoryRelay(local: Localnet): CrossChainRoute {
+  const validate = (request: CrossChainRequest) => {
     request.signal.throwIfAborted()
     assert.equal(request.from.chainId, local.tempoChain.id)
     assert.equal(request.to.chainId, local.evmChain.id)
@@ -18,14 +18,29 @@ export function inventoryRelay(local: Localnet): RelayRoute {
     assert(request.amountOut > 0n && request.amountOut <= 500_000n)
     assert(Math.floor(Date.now() / 1000) < request.deadline)
   }
+  const submitted = new Map<string, `0x${string}`>()
   return {
+    async status(operation) {
+      const hash = operation.reference ?? submitted.get(operation.id)
+      if (!hash) return { status: 'actionRequired' }
+      const receipt = await local.evmPublic.getTransactionReceipt({ hash: hash as `0x${string}` })
+      return { status: receipt.status === 'success' ? 'completed' : 'actionRequired' }
+    },
     name: 'local-inventory',
     async quote(request) {
       validate(request)
       assert((await local.balance(local.usdc, local.maker.address)) >= request.amountOut)
-      return { amountIn: request.amountOut, expiresAt: request.deadline, reference: request.id }
+      return {
+        maxAmountIn: request.amountOut,
+        amountOut: request.amountOut,
+        minAmountOut: request.amountOut,
+        fees: [],
+        amountIn: request.amountOut,
+        expiresAt: request.deadline,
+        reference: request.id,
+      }
     },
-    async execute({ request, quote }) {
+    async submit({ request, quote }) {
       validate(request)
       assert.equal(quote.amountIn, request.amountOut)
       assert.equal(quote.reference, request.id)
@@ -46,7 +61,8 @@ export function inventoryRelay(local: Localnet): RelayRoute {
       })
       assert.equal((await local.evmPublic.waitForTransactionReceipt({ hash })).status, 'success')
       console.log('Local relay: source deposit and destination release confirmed.')
-      return { status: 'confirmed', reference: hash }
+      submitted.set(request.id, hash)
+      return { reference: hash }
     },
   }
 }

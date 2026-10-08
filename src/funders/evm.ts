@@ -3,18 +3,10 @@ import { readContract } from 'viem/actions'
 import { defineToken, type Token } from 'viem/tokens'
 import { mapConcurrent } from '../core/concurrent.js'
 import { FundingError, InsufficientFundsError, NoRouteError } from '../core/errors.js'
-import type {
-  EvmClient,
-  EvmFundOptions,
-  EvmQuote,
-  EvmQuoteRequest,
-  EvmRoute,
-  EvmToken,
-  FundContext,
-  Funder,
-  PaymentPreparation,
-  PaymentRequirement,
-} from '../interfaces/index.js'
+import type { EvmClient, EvmFundOptions, EvmToken } from '../interfaces/evm.js'
+import type { FundContext, Funder, PaymentPreparation } from '../interfaces/funder.js'
+import type { PaymentRequirement } from '../interfaces/payment.js'
+import type { EvmQuote, EvmQuoteRequest, EvmRoute } from '../interfaces/route.js'
 
 const defaultConcurrency = 4
 const defaultTimeoutMs = 10_000

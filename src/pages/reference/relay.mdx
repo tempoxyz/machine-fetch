@@ -1,112 +1,64 @@
 ---
-description: "Fund exact cross-chain payment shortfalls through explicit routes with isolated quotes and safe reconciliation."
+description: "Fund exact cross-chain shortfalls with durable operation recovery."
 showSearch: false
 ---
 
 # `machine-fetch/funders/cross-chain` [Fund cross-chain payments through trusted routes]
 
-## `relayFund`
-
-Creates a funder that obtains an exact destination shortfall through explicitly configured relay routes.
+## `crossChainFund`
 
 ```ts
-import { relayFund } from 'machine-fetch/funders/cross-chain'
+import { crossChainFund } from 'machine-fetch/funders/cross-chain'
 import { baseUsdc, tempoOusd } from 'machine-fetch/presets'
 
-const source = relayFund({
+const funding = crossChainFund({
   from: tempoOusd({ account: tempoAccount.address, asset: ousd }),
   to: baseUsdc(baseAccount.address),
-  routes: [route], // [!code hl:start]
-  balance,
-  // [!code hl:end]
+  routes: [route],
+  balance: readDestinationBalance,
+  operations: durableStore,
+  id: () => persistedPaymentAttemptId,
 })
 ```
 
-### Options
+All routes use `quote → submit → status`. The funder independently quotes the destination shortfall,
+selects the cheapest valid quote, atomically saves the operation, submits once, polls completion,
+and verifies destination balance. Quote failures are isolated; submission failures never trigger
+a fallback route. Defaults: four concurrent quotes, ten-second quote timeout, one-second polling.
+
+## Operations and recovery
+
+The required store exposes `get(id)`, atomic insert-if-absent `claim(operation)`, and
+`setReference(id, reference)`. Claims must survive restarts; references cannot be overwritten with
+different values. Restore bigint fields when deserializing. Never persist keys or credentials.
+
+Use a unique persisted ID for each purchase, even when payment terms match. Retrying the same ID
+checks the saved operation before quoting or submitting. Status must recover from the saved ID
+and quote even when the submission response was lost.
 
 ```ts
-type RelayFundOptions = Readonly<{
-  from: EvmAccount
-  to: EvmAccount
-  routes: readonly (RelayRoute | AnyResumableRelayRoute)[]
-  balance(account: EvmAccount): MaybePromise<bigint>
-  id?(requirementKey: string): string
-  concurrency?: number       // default 4
-  timeoutMs?: number         // default 10000
-  operations?: RelayOperationStore
-  pollIntervalMs?: number    // default 1000
-}>
+const receipt = await funding.recover(savedOperationId, { signal, deadlineSeconds: 30 })
 ```
 
-The funder reads destination balance first and quotes only the shortfall. Every configured
-route gets an independent, frozen exact-output request. Quote errors, invalid results, expiry, and
-timeouts are isolated. At most `concurrency` calls run at once. The cheapest live quote
-executes once.
+`recover` only polls status and checks balance. It does not create a payment credential.
+`CrossChainRecoveryError.operationId` identifies an ambiguous operation requiring reconciliation.
+Do not delete it or create a new ID to retry an uncertain submission.
 
-After route confirmation, machine-fetch independently verifies destination balance. Execution
-never falls through to another route.
+## Quotes and spending limits
 
-## `RelayRoute`
+Import `CrossChainRoute`, `CrossChainQuote`, `CrossChainFundOptions`, and other EVM/cross-chain
+contracts from `machine-fetch/interfaces/evm`.
 
-```ts
-type RelayRoute = Readonly<{
-  name: string
-  quote(request: RelayRequest): MaybePromise<RelayQuote>
-  execute(request: RelayExec): MaybePromise<RelayResult>
-}>
-```
+Bounded quotes require `amountIn`, `amountOut`, `minAmountOut`, `maxAmountIn`, `expiresAt`,
+`reference`, and complete `fees`, including gas/approval costs. Routes validate executable bounds.
+A route with `executionMode: 'provider-managed'` can provide estimates without input/fee maxima,
+but is ineligible when `maxFundingSpend` is configured.
 
-`RelayRequest` includes frozen `from` and `to` accounts, exact `amountOut`, policy slippage,
-deadline, abort signal, and stable operation ID. A quote contains a positive `amountIn`, non-empty
-reference, and optional live expiry; machine-fetch binds it to the route and request that created it.
+`maxFundingSpend` supplies per-operation atomic limits for each spent asset, including gas.
+It is independent of `maxPayment` and is not a cumulative wallet budget.
 
-```ts
-type RelayResult = Readonly<{
-  reference: string
-  status: 'confirmed'
-  amountIn?: bigint
-  amountOut?: bigint
-}>
-```
+## Explicit replenishment
 
-## Reconciliation
-
-If execution throws, confirmation is invalid, or the final balance read fails, machine-fetch throws `RelayReconciliationError`. It preserves the underlying `cause`; persist and reconcile its `operationId` before retrying. Use `id` to connect operations to durable application state.
-
-## Resumable routes
-
-`GuaranteedResumableRelayRoute` separates `submit` from `status`. Its quotes additionally require
-`amountOut`, `minAmountOut`, `maxAmountIn`, `expiresAt`, and complete `fees`, including gas and
-approval costs. Minimum delivery must cover the shortfall; maximum input must respect slippage.
-
-Configure both `operations` and a stable `id` callback. The durable store exposes `get`, atomic
-insert-if-absent `claim`, and `setReference`. An operation is saved before submission. Retrying its
-ID checks status without submitting again, including when the provider accepted a transfer but
-the submission response was lost. A status callback must recover from that saved identity.
-
-Only `completed` followed by a sufficient destination balance permits payment. `refunded` and
-`actionRequired` require reconciliation; `pending` is polled until deadline or cancellation.
-Local claims do not guarantee exactly-once execution by arbitrary providers.
-
-An explicitly `provider-managed` resumable route may omit strict `maxAmountIn` and fee guarantees.
-It remains exact-output, durable, status-reconciled, and balance-verified, but is eligible only when
-`maxFundingSpend` is absent. Terminal status can report actual input and output amounts.
-
-`policy.maxFundingSpend` supplies per-operation `{ network, asset, amount }` limits in atomic
-units, independent of `maxPayment`. Every debited asset, including gas, needs a ceiling. Legacy
-quotes without complete accounting cannot satisfy this policy. The existing EVM and Tempo DEX
-funders reject it; custom funders must declare and implement `supportsFundingSpend`.
-
-The funder also exposes `ensureBalance({ minimum, target, operationId, policy?, signal? })` for
-explicit top-ups of its configured destination. It checks existing operations first and otherwise
-funds to `target` only below `minimum`. Scheduling, durable storage, and wallet coordination belong
-to the application. Reuse an operation ID for recovery only.
-
-## Additional exports
-
-`RelayFunder`, `EnsureBalanceOptions`, `GuaranteedRelayQuote`, `ProviderManagedRelayQuote`,
-`GuaranteedResumableRelayRoute`, `ProviderManagedRelayRoute`, `RelayFee`, `RelayOperation`,
-`RelayOperationStore`, `RelayStatus`, `ResumableRelayOperation`, `GuaranteedResumableRelayRoute`, and
-`AnyResumableRelayRoute`.
-
-The subpath exports `RelayRequest`, `RelayQuote`, `RelayExec`, `RelayResult`, `RelayRoute`, and `RelayFundOptions`.
+`ensureBalance({ minimum, target, operationId, policy?, signal? })` checks existing operations
+first and otherwise funds to `target` only below `minimum`. Each new top-up needs a new ID.
+Scheduling and coordination across separate operations belong to the application.

@@ -1,10 +1,6 @@
-import type {
-  Funder,
-  FundingReceipt,
-  MaybePromise,
-  PaymentPolicy,
-  PaymentPreparation,
-} from './index.js'
+import type { MaybePromise } from './common.js'
+import type { Funder, FundingReceipt, PaymentPreparation } from './funder.js'
+import type { PaymentPolicy } from './policy.js'
 
 /** A chain-agnostic payment challenge selected by a protocol client. */
 export type PaymentRequirement = Readonly<{

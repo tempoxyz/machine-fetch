@@ -11,7 +11,8 @@
       "machine-fetch/funders/cross-chain": ["../src/funders/cross-chain.ts"],
       "machine-fetch/funders/tempo": ["../src/funders/tempo.ts"],
       "machine-fetch/routes/privy": ["../src/routes/privy.ts"],
-      "machine-fetch/routes/relay-protocol": ["../src/routes/relay-protocol.ts"]
+      "machine-fetch/routes/relay-protocol": ["../src/routes/relay-protocol.ts"],
+      "machine-fetch/interfaces/evm": ["../src/interfaces/evm.ts"]
     },
     "skipLibCheck": true,
     "types": ["node"]

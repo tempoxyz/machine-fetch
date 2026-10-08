@@ -2,7 +2,7 @@ import { Challenge, Credential, Method, z } from 'mppx'
 import { Mppx } from 'mppx/client'
 import { Types as X402 } from 'mppx/x402'
 import { describe, expect, test, vi } from 'vitest'
-import { PaymentPolicyError, RelayReconciliationError } from '../core/errors.js'
+import { CrossChainRecoveryError, PaymentPolicyError } from '../core/errors.js'
 import { extension, fromMppx, mppxFetch, mppxRequirement } from './mppx.js'
 
 const paymentMethod = Method.toClient(
@@ -153,7 +153,7 @@ describe('fromMppx', () => {
 
   test.each([
     new PaymentPolicyError('blocked by policy'),
-    new RelayReconciliationError('operation-1'),
+    new CrossChainRecoveryError('operation-1'),
   ])('preserves typed preparation failure %#', async (failure) => {
     const createCredential = vi.fn(paymentMethod.createCredential)
     const paymentChallenge = challenge()

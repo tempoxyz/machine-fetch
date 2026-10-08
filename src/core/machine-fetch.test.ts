@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from 'vitest'
 import { machineFetch, plan, runPlan } from '../index.js'
-import type { PaymentClient, PaymentRequirement } from '../interfaces/index.js'
+import type { PaymentClient, PaymentRequirement } from '../interfaces/payment.js'
 import { PaymentPolicyError } from './errors.js'
 import { resolvePolicy } from './policy.js'
 

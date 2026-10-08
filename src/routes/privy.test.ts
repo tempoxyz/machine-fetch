@@ -1,21 +1,19 @@
 import type { Address } from 'viem'
 import { defineToken } from 'viem/tokens'
 import { describe, expect, test, vi } from 'vitest'
-import { relayFund } from '../funders/cross-chain.js'
+import { fundingState } from '../../test/cross-chain.js'
+import { crossChainFund } from '../funders/cross-chain.js'
 
 import { evmFund } from '../funders/evm.js'
+import type { EvmClient } from '../interfaces/evm.js'
+import type { FundContext } from '../interfaces/funder.js'
 import type {
-  EvmClient,
-  EvmExec,
-  EvmQuoteRequest,
-  FundContext,
-  PaymentRequirement,
-  ProviderManagedRelayQuote,
-  RelayOperation,
-  RelayOperationStore,
-  RelayRequest,
-  ResumableRelayOperation,
-} from '../interfaces/index.js'
+  CrossChainOperation,
+  CrossChainOperationStore,
+  EstimatedCrossChainQuote,
+} from '../interfaces/operation.js'
+import type { PaymentRequirement } from '../interfaces/payment.js'
+import type { CrossChainRequest, EvmExec, EvmQuoteRequest } from '../interfaces/route.js'
 import { baseUsdc, tempoOusd } from '../presets.js'
 import {
   type PrivyAction,
@@ -110,7 +108,7 @@ function execRequest(overrides: Partial<EvmExec> = {}): EvmExec {
   }
 }
 
-function relayRequest(overrides: Partial<RelayRequest> = {}): RelayRequest {
+function relayRequest(overrides: Partial<CrossChainRequest> = {}): CrossChainRequest {
   const from = tempoOusd({ account: walletAddress, asset: inputAddress })
   const to = baseUsdc(walletAddress)
   return {
@@ -354,8 +352,8 @@ describe('privyRoute', () => {
         output_token: to.asset,
       })
     })
-    const entries = new Map<string, ResumableRelayOperation>()
-    const operations: RelayOperationStore<ResumableRelayOperation> = {
+    const entries = new Map<string, CrossChainOperation>()
+    const operations: CrossChainOperationStore<CrossChainOperation> = {
       get: (id) => entries.get(id),
       claim: (operation) => {
         if (entries.has(operation.id)) return false
@@ -363,11 +361,12 @@ describe('privyRoute', () => {
         return true
       },
       setReference: (id, reference) => {
-        entries.set(id, { ...(entries.get(id) as ResumableRelayOperation), reference })
+        entries.set(id, { ...(entries.get(id) as CrossChainOperation), reference })
       },
     }
     const route = privyRoute({ client: privy.client, wallet })
-    const funder = relayFund({
+    const funder = crossChainFund({
+      ...fundingState(),
       from,
       to,
       routes: [route],
@@ -398,7 +397,8 @@ describe('privyRoute', () => {
     )
 
     await expect(
-      relayFund({
+      crossChainFund({
+        ...fundingState(),
         from,
         to,
         routes: [route],
@@ -480,7 +480,7 @@ describe('privyRoute', () => {
     const route = privyRoute({ client: privy.client, wallet })
     const relayQuote = await route.quote(request)
     const { signal: _signal, ...savedRequest } = request
-    const operation: RelayOperation<ProviderManagedRelayQuote> = {
+    const operation: CrossChainOperation<EstimatedCrossChainQuote> = {
       id: request.id,
       route: route.name,
       requirementKey: 'key',

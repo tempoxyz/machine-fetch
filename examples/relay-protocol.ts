@@ -1,4 +1,5 @@
-import { relayFund } from 'machine-fetch/funders/cross-chain'
+import { crossChainFund } from 'machine-fetch/funders/cross-chain'
+import type { CrossChainFundOptions } from 'machine-fetch/interfaces/evm'
 import { baseUsdc, tempoOusd } from 'machine-fetch/presets'
 import { type RelayProtocolOptions, relayProtocol } from 'machine-fetch/routes/relay-protocol'
 import { type Address, getAddress } from 'viem'
@@ -8,15 +9,19 @@ export function relayProtocolFunder(
   options: Readonly<{
     account: Address
     ousd: Address
-    execute: RelayProtocolOptions['execute']
+    route: RelayProtocolOptions
+    id: CrossChainFundOptions['id']
+    operations: CrossChainFundOptions['operations']
     readBaseUsdcBalance(): Promise<bigint>
   }>,
 ) {
   const account = getAddress(options.account)
-  return relayFund({
+  return crossChainFund({
+    id: options.id,
+    operations: options.operations,
     from: tempoOusd({ account, asset: getAddress(options.ousd) }),
     to: baseUsdc(account),
-    routes: [relayProtocol({ execute: options.execute })],
+    routes: [relayProtocol(options.route)],
     balance: options.readBaseUsdcBalance,
   })
 }

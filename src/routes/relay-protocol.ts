@@ -2,11 +2,11 @@ import { FundingError } from '../core/errors.js'
 import { immutableSnapshot } from '../core/immutable.js'
 import type { MaybePromise } from '../interfaces/common.js'
 import type {
-  GuaranteedRelayQuote,
-  GuaranteedResumableRelayRoute,
-  RelayOperation,
+  BoundedCrossChainQuote,
+  BoundedCrossChainRoute,
+  CrossChainOperation,
 } from '../interfaces/operation.js'
-import type { RelayQuote, RelayRequest, RelayRoute } from '../interfaces/route.js'
+import type { CrossChainQuoteBase, CrossChainRequest } from '../interfaces/route.js'
 
 /** Transaction fields returned in a Relay Protocol step. Execution must validate them before use. */
 type RelayTx = Readonly<Record<string, unknown>> &
@@ -53,41 +53,31 @@ type RelayProtocolCurrencyAmount = Readonly<{
   currency?: Readonly<{ address?: string; chainId?: number }>
 }>
 
-/** Configuration for the explicitly trusted Relay Protocol route. */
-export type RelayProtocolOptions = Readonly<{
-  /** Executes every step and waits for Relay to report terminal success. */
-  execute(
-    quote: RelayApiQuote,
-    context: Readonly<{ request: RelayRequest; signal: AbortSignal }>,
-  ): MaybePromise<Readonly<{ reference?: string; status: 'confirmed' }>>
+/** Provider endpoint and quote settings. */
+type RelayQuoteOptions = Readonly<{
   /** Relay API base URL. @default https://api.relay.link */
   url?: string
   /** Fetch implementation override. @default globalThis.fetch */
   fetch?: typeof globalThis.fetch
-  /** Request a single-use strict deposit address. Unsupported origin chains reject the quote. */
+  /** Request a strict single-use deposit address; unsupported origins reject the quote. */
   useDepositAddress?: boolean
 }>
 
 /** Wallet-owned spending bounds and recoverable execution for Relay Protocol. */
-export type ResumableRelayProtocolOptions = Pick<
-  RelayProtocolOptions,
-  'fetch' | 'url' | 'useDepositAddress'
-> &
+export type RelayProtocolOptions = RelayQuoteOptions &
   Readonly<{
     /** Validate executable source debits, gas maxima, and quote validity before submission. */
     guarantees(
       quote: RelayApiQuote,
-      request: RelayRequest,
-    ): MaybePromise<Pick<GuaranteedRelayQuote, 'maxAmountIn' | 'fees' | 'expiresAt'>>
-    submit(quote: RelayApiQuote, request: RelayRequest): MaybePromise<{ reference: string }>
+      request: CrossChainRequest,
+    ): MaybePromise<Pick<BoundedCrossChainQuote, 'maxAmountIn' | 'fees' | 'expiresAt'>>
+    submit(quote: RelayApiQuote, request: CrossChainRequest): MaybePromise<{ reference: string }>
     /** Recover via operation.quote.reference even when no submission reference was saved. */
-    status: GuaranteedResumableRelayRoute['status']
+    status: BoundedCrossChainRoute['status']
   }>
 
 /** Creates a resumable Relay route with application-supplied signing and status lookup. */
-export function resumableRelayProtocol(
-  options: ResumableRelayProtocolOptions,
-): GuaranteedResumableRelayRoute {
+export function relayProtocol(options: RelayProtocolOptions): BoundedCrossChainRoute {
   return Object.freeze({
     name: 'relay-protocol',
     async quote(request) {
@@ -107,50 +97,16 @@ export function resumableRelayProtocol(
       validateProviderQuote(providerQuote, request)
       return options.submit(providerQuote, request)
     },
-    status(operation: RelayOperation, context) {
+    status(operation: CrossChainOperation<BoundedCrossChainQuote>, context) {
       return options.status(operation, context)
     },
   })
 }
 
-/**
- * Creates the Relay Protocol route for `relayFund`.
- *
- * This adapter fetches and validates exact-output quotes. The required `execute`
- * callback keeps wallet and service trust, signing, and terminal status confirmation explicit.
- */
-export function relayProtocol(options: RelayProtocolOptions): RelayRoute {
-  const providerQuotes = new WeakMap<RelayQuote, RelayApiQuote>()
-  return Object.freeze({
-    name: 'relay-protocol',
-    async quote(request) {
-      const quote = await fetchRelayQuote(options, request)
-      providerQuotes.set(quote, quote.data as RelayApiQuote)
-      return quote
-    },
-    async execute({ quote, request }) {
-      const providerQuote = providerQuotes.get(quote)
-      if (!providerQuote)
-        throw new FundingError('Relay Protocol can execute only quotes created by this route')
-      if (request.signal.aborted) throw new FundingError('Relay Protocol execution was aborted')
-      const result = await options.execute(
-        providerQuote,
-        Object.freeze({ request, signal: request.signal }),
-      )
-      if (result.status !== 'confirmed')
-        throw new FundingError('Relay Protocol execution did not reach terminal success')
-      return Object.freeze({
-        reference: result.reference ?? quote.reference,
-        status: 'confirmed' as const,
-      })
-    },
-  })
-}
-
 async function fetchRelayQuote(
-  options: Pick<RelayProtocolOptions, 'fetch' | 'url' | 'useDepositAddress'>,
-  request: RelayRequest,
-): Promise<RelayQuote> {
+  options: RelayQuoteOptions,
+  request: CrossChainRequest,
+): Promise<CrossChainQuoteBase> {
   const fetchQuote = options.fetch ?? globalThis.fetch
   const url = (options.url ?? 'https://api.relay.link').replace(/\/$/, '')
   const response = await fetchQuote(`${url}/quote/v2`, {
@@ -187,7 +143,7 @@ async function fetchRelayQuote(
   })
 }
 
-function validateProviderQuote(quote: RelayApiQuote, request: RelayRequest): bigint {
+function validateProviderQuote(quote: RelayApiQuote, request: CrossChainRequest): bigint {
   const input = quote.details?.currencyIn
   const output = quote.details?.currencyOut
   if (!input?.currency || !output?.currency)

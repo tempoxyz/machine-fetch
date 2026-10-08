@@ -1,13 +1,11 @@
+import type { Funder, PaymentPlan, PaymentPreparation } from '../interfaces/funder.js'
 import type {
   BeforePayment,
-  Funder,
   MachineFetchEvent,
   MachineFetchOptions,
-  PaymentPlan,
-  PaymentPolicy,
-  PaymentPreparation,
   PaymentRequirement,
-} from '../interfaces/index.js'
+} from '../interfaces/payment.js'
+import type { PaymentPolicy } from '../interfaces/policy.js'
 import { PaymentPolicyError } from './errors.js'
 import { immutableSnapshot } from './immutable.js'
 import { assertRequirement, resolvePolicy } from './policy.js'

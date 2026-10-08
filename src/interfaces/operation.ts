@@ -1,35 +1,37 @@
-import type { FundingSpend, MaybePromise, RelayExec, RelayQuote, RelayRequest } from './index.js'
+import type { MaybePromise } from './common.js'
+import type { FundingSpend } from './policy.js'
+import type { CrossChainQuoteBase, CrossChainRequest, CrossChainSubmission } from './route.js'
 
 /** A fee maximum; included fees are already covered by maxAmountIn. */
-export type RelayFee = FundingSpend &
+export type CrossChainFee = FundingSpend &
   Readonly<{
     kind: 'provider' | 'gas'
     includedInAmountIn: boolean
   }>
 
 /** Executable delivery and spending guarantees, validated by the trusted route. */
-export type GuaranteedRelayQuote = RelayQuote &
+export type BoundedCrossChainQuote = CrossChainQuoteBase &
   Readonly<{
     amountOut: bigint
     minAmountOut: bigint
     maxAmountIn: bigint
     expiresAt: number
     /** Complete maximum fees, including source gas and approval transactions. */
-    fees: readonly RelayFee[]
+    fees: readonly CrossChainFee[]
   }>
 
 /** Durable identity and immutable funding intent saved before any submission. */
-export type RelayOperation<quote extends RelayQuote = GuaranteedRelayQuote> = Readonly<{
+export type CrossChainOperation<quote extends CrossChainQuoteBase = CrossChainQuote> = Readonly<{
   id: string
   route: string
   requirementKey: string
-  request: Omit<RelayRequest, 'signal'>
+  request: Omit<CrossChainRequest, 'signal'>
   quote: quote
   reference?: string
 }>
 
 /** Application-owned durable storage; claim must atomically insert only when absent. */
-export type RelayOperationStore<operation extends ResumableRelayOperation = RelayOperation> =
+export type CrossChainOperationStore<operation extends CrossChainOperation = CrossChainOperation> =
   Readonly<{
     get(id: string): MaybePromise<operation | undefined>
     claim(operation: operation): MaybePromise<boolean>
@@ -38,7 +40,7 @@ export type RelayOperationStore<operation extends ResumableRelayOperation = Rela
   }>
 
 /** Provider state; only completed permits payment credential creation. */
-export type RelayStatus = Readonly<{
+export type CrossChainStatus = Readonly<{
   status: 'pending' | 'completed' | 'refunded' | 'actionRequired'
   /** Actual source spend when the provider reports it after completion. */
   amountIn?: bigint
@@ -47,7 +49,7 @@ export type RelayStatus = Readonly<{
 }>
 
 /** Estimate-only quote for providers that bind slippage during their own execution. */
-export type ProviderManagedRelayQuote = RelayQuote &
+export type EstimatedCrossChainQuote = CrossChainQuoteBase &
   Readonly<{
     amountOut: bigint
     minAmountOut: bigint
@@ -55,40 +57,37 @@ export type ProviderManagedRelayQuote = RelayQuote &
   }>
 
 /** Quote persisted for resumable strict or provider-managed execution. */
-export type ResumableRelayQuote = GuaranteedRelayQuote | ProviderManagedRelayQuote
-
-/** Durable strict or provider-managed operation used by shared storage. */
-export type ResumableRelayOperation = RelayOperation<ResumableRelayQuote>
+export type CrossChainQuote = BoundedCrossChainQuote | EstimatedCrossChainQuote
 
 /** Strict resumable route whose status lookup also works after an ambiguous submit. */
-export type GuaranteedResumableRelayRoute = Readonly<{
+export type BoundedCrossChainRoute = Readonly<{
   name: string
   executionMode?: 'bounded'
-  quote(request: RelayRequest): MaybePromise<GuaranteedRelayQuote>
+  quote(request: CrossChainRequest): MaybePromise<BoundedCrossChainQuote>
   /** Use request.id for provider idempotency and recovery, before broadcasting. */
   submit(
-    input: RelayExec & Readonly<{ quote: GuaranteedRelayQuote }>,
+    input: CrossChainSubmission & Readonly<{ quote: BoundedCrossChainQuote }>,
   ): MaybePromise<{ reference: string }>
   /** Recover using operation.id/quote when submit returned no reference; never resubmit. */
   status(
-    operation: RelayOperation,
+    operation: CrossChainOperation<BoundedCrossChainQuote>,
     context: Readonly<{ signal: AbortSignal }>,
-  ): MaybePromise<RelayStatus>
+  ): MaybePromise<CrossChainStatus>
 }>
 
 /** Resumable route whose provider manages execution slippage without a hard input cap. */
-export type ProviderManagedRelayRoute = Readonly<{
+export type EstimatedCrossChainRoute = Readonly<{
   name: string
   executionMode: 'provider-managed'
-  quote(request: RelayRequest): MaybePromise<ProviderManagedRelayQuote>
+  quote(request: CrossChainRequest): MaybePromise<EstimatedCrossChainQuote>
   submit(
-    input: RelayExec & Readonly<{ quote: ProviderManagedRelayQuote }>,
+    input: CrossChainSubmission & Readonly<{ quote: EstimatedCrossChainQuote }>,
   ): MaybePromise<{ reference: string }>
   status(
-    operation: RelayOperation<ProviderManagedRelayQuote>,
+    operation: CrossChainOperation<EstimatedCrossChainQuote>,
     context: Readonly<{ signal: AbortSignal }>,
-  ): MaybePromise<RelayStatus>
+  ): MaybePromise<CrossChainStatus>
 }>
 
 /** Strict or explicitly estimate-only resumable relay integration. */
-export type AnyResumableRelayRoute = GuaranteedResumableRelayRoute | ProviderManagedRelayRoute
+export type CrossChainRoute = BoundedCrossChainRoute | EstimatedCrossChainRoute
