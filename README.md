@@ -106,6 +106,17 @@ cross-chain funding, and error handling. See the [API reference](./docs/API.md) 
 
 Run all four locally with Docker Compose: `pnpm test:e2e`. See [setup](./examples/README.md).
 
+## Development
+
+Run `pnpm check`, `pnpm test`, and `pnpm build`. Tests are colocated with implementations;
+Vitest projects separate unit, local HTTP integration, fixture, and verification tests.
+Use `pnpm test:integration` or `pnpm test:verification` for a partial run.
+
+Shared contracts live in `src/interfaces/`; implementations live in `src/core/`,
+`src/adapters/`, `src/funders/`, and `src/routes/`. Public package imports stay stable.
+See the [opt-in mainnet verification guide](./scripts/verify/README.md) for the resumable
+matrix runner, wallet registry, and spending cap.
+
 ## License
 
 [MIT](./LICENSE)

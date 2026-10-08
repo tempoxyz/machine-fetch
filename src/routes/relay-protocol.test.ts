@@ -1,8 +1,9 @@
 import type { Address } from 'viem'
 import { describe, expect, test, vi } from 'vitest'
-import { FundingError } from '../errors.js'
+import { FundingError } from '../core/errors.js'
+import type { RelayRequest } from '../interfaces/index.js'
+
 import { baseUsdc, tempoOusd } from '../presets.js'
-import type { RelayRequest } from '../relay.js'
 import {
   type RelayApiQuote,
   type RelayProtocolOptions,
@@ -47,6 +48,29 @@ function response(quote: RelayApiQuote, status = 200): Response {
 }
 
 describe('relayProtocol', () => {
+  test.each([false, true])(
+    'requests strict deposit addresses only when enabled: %s',
+    async (resumable) => {
+      const fetchQuote = vi.fn<typeof fetch>(() => Promise.resolve(response(providerQuote())))
+      const options = { fetch: fetchQuote, useDepositAddress: true }
+      const route = resumable
+        ? resumableRelayProtocol({
+            ...options,
+            guarantees: () => ({ maxAmountIn: 105n, fees: [], expiresAt: request.deadline }),
+            submit: () => ({ reference: 'saved' }),
+            status: () => ({ status: 'completed' }),
+          })
+        : relayProtocol({ ...options, execute: () => ({ status: 'confirmed' }) })
+      await route.quote(request)
+      expect(JSON.parse(fetchQuote.mock.calls[0]?.[1]?.body as string)).toMatchObject({
+        useDepositAddress: true,
+        strict: true,
+        tradeType: 'EXACT_OUTPUT',
+        includeProtocolData: true,
+        refundTo: account,
+      })
+    },
+  )
   test('provides persistent Relay quotes and delegates recoverable submission and status', async () => {
     const submit = vi.fn(() => ({ reference: 'transfer' }))
     const status = vi.fn(() => ({ status: 'completed' as const }))

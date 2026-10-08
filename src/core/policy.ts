@@ -1,6 +1,10 @@
+import type {
+  PaymentPolicy,
+  PaymentRequirement,
+  ResolvedPaymentPolicy,
+} from '../interfaces/index.js'
 import { PaymentPolicyError } from './errors.js'
 import { immutableSnapshot } from './immutable.js'
-import type { PaymentPolicy, PaymentRequirement, ResolvedPaymentPolicy } from './types.js'
 
 const defaults = {
   sameCurrencyOnly: true,

@@ -1,12 +1,12 @@
 import { describe, expect, test, vi } from 'vitest'
-import { PaymentPolicyError } from './errors.js'
 import {
   machineFetch,
   type PaymentClient,
   type PaymentRequirement,
   plan,
   runPlan,
-} from './index.js'
+} from '../index.js'
+import { PaymentPolicyError } from './errors.js'
 import { resolvePolicy } from './policy.js'
 
 const requirement: PaymentRequirement = {

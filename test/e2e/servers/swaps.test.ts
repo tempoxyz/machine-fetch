@@ -1,6 +1,6 @@
 import { x402Client } from '@x402/core/client'
 import { ExactEvmScheme } from '@x402/evm/exact/client'
-import { tempo as tempoMethod } from 'mppx/client'
+import { evm as evmMethod, tempo as tempoMethod } from 'mppx/client'
 import { createWalletClient, decodeFunctionData, getAddress, http, parseAbi } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { simulateContract, waitForTransactionReceipt, writeContract } from 'viem/actions'
@@ -8,11 +8,11 @@ import { base } from 'viem/chains'
 import { usdc } from 'viem/tokens'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { uniswap } from '../../../examples/swap-x402/uniswap.js'
-import { PaymentPolicyError } from '../../../src/errors.js'
-import type { EvmExec } from '../../../src/evm.js'
-import { mppxFetch } from '../../../src/mppx.js'
-import { tempoDex } from '../../../src/routes/tempo.js'
-import { x402Fetch } from '../../../src/x402.js'
+import { mppxFetch } from '../../../src/adapters/mppx.js'
+import { x402Fetch } from '../../../src/adapters/x402.js'
+import { PaymentPolicyError } from '../../../src/core/errors.js'
+import { tempoDex } from '../../../src/funders/tempo.js'
+import type { EvmExec } from '../../../src/interfaces/index.js'
 import { withServer } from './runtime.js'
 import { tempoServer } from './tempo-server.js'
 import { x402Server } from './x402-server.js'
@@ -61,6 +61,47 @@ afterEach(() => {
 })
 
 describe('runnable paid servers', () => {
+  test('persists submitted hash even when receipt waiting fails', async () => {
+    vi.mocked(waitForTransactionReceipt).mockRejectedValue(new Error('receipt unavailable'))
+    const onSubmitted = vi.fn()
+    const onSettlement = vi.fn()
+    const payer = privateKeyToAccount(generatePrivateKey())
+    const client = new x402Client().register(`eip155:${base.id}`, new ExactEvmScheme(payer))
+    const paid = x402Fetch(client, { policy: { maxPayment: 250_000n } })
+    try {
+      await withServer(x402Server({ onSubmitted, onSettlement }), async (origin) => {
+        expect((await paid(`${origin}/api/paid`)).status).toBe(402)
+      })
+      expect(onSubmitted).toHaveBeenCalledWith(hash)
+      expect(onSettlement).not.toHaveBeenCalled()
+    } finally {
+      paid.dispose()
+    }
+  })
+
+  test.each([
+    { name: 'USDC', status: 402 },
+    { name: 'USD Coin', status: 200 },
+  ])('Base Mppx authorization domain $name returns $status', async ({ name, status }) => {
+    const payer = privateKeyToAccount(generatePrivateKey())
+    const paid = mppxFetch({
+      methods: [evmMethod({ account: payer, currencies: [evmMethod.assets.base.USDC] })],
+      policy: { maxPayment: 10000n },
+      maxPaymentRetries: 1,
+    })
+    try {
+      await withServer(
+        x402Server({ amount: '0.01', authorization: { name, version: '2' } }),
+        async (origin) => {
+          expect((await paid(`${origin}/api/paid`)).status).toBe(status)
+        },
+      )
+      expect(writeContract).toHaveBeenCalledTimes(status === 200 ? 1 : 0)
+    } finally {
+      paid.dispose()
+    }
+  })
+
   test.each([
     { path: '/api/paid', allowed: true },
     { path: '/api/expensive', allowed: false },

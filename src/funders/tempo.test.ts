@@ -1,6 +1,6 @@
 import { type Address, getAddress } from 'viem'
 import { describe, expect, test } from 'vitest'
-import type { FundContext, PaymentRequirement } from '../types.js'
+import type { FundContext, PaymentRequirement } from '../interfaces/index.js'
 import { tempoDex } from './tempo.js'
 
 const ousd = '0x0000000000000000000000000000000000000001' as Address

@@ -70,6 +70,25 @@ The core is protocol- and chain-neutral. Adapters normalize a selected challenge
 requirement. Funders optionally enrich that requirement and prepare funds. The payment client then
 uses its original challenge and its own registered implementation to create the credential.
 
+Implementation layout:
+
+- `src/interfaces/`: shared payment, policy, funding, route, and operation contracts.
+- `src/core/`: protocol- and chain-neutral orchestration, policy, and operation lifecycle.
+- `src/adapters/`: Mppx and x402 integrations.
+- `src/funders/`: EVM, Tempo, and cross-chain funding implementations.
+- `src/routes/`: provider implementations, including Relay Protocol.
+
+Core depends on interfaces; integrations depend on core and interfaces. Shared interfaces
+use type-only imports. Existing package entry points remain thin compatibility barrels;
+`machine-fetch/relay` is the cross-chain funding API, while `machine-fetch/relay/protocol`
+selects the Relay Protocol provider.
+
+Tests live beside their implementation. `test/vitest.config.ts` defines unit, integration,
+fixture, and verification projects. Opt-in funded tooling lives in `scripts/verify/`, outside
+the published package. Importing its mainnet module does not load wallets or execute a run;
+the CLI invokes it explicitly. Persistent case IDs, result paths, and budget records are
+unchanged, and the old `test/mainnet/relay.ts` command forwards to the new CLI.
+
 ## Package surface
 
 ```text
@@ -445,6 +464,13 @@ verified.
 application-supplied callback owns wallet validation, signing, step submission, and terminal status
 confirmation, preserving explicit Relay service trust. Any execution error is ambiguous and exposes a
 stable operation ID that must be reconciled before retrying.
+
+Both Relay Protocol adapters accept `useDepositAddress: true` to request a strict,
+single-use deposit address while retaining exact-output semantics and the configured
+refund account. Unsupported origin chains reject the quote; the adapter never silently
+downgrades to an open-ended address or changes the trade type. Executors validate the
+deposit transfer and await completion exactly as for contract deposits. Quote requests
+include protocol data so contract-deposit executors can recompute and validate order IDs.
 
 ### Resumable relay funding
 

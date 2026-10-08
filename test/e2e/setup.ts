@@ -68,6 +68,18 @@ export async function localnet() {
     })
     const payer = privateKeyToAccount(generatePrivateKey())
     const recipient = privateKeyToAccount(generatePrivateKey())
+    console.log(
+      JSON.stringify({
+        case: 'disposable-wallet-registry',
+        networks: [tempoChain.id, evmChain.id],
+        wallets: [
+          { role: 'payer', address: payer.address },
+          { role: 'recipient', address: recipient.address },
+          { role: 'fixture-maker', address: maker.address },
+        ],
+        keyRetention: 'Local-only test keys; never fund these addresses on mainnet.',
+      }),
+    )
     const tempoMaker = createWalletClient({
       account: maker,
       chain: tempoChain,

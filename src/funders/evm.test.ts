@@ -2,9 +2,9 @@ import type { Address } from 'viem'
 import { readContract } from 'viem/actions'
 import { defineToken, type Token } from 'viem/tokens'
 import { describe, expect, test, vi } from 'vitest'
-import { FundingError, InsufficientFundsError, NoRouteError } from './errors.js'
-import { type EvmClient, type EvmRoute, evmFund, evmRoute } from './evm.js'
-import type { FundContext, PaymentRequirement } from './types.js'
+import { FundingError, InsufficientFundsError, NoRouteError } from '../core/errors.js'
+import type { EvmClient, EvmRoute, FundContext, PaymentRequirement } from '../interfaces/index.js'
+import { evmFund, evmRoute } from './evm.js'
 
 const targetAddress = '0x0000000000000000000000000000000000000001' as Address
 const usdcAddress = '0x0000000000000000000000000000000000000002' as Address

@@ -57,7 +57,7 @@ jobs:
         uses: ./.github/actions/install-dependencies
 
       - name: Build and test
-        run: pnpm run "/^(build|test:integration|test:unit)$/"
+        run: pnpm run "/^(build|test)$/"
 
       - name: Check package contents
         run: npm pack --dry-run

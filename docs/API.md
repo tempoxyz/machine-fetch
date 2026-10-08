@@ -536,6 +536,12 @@ integration and waits for terminal Relay success. It returns `{ status: 'confirm
 destination completion. `fetch` and `url` are optional test/private-endpoint overrides.
 The subpath also exports `RelayApiQuote` and `RelayProtocolOptions`.
 
+Set `useDepositAddress: true` on either Relay Protocol adapter to request a strict,
+single-use deposit address. Exact output and `refundTo` remain fixed. Some origins
+do not support strict addresses and return a quote error; there is no automatic
+fallback to an open address. The application executor must validate the returned
+transfer and independently verify destination delivery before allowing payment.
+
 ### `resumableRelayProtocol({ guarantees, submit, status, fetch?, url? })`
 
 Creates the same validated exact-output Relay v2 quotes with the resumable route contract.

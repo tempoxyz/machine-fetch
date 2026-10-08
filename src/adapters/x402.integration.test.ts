@@ -7,8 +7,9 @@ import type { Address } from 'viem'
 import { base, tempo } from 'viem/chains'
 import { usdc } from 'viem/tokens'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { tempoOusdToBaseUsdc } from '../examples/tempo-base-relay.js'
-import type { RelayRequest } from './relay.js'
+import { tempoOusdToBaseUsdc } from '../../examples/tempo-base-relay.js'
+import type { RelayRequest } from '../interfaces/index.js'
+
 import { x402Fetch } from './x402.js'
 
 const servers: Server[] = []

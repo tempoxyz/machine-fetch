@@ -1,6 +1,7 @@
 import { type Address, getAddress } from 'viem'
 import { base } from 'viem/chains'
 import { defineToken, type Token, usdc } from 'viem/tokens'
+import type { EvmAccount } from './interfaces/index.js'
 
 const baseUsdcAddress = usdc.addresses[base.id] as Address
 
@@ -15,16 +16,6 @@ export function baseUsdcToken(): Token {
   })
   return Object.freeze(token)
 }
-
-/** Canonical metadata for one account-held EVM asset used by a relay route. */
-export type EvmAccount = Readonly<{
-  account: Address
-  asset: Address
-  chainId: number
-  currency: string
-  decimals: number
-  network: `eip155:${number}`
-}>
 
 /** Creates the explicit Tempo OUSD side of a relay operation. */
 export function tempoOusd(options: Readonly<{ account: Address; asset: Address }>): EvmAccount {
@@ -52,3 +43,5 @@ export function baseUsdc(account: Address): EvmAccount {
     network: `eip155:${base.id}`,
   })
 }
+
+export type { EvmAccount } from './interfaces/evm.js'

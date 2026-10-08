@@ -2,7 +2,7 @@ import { type PaymentCreationContext, x402Client } from '@x402/core/client'
 import { encodePaymentRequiredHeader } from '@x402/core/http'
 import type { SchemeNetworkClient } from '@x402/core/types'
 import { describe, expect, test, vi } from 'vitest'
-import { PaymentPolicyError, RelayReconciliationError } from './errors.js'
+import { PaymentPolicyError, RelayReconciliationError } from '../core/errors.js'
 import { fromX402, x402Fetch, x402Requirement } from './x402.js'
 
 const context = {

@@ -1,15 +1,12 @@
-import { fileURLToPath } from 'node:url'
-import { defineConfig } from 'vitest/config'
+import config from './test/vitest.config.js'
 
-export default defineConfig({
-  resolve: {
-    alias: {
-      'machine-fetch/presets': fileURLToPath(new URL('./src/presets.ts', import.meta.url)),
-      'machine-fetch/relay': fileURLToPath(new URL('./src/relay.ts', import.meta.url)),
-    },
-  },
+export default {
+  ...config,
   test: {
-    include: ['src/**/*.integration.test.ts'],
-    testTimeout: 10_000,
+    ...config.test,
+    projects: config.test?.projects?.filter(
+      (project) =>
+        typeof project === 'object' && 'test' in project && project.test?.name === 'integration',
+    ),
   },
-})
+}

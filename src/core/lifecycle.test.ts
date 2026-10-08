@@ -1,16 +1,16 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
+import { relayFund } from '../funders/cross-chain.js'
+import type {
+  GuaranteedRelayQuote,
+  RelayFundOptions,
+  RelayOperation,
+  RelayOperationStore,
+  RelayRequest,
+  ResumableRelayRoute,
+} from '../interfaces/index.js'
+import { baseUsdc, tempoOusd } from '../presets.js'
 import { resolvePolicy } from './policy.js'
 import { createBeforePayment } from './prepare.js'
-import { baseUsdc, tempoOusd } from './presets.js'
-import {
-  type GuaranteedRelayQuote,
-  type RelayFundOptions,
-  type RelayOperation,
-  type RelayOperationStore,
-  type RelayRequest,
-  type ResumableRelayRoute,
-  relayFund,
-} from './relay.js'
 
 const account = '0x0000000000000000000000000000000000000001'
 const asset = '0x0000000000000000000000000000000000000002'

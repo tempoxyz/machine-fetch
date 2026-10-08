@@ -1,9 +1,15 @@
 import type { Address } from 'viem'
 import { describe, expect, test, vi } from 'vitest'
-import { FundingError, NoRouteError, RelayReconciliationError } from './errors.js'
-import { baseUsdc, tempoOusd } from './presets.js'
-import { type RelayQuote, type RelayRequest, type RelayRoute, relayFund } from './relay.js'
-import type { FundContext, PaymentRequirement } from './types.js'
+import { FundingError, NoRouteError, RelayReconciliationError } from '../core/errors.js'
+import type {
+  FundContext,
+  PaymentRequirement,
+  RelayQuote,
+  RelayRequest,
+  RelayRoute,
+} from '../interfaces/index.js'
+import { baseUsdc, tempoOusd } from '../presets.js'
+import { relayFund } from './cross-chain.js'
 
 const account = '0x0000000000000000000000000000000000000001' as Address
 const ousd = '0x0000000000000000000000000000000000000002' as Address

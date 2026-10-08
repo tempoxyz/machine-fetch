@@ -2,7 +2,7 @@ import { Challenge, Credential, Method, z } from 'mppx'
 import { Mppx } from 'mppx/client'
 import { Types as X402 } from 'mppx/x402'
 import { describe, expect, test, vi } from 'vitest'
-import { PaymentPolicyError, RelayReconciliationError } from './errors.js'
+import { PaymentPolicyError, RelayReconciliationError } from '../core/errors.js'
 import { extension, fromMppx, mppxFetch, mppxRequirement } from './mppx.js'
 
 const paymentMethod = Method.toClient(
