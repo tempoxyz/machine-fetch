@@ -1,6 +1,5 @@
 import type { Address } from 'viem'
-import type { MaybePromise } from './common.js'
-import type { EvmAccount, EvmClient, EvmToken } from './evm.js'
+import type { EvmAccount, EvmClient, EvmToken, MaybePromise } from './index.js'
 
 /** A trusted exact-output route quote. */
 export type EvmQuote = Readonly<{

@@ -42,37 +42,41 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
-    "./mppx": {
-      "types": "./dist/mppx.d.ts",
-      "default": "./dist/mppx.js"
-    },
-    "./x402": {
-      "types": "./dist/x402.d.ts",
-      "default": "./dist/x402.js"
-    },
-    "./evm": {
-      "types": "./dist/evm.d.ts",
-      "default": "./dist/evm.js"
+    "./interfaces": {
+      "types": "./dist/interfaces/index.d.ts",
+      "default": "./dist/interfaces/index.js"
     },
     "./presets": {
       "types": "./dist/presets.d.ts",
       "default": "./dist/presets.js"
     },
-    "./privy": {
-      "types": "./dist/privy.d.ts",
-      "default": "./dist/privy.js"
+    "./adapters/mppx": {
+      "types": "./dist/adapters/mppx.d.ts",
+      "default": "./dist/adapters/mppx.js"
     },
-    "./relay": {
-      "types": "./dist/relay.d.ts",
-      "default": "./dist/relay.js"
+    "./adapters/x402": {
+      "types": "./dist/adapters/x402.d.ts",
+      "default": "./dist/adapters/x402.js"
     },
-    "./relay/protocol": {
-      "types": "./dist/relay/relay-protocol.d.ts",
-      "default": "./dist/relay/relay-protocol.js"
+    "./funders/evm": {
+      "types": "./dist/funders/evm.d.ts",
+      "default": "./dist/funders/evm.js"
     },
-    "./tempo": {
-      "types": "./dist/routes/tempo.d.ts",
-      "default": "./dist/routes/tempo.js"
+    "./funders/cross-chain": {
+      "types": "./dist/funders/cross-chain.d.ts",
+      "default": "./dist/funders/cross-chain.js"
+    },
+    "./funders/tempo": {
+      "types": "./dist/funders/tempo.d.ts",
+      "default": "./dist/funders/tempo.js"
+    },
+    "./routes/privy": {
+      "types": "./dist/routes/privy.d.ts",
+      "default": "./dist/routes/privy.js"
+    },
+    "./routes/relay-protocol": {
+      "types": "./dist/routes/relay-protocol.d.ts",
+      "default": "./dist/routes/relay-protocol.js"
     }
   },
   "scripts": {
@@ -105,7 +109,8 @@
     "test:verification": "vitest run --project verification",
     "check:tests": "tsc -p test/tsconfig.json",
     "verify": "tsx --tsconfig test/tsconfig.json scripts/verify/cli.ts",
-    "verify:quotes": "tsx --tsconfig test/tsconfig.json scripts/verify/relay-quotes.ts"
+    "verify:quotes": "tsx --tsconfig test/tsconfig.json scripts/verify/relay-quotes.ts",
+    "verify:tempo": "tsx --tsconfig test/tsconfig.json scripts/verify/tempo.ts"
   },
   "engines": {
     "node": ">=18"

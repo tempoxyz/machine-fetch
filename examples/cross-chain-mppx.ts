@@ -1,4 +1,4 @@
-import { mppxFetch } from 'machine-fetch/mppx'
+import { mppxFetch } from 'machine-fetch/adapters/mppx'
 import type { evm } from 'mppx/client'
 import { type TempoBaseRelaySourceOptions, tempoOusdToBaseUsdc } from './tempo-base-relay.js'
 

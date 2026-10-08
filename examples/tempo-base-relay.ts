@@ -1,6 +1,6 @@
-import type { Funder } from 'machine-fetch'
+import { relayFund } from 'machine-fetch/funders/cross-chain'
+import type { Funder, RelayRoute } from 'machine-fetch/interfaces'
 import { baseUsdc, tempoOusd } from 'machine-fetch/presets'
-import { type RelayRoute, relayFund } from 'machine-fetch/relay'
 import type { Address } from 'viem'
 
 /** Explicit provider and account configuration for Tempo-to-Base funding. */

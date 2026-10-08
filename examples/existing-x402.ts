@@ -1,6 +1,6 @@
 import { x402Client } from '@x402/core/client'
 import { ExactEvmScheme } from '@x402/evm/exact/client'
-import { x402Fetch } from 'machine-fetch/x402'
+import { x402Fetch } from 'machine-fetch/adapters/x402'
 import { privateKeyToAccount } from 'viem/accounts'
 
 const account = privateKeyToAccount(process.env.EVM_PRIVATE_KEY as `0x${string}`)

@@ -79,28 +79,30 @@ Implementation layout:
 - `src/routes/`: provider implementations, including Relay Protocol.
 
 Core depends on interfaces; integrations depend on core and interfaces. Shared interfaces
-use type-only imports. Existing package entry points remain thin compatibility barrels;
-`machine-fetch/relay` is the cross-chain funding API, while `machine-fetch/relay/protocol`
+use type-only imports. Public subpaths point directly to these modules;
+`machine-fetch/funders/cross-chain` is the cross-chain funding API, while `machine-fetch/routes/relay-protocol`
 selects the Relay Protocol provider.
 
 Tests live beside their implementation. `test/vitest.config.ts` defines unit, integration,
 fixture, and verification projects. Opt-in funded tooling lives in `scripts/verify/`, outside
 the published package. Importing its mainnet module does not load wallets or execute a run;
 the CLI invokes it explicitly. Persistent case IDs, result paths, and budget records are
-unchanged, and the old `test/mainnet/relay.ts` command forwards to the new CLI.
+unchanged. Run the CLI with `pnpm verify`; previous CLI paths are removed.
+Historical authorization attempts without durable nonce metadata require manual reconciliation.
 
 ## Package surface
 
 ```text
-machine-fetch        core contracts, policy pipeline, events, and errors
-machine-fetch/mppx   Mppx adapter, direct Fetch constructor, and CLI extension
-machine-fetch/x402   official x402 adapter and direct Fetch constructor
-machine-fetch/evm    Viem token resolution and trusted exact-output routes
+machine-fetch        core orchestration and errors
+machine-fetch/interfaces shared payment, funding, route, and operation contracts
+machine-fetch/adapters/mppx   Mppx adapter, direct Fetch constructor, and CLI extension
+machine-fetch/adapters/x402   official x402 adapter and direct Fetch constructor
+machine-fetch/funders/evm    Viem token resolution and trusted exact-output routes
 machine-fetch/presets canonical funding-account and token metadata
-machine-fetch/privy  Privy wallet-action swap and relay routes
-machine-fetch/relay  exact-output relay orchestration and route contracts
-machine-fetch/relay/<service> explicitly selected named relay-service routes
-machine-fetch/routes/<dex> explicitly selected named swap routes
+machine-fetch/routes/privy  Privy wallet-action swap and relay routes
+machine-fetch/funders/cross-chain  exact-output relay orchestration and route contracts
+machine-fetch/routes/<service> explicitly selected provider routes
+machine-fetch/funders/<chain> chain-specific funding implementations
 ```
 
 Importing the core entrypoint does not load Mppx, x402, or Viem at runtime.
@@ -474,7 +476,7 @@ include protocol data so contract-deposit executors can recompute and validate o
 
 ### Resumable relay funding
 
-`relayFund` also accepts `ResumableRelayRoute`: `quote`, `submit`, and `status` instead of
+`relayFund` also accepts `GuaranteedResumableRelayRoute`: `quote`, `submit`, and `status` instead of
 `quote` and `execute`. Existing `RelayRoute` implementations remain supported. Resumable routes
 require an application-owned durable `RelayOperationStore` and stable `id` callback.
 
@@ -520,7 +522,7 @@ operation, not as a cumulative wallet budget. Separate operations do not reserve
 `guarantees`, `submit`, and `status`. The guarantees callback bounds wallet-side gas, approvals,
 input spend, and executable expiry; the library does not invent those values from a quote estimate.
 Signing and provider status verification remain application responsibilities. The existing
-`relayProtocol({ execute })` retains its in-memory legacy contract.
+`relayProtocol({ execute })` executes in memory; `resumableRelayProtocol` uses durable operations.
 
 ### Cancellation
 

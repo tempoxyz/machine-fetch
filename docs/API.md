@@ -1,5 +1,9 @@
 # Public API
 
+Import shared types from `machine-fetch/interfaces`. Runtime entry points use
+`machine-fetch/adapters/*`, `machine-fetch/funders/*`, and `machine-fetch/routes/*`.
+The root exports `machineFetch`, `plan`, `runPlan`, and errors.
+
 ## `machine-fetch`
 
 ### `machineFetch(options)`
@@ -194,7 +198,7 @@ cannot bypass rejected preparation. See [client integrations](./INTEGRATIONS.md)
 for diagnostics. Its constructor is `(operationId, { cause?, message? }?)`. Reconcile the operation
 before retrying.
 
-## `machine-fetch/mppx`
+## `machine-fetch/adapters/mppx`
 
 ### `mppxFetch(options)`
 
@@ -248,7 +252,7 @@ Creates a method-agnostic Mppx CLI payment extension from machine-fetch `funders
 
 ```ts
 import { defineConfig } from 'mppx/cli'
-import * as Mppx from 'machine-fetch/mppx'
+import * as Mppx from 'machine-fetch/adapters/mppx'
 
 export default defineConfig({
   extensions: [Mppx.extension({ funders: [source], policy })],
@@ -264,7 +268,7 @@ installed.
 
 Also exported: `MppxExtension` and `MppxExtensionOptions`.
 
-## `machine-fetch/x402`
+## `machine-fetch/adapters/x402`
 
 ### `x402Fetch(client, options?)`
 
@@ -284,7 +288,7 @@ controls, and hooks remain active. `options.fetch` selects the raw Fetch impleme
 One active machine-fetch binding is allowed per x402 client; call `dispose()` before rebinding.
 Also exported: `X402FetchOptions`, `FromX402Options`, and `x402Requirement`.
 
-## `machine-fetch/evm`
+## `machine-fetch/funders/evm`
 
 ### `evmFund(options)`
 
@@ -337,10 +341,10 @@ Omitted `executionMode` means `bounded` and requires execution to enforce `maxAm
 `provider-managed` routes receive `maxSlippageBps`, may execute from a fresh provider price, and
 report actual `amountIn` separately from the estimate. They cannot satisfy `maxFundingSpend`.
 
-The subpath also exports `EvmClient`, `EvmToken`, `EvmQuote`, `EvmQuoteRequest`, `EvmExec`,
+`machine-fetch/interfaces` exports `EvmClient`, `EvmToken`, `EvmQuote`, `EvmQuoteRequest`, `EvmExec`,
 `EvmRoute`, and `EvmFundOptions`.
 
-## `machine-fetch/privy`
+## `machine-fetch/routes/privy`
 
 ### `privySwap(options)`
 
@@ -379,9 +383,9 @@ Create Mppx/Viem signing accounts with `createViemAccount` from `@privy-io/node/
 Return explicit `EvmAccount` records. Both set chain ID, CAIP-2 network, USD currency, and six
 decimals. `baseUsdc` also selects canonical Base USDC. `tempoOusd` requires the deployed OUSD address
 because machine-fetch does not guess application token deployments. `baseUsdcToken()` returns the
-corresponding Viem token definition for `evmFund`. The subpath also exports `EvmAccount`.
+corresponding Viem token definition for `evmFund`. Import `EvmAccount` from `machine-fetch/interfaces`.
 
-## `machine-fetch/tempo`
+## `machine-fetch/funders/tempo`
 
 ### `tempoDex(options?)`
 
@@ -393,7 +397,7 @@ Set `chainId` to a positive safe integer for Tempo testnet or a local Tempo node
 `inputs` and `outputs` for its deployed six-decimal USD tokens. Omitting `chainId` preserves the
 mainnet default. The subpath also exports `TempoDexOptions`.
 
-## `machine-fetch/relay`
+## `machine-fetch/funders/cross-chain`
 
 ### `relayFund(options)`
 
@@ -401,7 +405,7 @@ mainnet default. The subpath also exports `TempoDexOptions`.
 type RelayFundOptions = {
   from: EvmAccount
   to: EvmAccount
-  routes: readonly (RelayRoute | ResumableRelayRoute)[]
+  routes: readonly (RelayRoute | GuaranteedResumableRelayRoute)[]
   balance(account: EvmAccount): MaybePromise<bigint>
   id?(requirementKey: string): string
   concurrency?: number // default 4
@@ -426,7 +430,7 @@ The request carries policy slippage, deadline, abort signal, and stable operatio
 are isolated; quotes are revalidated before execution. Execution errors do not fall through to
 another route and require operation-ID reconciliation before retrying.
 
-Also exported: `RelayRequest`, `RelayQuote`, `RelayExec`, `RelayResult`, `RelayRoute`, and
+Exported from `machine-fetch/interfaces`: `RelayRequest`, `RelayQuote`, `RelayExec`, `RelayResult`, `RelayRoute`, and
 `RelayFundOptions`.
 
 ### Resumable routes and funding budgets
@@ -468,8 +472,7 @@ type ProviderManagedRelayRoute = {
   }>
   status: GuaranteedResumableRelayRoute['status']
 }
-type ResumableRelayRoute = GuaranteedResumableRelayRoute
-type AnyResumableRelayRoute = ResumableRelayRoute | ProviderManagedRelayRoute
+type AnyResumableRelayRoute = GuaranteedResumableRelayRoute | ProviderManagedRelayRoute
 type RelayOperation<Quote extends RelayQuote = GuaranteedRelayQuote> = {
   id: string
   route: string
@@ -521,11 +524,11 @@ await funding.ensureBalance({
 This uses the configured destination account and returns a `FundingReceipt`, or `undefined`
 when no top-up is needed. It reconciles existing operations first. Use a new ID for each new
 top-up and reuse it only for recovery. Scheduling and coordination across separate top-ups belong
-to the application. Also exported: `RelayFunder`, `EnsureBalanceOptions`, `GuaranteedRelayQuote`,
+to the application. Exported from `machine-fetch/interfaces`: `RelayFunder`, `EnsureBalanceOptions`, `GuaranteedRelayQuote`,
 `RelayFee`, `RelayOperation`, `RelayOperationStore`, `RelayStatus`, `ResumableRelayOperation`, and
-`ResumableRelayRoute`.
+`GuaranteedResumableRelayRoute`.
 
-## `machine-fetch/relay/protocol`
+## `machine-fetch/routes/relay-protocol`
 
 ### `relayProtocol({ execute, fetch?, url? })`
 

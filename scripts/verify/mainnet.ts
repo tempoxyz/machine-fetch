@@ -13,11 +13,12 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { x402Client } from '@x402/core/client'
 import { ExactEvmScheme } from '@x402/evm/exact/client'
-import { mppxFetch } from 'machine-fetch/mppx'
-import type { EvmAccount } from 'machine-fetch/presets'
-import { type RelayOperation, relayFund } from 'machine-fetch/relay'
-import { relayProtocol, resumableRelayProtocol } from 'machine-fetch/relay/protocol'
-import { x402Fetch } from 'machine-fetch/x402'
+import { mppxFetch } from 'machine-fetch/adapters/mppx'
+import { x402Fetch } from 'machine-fetch/adapters/x402'
+
+import { relayFund } from 'machine-fetch/funders/cross-chain'
+import type { EvmAccount, RelayOperation } from 'machine-fetch/interfaces'
+import { relayProtocol, resumableRelayProtocol } from 'machine-fetch/routes/relay-protocol'
 import { evm } from 'mppx/client'
 import {
   type Address,
@@ -44,11 +45,7 @@ import {
   selectCases,
 } from './matrix.js'
 import { errorSummary } from './relay-diagnostics.js'
-import {
-  canRecoverLegacyAuthorization,
-  canResumeFunding,
-  canRetryValidation,
-} from './relay-retry.js'
+import { canResumeFunding, canRetryValidation } from './relay-retry.js'
 import { quoteRejection, readSettledBalance } from './relay-rpc.js'
 import { authorizationEvents, verifySettlement } from './relay-settlement.js'
 import { relayCalls } from './relay-validation.js'
@@ -578,40 +575,10 @@ export async function verify() {
           'tempo-to-base-ousd',
           'base-deposit-to-tempo',
         ].includes(name)
-        let legacy = false
-        if (!isTopup && !canResumeFunding(recovery)) {
-          phase = 'reconcile-legacy-authorization'
-          assert(
-            !existsSync(join(runDir, 'payment-authorizations.json')),
-            'Use recorded authorization metadata for newer failures',
-          )
-          const progress = readFileSync(join(runDir, 'progress.jsonl'), 'utf8')
-            .trim()
-            .split('\n')
-            .map((line) => JSON.parse(line) as { case: string; event: string; at: string })
-          const attempts = progress.filter(
-            (entry) => entry.case === name && entry.event === 'payment.authorizing',
-          )
-          assert(
-            canRecoverLegacyAuthorization({ ...recovery, authorizationCount: attempts.length }),
-            'Legacy recovery evidence does not match',
-          )
-          const signedAt = Date.parse(attempts[0]?.at ?? '')
-          assert(Number.isFinite(signedAt))
-          // The legacy local server used mppx 0.9.1's five-minute default challenge.
-          // The challenge predates authorization; add 30 seconds beyond that upper bound.
-          const expiresBefore = BigInt(Math.ceil(signedAt / 1000) + 330)
-          const block = await publicClient(8453).getBlock()
-          log('authorization.expiry-check', {
-            chainTimestamp: block.timestamp.toString(),
-            retryAfter: new Date(Number(expiresBefore) * 1000).toISOString(),
-          })
-          assert(
-            block.timestamp > expiresBefore,
-            'Prior authorization may still be valid; wait until retryAfter',
-          )
-          legacy = true
-        }
+        assert(
+          isTopup || canResumeFunding(recovery),
+          'Saved payment evidence requires manual reconciliation',
+        )
         const operation = operations.get(name)
         assert(operation && operation.id === name)
         if (!isTopup) {
@@ -623,28 +590,6 @@ export async function verify() {
         assert.equal(result.status, 'completed', 'Existing bridge is not completed')
         const available = await balance(operation.request.to)
         if (!isTopup) assert(available >= 10_000n, 'Recovered payment balance is insufficient')
-        if (legacy) {
-          phase = 'verify-no-legacy-settlement'
-          const status = read<{ txHashes: Hex[] }>(join(runDir, `${name}-status.json`))
-          const hash = status.txHashes[0]
-          assert(hash)
-          const receipt = await publicClient(8453).getTransactionReceipt({ hash })
-          const transfers = await publicClient(8453).getContractEvents({
-            address: baseUsdc,
-            abi: erc20Abi,
-            eventName: 'Transfer',
-            args: { from: payer.address, to: merchant.address },
-            fromBlock: receipt.blockNumber,
-            toBlock: 'latest',
-          })
-          assert.equal(transfers.length, 0, 'A payment transfer exists; reconcile its receipt')
-          assert.equal(
-            await balance(asset(8453, baseUsdc, merchant.address)),
-            0n,
-            'Merchant already has USDC; manual reconciliation required',
-          )
-          log('authorization.expired-unsettled', { retainedReservationMicroUsd: '10000' })
-        }
         resumeOnlyCases.add(name)
         resumed = true
         log('case.reconciled', {
@@ -698,10 +643,7 @@ export async function verify() {
           ? read<{ target: bigint }>(targetFile)
           : { target: before + amount }
         if (!existsSync(targetFile)) {
-          assert(
-            !existsSync(operationFile(name)),
-            'Legacy top-up requires its original target before recovery',
-          )
+          assert(!existsSync(operationFile(name)), 'Top-up recovery requires its original target')
           save(targetFile, { ...snapshot, before, from, to })
         }
         const funder = funding(from, to, depositAddress)

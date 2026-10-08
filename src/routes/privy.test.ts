@@ -1,9 +1,22 @@
 import type { Address } from 'viem'
 import { defineToken } from 'viem/tokens'
 import { describe, expect, test, vi } from 'vitest'
-import type { EvmClient } from './evm.js'
-import { type EvmExec, type EvmQuoteRequest, evmFund } from './evm.js'
-import { baseUsdc, tempoOusd } from './presets.js'
+import { relayFund } from '../funders/cross-chain.js'
+
+import { evmFund } from '../funders/evm.js'
+import type {
+  EvmClient,
+  EvmExec,
+  EvmQuoteRequest,
+  FundContext,
+  PaymentRequirement,
+  ProviderManagedRelayQuote,
+  RelayOperation,
+  RelayOperationStore,
+  RelayRequest,
+  ResumableRelayOperation,
+} from '../interfaces/index.js'
+import { baseUsdc, tempoOusd } from '../presets.js'
 import {
   type PrivyAction,
   type PrivyClient,
@@ -12,14 +25,6 @@ import {
   privyRoute,
   privySwap,
 } from './privy.js'
-import type {
-  ProviderManagedRelayQuote,
-  RelayOperation,
-  RelayOperationStore,
-  ResumableRelayOperation,
-} from './relay.js'
-import { type RelayRequest, relayFund } from './relay.js'
-import type { FundContext, PaymentRequirement } from './types.js'
 
 const walletAddress = '0x0000000000000000000000000000000000000001' as Address
 const inputAddress = '0x0000000000000000000000000000000000000002' as Address

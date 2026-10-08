@@ -1,9 +1,5 @@
 import { expect, test } from 'vitest'
-import {
-  canRecoverLegacyAuthorization,
-  canResumeFunding,
-  canRetryValidation,
-} from './relay-retry.js'
+import { canResumeFunding, canRetryValidation } from './relay-retry.js'
 
 const clean = {
   status: 'FAIL',
@@ -44,29 +40,6 @@ test('resumes funding only when every reservation matches a source transaction',
   expect(canResumeFunding({ ...input, phase: 'paid-fetch' })).toBe(false)
   expect(canResumeFunding({ ...input, name: 'base-merchant-gas' })).toBe(false)
   expect(canResumeFunding({ ...input, sourceDebits: [422n, 1n] })).toBe(false)
-})
-
-test('legacy authorization recovery rejects additional spending or attempts', () => {
-  const input = {
-    name: 'mppx-relay-payment',
-    status: 'FAIL',
-    phase: 'authorize-payment',
-    reservationDebits: [422n, 32598n, 10000n],
-    sourceDebits: [422n, 32598n],
-    authorizationCount: 1,
-  }
-  expect(canRecoverLegacyAuthorization(input)).toBe(true)
-  expect(canRecoverLegacyAuthorization({ ...input, authorizationCount: 2 })).toBe(false)
-  expect(
-    canRecoverLegacyAuthorization({
-      ...input,
-      reservationDebits: [...input.reservationDebits, 50n],
-    }),
-  ).toBe(false)
-  expect(canRecoverLegacyAuthorization({ ...input, phase: 'verify-paid-http-response' })).toBe(
-    false,
-  )
-  expect(canRecoverLegacyAuthorization({ ...input, name: 'x402-relay-payment' })).toBe(false)
 })
 
 const ambiguous = {

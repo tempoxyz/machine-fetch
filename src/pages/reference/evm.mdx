@@ -3,14 +3,14 @@ description: "Acquire exact EVM payment assets through explicitly configured and
 showSearch: false
 ---
 
-# `machine-fetch/evm` [Fund EVM payments through trusted routes]
+# `machine-fetch/funders/evm` [Fund EVM payments through trusted routes]
 
 ## `evmFund`
 
 Creates a `Funder` backed by Viem token definitions and caller-trusted exact-output routes.
 
 ```ts
-import { evmFund } from 'machine-fetch/evm'
+import { evmFund } from 'machine-fetch/funders/evm'
 
 const source = evmFund({
   outputs: [requestedToken],
@@ -51,7 +51,7 @@ The source checks target balance, acquires only the shortfall, filters same-curr
 Creates a frozen snapshot of a trusted route.
 
 ```ts
-import { evmRoute } from 'machine-fetch/evm'
+import { evmRoute } from 'machine-fetch/funders/evm'
 
 const route = evmRoute({
   name: 'canonical-dex',

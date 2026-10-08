@@ -3,15 +3,15 @@ description: "Use Mppx's canonical Tempo stablecoin DEX path with one machine-fe
 showSearch: false
 ---
 
-# `machine-fetch/tempo` [Fund Tempo payments atomically]
+# `machine-fetch/funders/tempo` [Fund Tempo payments atomically]
 
 ## `tempoDex`
 
 Returns a frozen `Funder` for Mppx's canonical Tempo stablecoin DEX path.
 
 ```ts
-import { mppxFetch } from 'machine-fetch/mppx'
-import { tempoDex } from 'machine-fetch/tempo'
+import { mppxFetch } from 'machine-fetch/adapters/mppx'
+import { tempoDex } from 'machine-fetch/funders/tempo'
 import { tempo } from 'mppx/client'
 
 const fetchPaid = mppxFetch({

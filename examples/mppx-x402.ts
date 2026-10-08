@@ -1,4 +1,4 @@
-import { mppxFetch } from 'machine-fetch/mppx'
+import { mppxFetch } from 'machine-fetch/adapters/mppx'
 import { evm, tempo } from 'mppx/client'
 import { getAddress } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'

@@ -43,5 +43,3 @@ export function baseUsdc(account: Address): EvmAccount {
     network: `eip155:${base.id}`,
   })
 }
-
-export type { EvmAccount } from './interfaces/evm.js'

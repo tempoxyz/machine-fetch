@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import type { RelayRequest, RelayRoute } from 'machine-fetch/relay'
+import type { RelayRequest, RelayRoute } from 'machine-fetch/interfaces'
+
 import { erc20Abi } from 'viem'
 import { Actions, Addresses } from 'viem/tempo'
 import type { Localnet } from './setup.js'

@@ -3,7 +3,7 @@ description: "Use Privy server-wallet actions for exact-output same-chain and cr
 showSearch: false
 ---
 
-# `machine-fetch/privy` [Fund payments through Privy wallet actions]
+# `machine-fetch/routes/privy` [Fund payments through Privy wallet actions]
 
 Privy routes are explicitly provider-managed. Machine-fetch uses an exact-output amount and local
 slippage policy, while Privy prices and submits the wallet action. The quote is an estimate rather
@@ -13,8 +13,8 @@ than a bound. Terminal actual spend and independent destination balance checks r
 
 ```ts
 import { createViemAccount } from '@privy-io/node/viem'
-import { evmFund } from 'machine-fetch/evm'
-import { privySwap } from 'machine-fetch/privy'
+import { evmFund } from 'machine-fetch/funders/evm'
+import { privySwap } from 'machine-fetch/routes/privy'
 
 const account = createViemAccount(privy, {
   walletId: wallet.id,
@@ -41,8 +41,8 @@ not require submitting another swap.
 ## Cross-chain swaps
 
 ```ts
-import { privyRoute } from 'machine-fetch/privy'
-import { relayFund } from 'machine-fetch/relay'
+import { privyRoute } from 'machine-fetch/routes/privy'
+import { relayFund } from 'machine-fetch/funders/cross-chain'
 
 const funding = relayFund({
   from: tempoOusd({ account: wallet.address, asset: ousd }),

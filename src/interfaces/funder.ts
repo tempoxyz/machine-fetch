@@ -1,15 +1,19 @@
 import type { Address } from 'viem'
 import type { Token } from 'viem/tokens'
-import type { MaybePromise } from './common.js'
-import type { EvmAccount, EvmClient, EvmToken } from './evm.js'
 import type {
   AnyResumableRelayRoute,
+  EvmAccount,
+  EvmClient,
+  EvmRoute,
+  EvmToken,
+  MaybePromise,
+  PaymentPolicy,
+  PaymentRequirement,
   RelayOperationStore,
+  RelayRoute,
+  ResolvedPaymentPolicy,
   ResumableRelayOperation,
-} from './operation.js'
-import type { PaymentRequirement } from './payment.js'
-import type { PaymentPolicy, ResolvedPaymentPolicy } from './policy.js'
-import type { EvmRoute, RelayRoute } from './route.js'
+} from './index.js'
 
 /** Evidence that a payment asset was already available or acquired. */
 export type FundingReceipt = Readonly<{

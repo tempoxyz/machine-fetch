@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { getOrderId } from '@relay-protocol/settlement-sdk'
-import type { RelayRequest } from 'machine-fetch/relay'
-import type { RelayApiQuote } from 'machine-fetch/relay/protocol'
+import type { RelayRequest } from 'machine-fetch/interfaces'
+
+import type { RelayApiQuote } from 'machine-fetch/routes/relay-protocol'
 import {
   type Address,
   decodeFunctionData,

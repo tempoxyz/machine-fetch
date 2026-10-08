@@ -1,4 +1,4 @@
-import { extension, type MppxExtension, mppxFetch } from 'machine-fetch/mppx'
+import { extension, type MppxExtension, mppxFetch } from 'machine-fetch/adapters/mppx'
 
 const cliExtension: MppxExtension = extension()
 

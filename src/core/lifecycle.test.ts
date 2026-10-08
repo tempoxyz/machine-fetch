@@ -2,11 +2,11 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import { relayFund } from '../funders/cross-chain.js'
 import type {
   GuaranteedRelayQuote,
+  GuaranteedResumableRelayRoute,
   RelayFundOptions,
   RelayOperation,
   RelayOperationStore,
   RelayRequest,
-  ResumableRelayRoute,
 } from '../interfaces/index.js'
 import { baseUsdc, tempoOusd } from '../presets.js'
 import { resolvePolicy } from './policy.js'
@@ -70,7 +70,7 @@ function quote(request: RelayRequest): GuaranteedRelayQuote {
   }
 }
 
-function setup(overrides: Partial<ResumableRelayRoute> = {}) {
+function setup(overrides: Partial<GuaranteedResumableRelayRoute> = {}) {
   const { entries, store } = memoryStore()
   let balance = 0n
   const submit = vi.fn(() => ({ reference: 'transfer-id' }))
@@ -78,7 +78,13 @@ function setup(overrides: Partial<ResumableRelayRoute> = {}) {
     balance = 100n
     return { status: 'completed' as const }
   })
-  const route: ResumableRelayRoute = { name: 'resumable', quote, submit, status, ...overrides }
+  const route: GuaranteedResumableRelayRoute = {
+    name: 'resumable',
+    quote,
+    submit,
+    status,
+    ...overrides,
+  }
   const options: RelayFundOptions = {
     from,
     to,

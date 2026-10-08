@@ -3,14 +3,14 @@ description: "Create an Mppx-backed Fetch client or extend an existing Mppx clie
 showSearch: false
 ---
 
-# `machine-fetch/mppx` [Apply funding policy immediately before Mppx signs]
+# `machine-fetch/adapters/mppx` [Apply funding policy immediately before Mppx signs]
 
 ## `mppxFetch`
 
 Creates a paid Fetch function from Mppx methods plus machine-fetch funders and policy. Global Fetch polyfilling is disabled.
 
 ```ts
-import { mppxFetch } from 'machine-fetch/mppx'
+import { mppxFetch } from 'machine-fetch/adapters/mppx'
 import { tempo } from 'mppx/client'
 
 const fetchPaid = mppxFetch({
@@ -27,7 +27,7 @@ const fetchPaid = mppxFetch({
 Adapts an existing public Mppx client without replacing its methods, transport, or raw Fetch function.
 
 ```ts
-import { fromMppx } from 'machine-fetch/mppx'
+import { fromMppx } from 'machine-fetch/adapters/mppx'
 
 const payment = fromMppx(mppx, {
   maxPaymentRetries: 3,
@@ -43,7 +43,7 @@ Creates a method-agnostic Mppx CLI payment extension.
 
 ```ts
 import { defineConfig } from 'mppx/cli'
-import * as MachineFetch from 'machine-fetch/mppx'
+import * as MachineFetch from 'machine-fetch/adapters/mppx'
 
 export default defineConfig({
   extensions: [

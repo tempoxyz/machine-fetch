@@ -3,14 +3,15 @@ import { defineConfig } from 'vitest/config'
 
 const source = (path: string) => fileURLToPath(new URL(`../src/${path}`, import.meta.url))
 const alias = {
-  'machine-fetch/relay/protocol': source('relay/relay-protocol.ts'),
-  'machine-fetch/privy': source('privy.ts'),
+  'machine-fetch/interfaces': source('interfaces/index.ts'),
   'machine-fetch/presets': source('presets.ts'),
-  'machine-fetch/relay': source('relay.ts'),
-  'machine-fetch/evm': source('evm.ts'),
-  'machine-fetch/mppx': source('mppx.ts'),
-  'machine-fetch/x402': source('x402.ts'),
-  'machine-fetch/tempo': source('routes/tempo.ts'),
+  'machine-fetch/adapters/mppx': source('adapters/mppx.ts'),
+  'machine-fetch/adapters/x402': source('adapters/x402.ts'),
+  'machine-fetch/funders/evm': source('funders/evm.ts'),
+  'machine-fetch/funders/cross-chain': source('funders/cross-chain.ts'),
+  'machine-fetch/funders/tempo': source('funders/tempo.ts'),
+  'machine-fetch/routes/privy': source('routes/privy.ts'),
+  'machine-fetch/routes/relay-protocol': source('routes/relay-protocol.ts'),
   'machine-fetch': source('index.ts'),
 }
 export default defineConfig({

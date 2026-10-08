@@ -1,13 +1,15 @@
 import { type Address, getAddress } from 'viem'
-import { FundingError } from './errors.js'
-import { type EvmExec, type EvmRoute, evmRoute } from './evm.js'
+import { FundingError } from '../core/errors.js'
+import { evmRoute } from '../funders/evm.js'
 import type {
+  EvmExec,
+  EvmRoute,
+  MaybePromise,
   ProviderManagedRelayQuote,
   ProviderManagedRelayRoute,
   RelayOperation,
   RelayRequest,
-} from './relay.js'
-import type { MaybePromise } from './types.js'
+} from '../interfaces/index.js'
 
 /** Narrow Privy SDK surface consumed by the adapters. */
 export type PrivyClient = Readonly<{

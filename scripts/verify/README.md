@@ -70,7 +70,7 @@ unavailable OUSD swap routes. It is deliberately separate from `pnpm test`.
 
 ```sh
 WALLET_REGISTRY=/absolute/private/path/wallets.json \
-  pnpm exec tsx --tsconfig examples/tsconfig.json test/mainnet/tempo.ts
+  pnpm verify:tempo
 ```
 
 The registry needs `wallets` entries with `role` (`payer` or `merchant`), `address`,
@@ -115,7 +115,7 @@ Use a new result filename for each local run to preserve its disposable wallet r
 Read-only, no wallet keys or spending:
 
 ```sh
-QUOTE_RESULTS=/tmp/relay-quotes-new.json node --import tsx test/mainnet/relay-quotes.ts
+QUOTE_RESULTS=/tmp/relay-quotes-new.json pnpm verify:quotes
 ```
 
 Queries all six directions between Tempo, Base and Ethereum OUSD, at 0.01 and 0.05
@@ -188,16 +188,6 @@ HTTP 402 before settlement. Regression tests cover rejection and successful veri
 with mocked settlement. Future authorizations save nonce and validity metadata (never
 signatures) to `payment-authorizations.json` for reconciliation. Older authorizations
 lack that metadata, so the pre-authorization recovery mode must not bypass their guard.
-
-The original Mppx domain-mismatch attempt can also be recovered with `RESUME_CASE`.
-This narrowly scoped legacy path requires exactly one recorded authorization attempt,
-source-only reservations plus its retained 0.01 payment reservation, and the original
-`authorize-payment` failure. It waits for Base block time to exceed the logged signing
-time plus 330 seconds (the inspected legacy server's five-minute challenge default,
-plus margin), confirms the existing bridge and sufficient payer balance, and rejects
-any payer-to-merchant USDC transfer since bridge delivery or nonzero merchant USDC.
-It never releases the old reservation. Newer failures with saved authorization metadata
-are excluded from this legacy path. If expiry is pending, the log reports `retryAfter`.
 
 Receipt-backed payment recovery: `RESUME_CASE` can recognize a failure in
 `verify-merchant-balance` when the saved HTTP result was 200 and the recorded

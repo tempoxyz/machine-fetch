@@ -1,6 +1,4 @@
-import type { MaybePromise } from './common.js'
-import type { FundingSpend } from './policy.js'
-import type { RelayExec, RelayQuote, RelayRequest } from './route.js'
+import type { FundingSpend, MaybePromise, RelayExec, RelayQuote, RelayRequest } from './index.js'
 
 /** A fee maximum; included fees are already covered by maxAmountIn. */
 export type RelayFee = FundingSpend &
@@ -48,9 +46,6 @@ export type RelayStatus = Readonly<{
   amountOut?: bigint
 }>
 
-/** Backward-compatible strict resumable relay integration. */
-export type ResumableRelayRoute = GuaranteedResumableRelayRoute
-
 /** Estimate-only quote for providers that bind slippage during their own execution. */
 export type ProviderManagedRelayQuote = RelayQuote &
   Readonly<{
@@ -96,4 +91,4 @@ export type ProviderManagedRelayRoute = Readonly<{
 }>
 
 /** Strict or explicitly estimate-only resumable relay integration. */
-export type AnyResumableRelayRoute = ResumableRelayRoute | ProviderManagedRelayRoute
+export type AnyResumableRelayRoute = GuaranteedResumableRelayRoute | ProviderManagedRelayRoute

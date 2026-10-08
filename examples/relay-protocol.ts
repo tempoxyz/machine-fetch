@@ -1,6 +1,6 @@
+import { relayFund } from 'machine-fetch/funders/cross-chain'
 import { baseUsdc, tempoOusd } from 'machine-fetch/presets'
-import { relayFund } from 'machine-fetch/relay'
-import { type RelayProtocolOptions, relayProtocol } from 'machine-fetch/relay/protocol'
+import { type RelayProtocolOptions, relayProtocol } from 'machine-fetch/routes/relay-protocol'
 import { type Address, getAddress } from 'viem'
 
 /** Creates a Relay Protocol funder with application-owned signing and balance reads. */

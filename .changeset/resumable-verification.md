@@ -1,5 +1,5 @@
 ---
-"machine-fetch": patch
+"machine-fetch": minor
 ---
 
-Separate shared funding contracts from implementations while preserving public imports, and support strict Relay deposit-address quotes.
+Move shared contracts to `machine-fetch/interfaces` and implementations to `adapters/*`, `funders/*`, and `routes/*`. Remove flat compatibility exports and deprecated runner entry points. Add strict Relay deposit-address quotes.
