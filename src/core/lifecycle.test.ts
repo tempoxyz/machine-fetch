@@ -10,6 +10,7 @@ import type {
 } from '../interfaces/operation.js'
 import type { CrossChainRequest } from '../interfaces/route.js'
 import { baseUsdc, tempoOusd } from '../presets.js'
+import { CrossChainRecoveryError } from './errors.js'
 import { resolvePolicy } from './policy.js'
 import { createBeforePayment } from './prepare.js'
 
@@ -514,5 +515,98 @@ describe('explicit recovery', () => {
       amountIn: 99n,
       estimatedAmountIn: 100n,
     })
+  })
+})
+
+describe('recovery failures', () => {
+  test.each(['recover', 'prepare'] as const)(
+    '%s preserves the operation ID on balance errors',
+    async (method) => {
+      const f = setup()
+      await crossChainFund(f.options).prepare(requirement, { policy })
+      const rpcError = new Error('RPC unavailable')
+      for (const balance of [
+        () => Promise.reject(rpcError),
+        () => -1n,
+        () => '100' as unknown as bigint,
+      ]) {
+        const funder = crossChainFund({ ...f.options, balance })
+        const result =
+          method === 'recover'
+            ? funder.recover('operation')
+            : funder.prepare(requirement, { policy })
+        const error = await Promise.resolve(result).catch((error) => error)
+        expect(error).toBeInstanceOf(CrossChainRecoveryError)
+        expect(error.operationId).toBe('operation')
+        expect(error.cause).toBeInstanceOf(Error)
+        expect(error.cause.message).toMatch(/RPC unavailable|non-negative bigint/)
+      }
+      expect(f.submit).toHaveBeenCalledOnce()
+    },
+  )
+
+  test.each([undefined, 2])(
+    'bounds hung storage reads with deadline %s',
+    async (deadlineSeconds) => {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date('2026-10-08T00:00:00Z'))
+      const f = setup()
+      const get = vi.fn(() => new Promise<undefined>(() => undefined))
+      const funder = crossChainFund({ ...f.options, operations: { ...f.store, get } })
+      const promise = funder.recover(
+        'operation',
+        deadlineSeconds === undefined ? {} : { deadlineSeconds },
+      )
+      const rejected = expect(promise).rejects.toMatchObject({
+        name: 'CrossChainRecoveryError',
+        operationId: 'operation',
+      })
+      await vi.advanceTimersByTimeAsync((deadlineSeconds ?? 30) * 1000)
+      await rejected
+      expect(get).toHaveBeenCalledOnce()
+      expect(f.status).not.toHaveBeenCalled()
+      expect(f.submit).not.toHaveBeenCalled()
+    },
+  )
+
+  test('already-cancelled recovery never reads storage', async () => {
+    const f = setup()
+    const get = vi.fn(f.store.get)
+    const funder = crossChainFund({ ...f.options, operations: { ...f.store, get } })
+    const cause = new Error('Cancelled')
+    await expect(
+      funder.recover('operation', { signal: AbortSignal.abort(cause) }),
+    ).rejects.toMatchObject({
+      operationId: 'operation',
+      cause,
+    })
+    expect(get).not.toHaveBeenCalled()
+  })
+
+  test('cancellation interrupts storage and late completion never calls the provider', async () => {
+    const f = setup()
+    await crossChainFund(f.options).prepare(requirement, { policy })
+    const saved = f.entries.get('operation')
+    let finish!: (operation: CrossChainOperation | undefined) => void
+    const get = vi.fn(
+      () =>
+        new Promise<CrossChainOperation | undefined>((resolve) => {
+          finish = resolve
+        }),
+    )
+    const funder = crossChainFund({ ...f.options, operations: { ...f.store, get } })
+    const controller = new AbortController()
+    f.status.mockClear()
+    const promise = funder.recover('operation', { signal: controller.signal })
+    const rejected = expect(promise).rejects.toMatchObject({
+      name: 'CrossChainRecoveryError',
+      operationId: 'operation',
+    })
+    controller.abort()
+    await rejected
+    finish(saved)
+    await Promise.resolve()
+    expect(f.status).not.toHaveBeenCalled()
+    expect(f.submit).toHaveBeenCalledOnce()
   })
 })

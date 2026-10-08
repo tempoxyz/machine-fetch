@@ -526,7 +526,10 @@ Signing and provider status verification remain application responsibilities.
 `crossChainFund(...).recover(operationId, { signal?, deadlineSeconds? })` reconciles a saved
 operation without a payment challenge. It validates the configured endpoints, polls the saved
 route, and independently verifies destination balance. It never quotes, claims, submits, or creates
-a payment credential. The default recovery deadline is 30 seconds; unknown IDs fail explicitly.
+a payment credential. The default recovery deadline is 30 seconds and includes storage lookup. Cancellation is checked
+before lookup and after it completes; a late storage response cannot restart provider polling.
+Unknown IDs fail explicitly. Failed or invalid destination balance reads after submission or during
+recovery preserve the operation ID and original cause in `CrossChainRecoveryError`.
 
 ### Cancellation
 

@@ -35,17 +35,20 @@ export function crossChainFund(options: CrossChainFundOptions): CrossChainFunder
     name: 'relay',
     supportsFundingSpend: true,
     async recover(operationId, recovery = {}) {
-      const operation = await store.get(operationId)
-      if (!operation) throw new FundingError('Unknown funding operation')
-      assertOperation(operation, operation.requirementKey, from, to)
-      const route = routes.find((route) => route.name === operation.route)
-      if (!route) throw new CrossChainRecoveryError(operationId)
       const policy = resolvePolicy({ deadlineSeconds: recovery.deadlineSeconds ?? 30 })
       return beforeDeadline(
         nowSeconds() + policy.deadlineSeconds,
         operationId,
         recovery.signal,
         async (signal) => {
+          if (signal.aborted)
+            throw new CrossChainRecoveryError(operationId, { cause: signal.reason })
+          const operation = await store.get(operationId)
+          signal.throwIfAborted()
+          if (!operation) throw new FundingError('Unknown funding operation')
+          assertOperation(operation, operation.requirementKey, from, to)
+          const route = routes.find((route) => route.name === operation.route)
+          if (!route) throw new CrossChainRecoveryError(operationId)
           const result = await settleOperation({
             operation,
             route,
@@ -54,7 +57,10 @@ export function crossChainFund(options: CrossChainFundOptions): CrossChainFunder
             submit: false,
             pollIntervalMs,
           })
-          if ((await readBalance(options.balance, to)) < operation.request.amountOut)
+          if (
+            (await readFundedBalance(options.balance, to, operationId)) <
+            operation.request.amountOut
+          )
             throw new CrossChainRecoveryError(operationId)
           return {
             route: route.name,
@@ -149,7 +155,7 @@ export function crossChainFund(options: CrossChainFundOptions): CrossChainFunder
             submit: false,
             pollIntervalMs,
           })
-          const balance = await readBalance(options.balance, to)
+          const balance = await readFundedBalance(options.balance, to, operationId)
           if (balance < requirement.amount) throw new CrossChainRecoveryError(operationId)
           return {
             funding: {
@@ -252,12 +258,7 @@ export function crossChainFund(options: CrossChainFundOptions): CrossChainFunder
           throw new CrossChainRecoveryError(operationId, { cause })
         }
         signal.throwIfAborted()
-        let fundedBalance: bigint
-        try {
-          fundedBalance = await readBalance(options.balance, to)
-        } catch (cause) {
-          throw new CrossChainRecoveryError(operationId, { cause })
-        }
+        const fundedBalance = await readFundedBalance(options.balance, to, operationId)
         if (fundedBalance < requirement.amount)
           throw new CrossChainRecoveryError(operationId, {
             message: `Relay confirmation did not acquire the required balance; reconcile operation ${operationId} before retrying`,
@@ -521,4 +522,16 @@ async function readBalance(
   if (typeof balance !== 'bigint' || balance < 0n)
     throw new FundingError('Destination balance must be a non-negative bigint')
   return balance
+}
+
+async function readFundedBalance(
+  read: CrossChainFundOptions['balance'],
+  account: EvmAccount,
+  operationId: string,
+): Promise<bigint> {
+  try {
+    return await readBalance(read, account)
+  } catch (cause) {
+    throw new CrossChainRecoveryError(operationId, { cause })
+  }
 }
