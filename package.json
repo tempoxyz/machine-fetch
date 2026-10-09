@@ -154,7 +154,7 @@
   "devDependencies": {
     "@biomejs/biome": "2.5.13",
     "@changesets/cli": "3.0.2",
-    "@modelcontextprotocol/sdk": "1.30.0",
+    "@modelcontextprotocol/sdk": "1.31.0",
     "@relay-protocol/settlement-sdk": "0.0.143",
     "@types/node": "^24.0.0",
     "@types/react": "^19.0.0",
@@ -185,8 +185,6 @@
       "@uniswap/swap-router-contracts>@openzeppelin/contracts": "-",
       "@uniswap/swap-router-contracts>hardhat-watcher": "-",
       "@uniswap/v3-periphery>@openzeppelin/contracts": "-",
-      "fast-uri@>=3.0.0 <3.1.7": "3.1.7",
-      "hono": "4.13.5",
       "image-size": "file:./vendor/image-size",
       "js-yaml": "4.3.2",
       "qs": "6.16.0",
