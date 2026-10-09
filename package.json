@@ -152,8 +152,8 @@
     }
   },
   "devDependencies": {
-    "@biomejs/biome": "2.5.13",
-    "@changesets/cli": "3.0.2",
+    "@biomejs/biome": "2.5.15",
+    "@changesets/cli": "3.0.3",
     "@modelcontextprotocol/sdk": "1.31.0",
     "@relay-protocol/settlement-sdk": "0.0.143",
     "@types/node": "^24.0.0",
@@ -170,8 +170,8 @@
     "pkg-pr-new": "0.0.88",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
-    "solc": "0.8.30",
-    "tsx": "4.23.13",
+    "solc": "0.8.37",
+    "tsx": "4.23.15",
     "typescript": "7.0.2",
     "viem": "2.57.1",
     "vite": "^8.0.0",
