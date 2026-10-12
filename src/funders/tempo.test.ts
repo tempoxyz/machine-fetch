@@ -123,6 +123,7 @@ describe('tempoDex', () => {
         outputs: [{ address: eurOutput, currency: 'EUR' }],
       })
       const context: FundContext = {
+        signal,
         policy: { sameCurrencyOnly, maxSlippageBps: 100, deadlineSeconds: 30 },
       }
       expect(funder.prepare({ ...requirement, asset: eurOutput }, context)).toEqual({
