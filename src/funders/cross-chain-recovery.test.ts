@@ -1,6 +1,6 @@
 import type { Address } from 'viem'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { fundingState } from '../../test/cross-chain.js'
+import { fundingState } from '../../test/fixtures/cross-chain.js'
 import { FundingError } from '../core/errors.js'
 import { resolvePolicy } from '../core/policy.js'
 import { createBeforePayment } from '../core/prepare.js'

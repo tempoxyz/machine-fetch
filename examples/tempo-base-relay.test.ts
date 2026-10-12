@@ -1,11 +1,11 @@
+import { fundPayment, planPayment } from 'machine-fetch'
+import type { BoundedCrossChainQuote, CrossChainRoute } from 'machine-fetch/interfaces/evm'
+import { baseUsdc, tempoOusd } from 'machine-fetch/presets'
 import type { Address } from 'viem'
 import { zeroAddress } from 'viem'
 import { describe, expect, test, vi } from 'vitest'
-import { tempoOusdToBaseUsdc } from '../examples/tempo-base-relay.js'
-import { fundingState } from '../test/cross-chain.js'
-import { fundPayment, planPayment } from './index.js'
-import type { BoundedCrossChainQuote, CrossChainRoute } from './interfaces/evm.js'
-import { baseUsdc, tempoOusd } from './presets.js'
+import { fundingState } from '../test/fixtures/cross-chain.js'
+import { tempoOusdToBaseUsdc } from './tempo-base-relay.js'
 
 const account = '0x0000000000000000000000000000000000000001' as Address
 const ousd = tempoOusd(zeroAddress).asset

@@ -1,5 +1,5 @@
-import type { CrossChainOperation } from '../src/interfaces/evm.js'
-import { baseUsdc, tempoOusd } from '../src/presets.js'
+import type { CrossChainOperation } from '../../src/interfaces/evm.js'
+import { baseUsdc, tempoOusd } from '../../src/presets.js'
 
 const address = '0x0000000000000000000000000000000000000001'
 export const storedOperation: CrossChainOperation = {
