@@ -7,8 +7,10 @@ import {
   type Ledger,
   ledgerFileName,
   loadLedger,
+  nativeFeeMicroUsd,
   reserveDebit,
   reservedTotal,
+  tempoFeeMicroUsd,
 } from './ledger.js'
 import { read, save } from './store.js'
 
@@ -106,4 +108,26 @@ test('an exhausted budget neither records nor persists the reservation', () => {
   expect(() => reserveDebit(file, ledger, 'mppx-relay-payment', 10001n)).toThrow('BUDGET_EXHAUSTED')
   expect(ledger.reservations).toHaveLength(1)
   expect(read<Ledger>(file).reservations).toHaveLength(1)
+})
+
+test.each([
+  { gas: 0n, maxFeePerGas: 0n, microUsd: 0n },
+  { gas: 1n, maxFeePerGas: 1n, microUsd: 1n },
+  { gas: 1n, maxFeePerGas: 10n ** 12n, microUsd: 1n },
+  { gas: 1n, maxFeePerGas: 10n ** 12n + 1n, microUsd: 2n },
+  { gas: 50_000n, maxFeePerGas: 20_000_000_000n, microUsd: 1_000n },
+])(
+  'Tempo fee $gas x $maxFeePerGas rounds up to $microUsd micro-USD',
+  ({ gas, maxFeePerGas, microUsd }) => {
+    expect(tempoFeeMicroUsd(gas, maxFeePerGas)).toBe(microUsd)
+  },
+)
+
+test.each([
+  { wei: 0n, microUsd: 0n },
+  { wei: 1n, microUsd: 1n },
+  { wei: 1_000_000_000_000n, microUsd: 10_000n },
+  { wei: 10n ** 18n, microUsd: 10_000_000_000n },
+])('native balance $wei wei is valued at $microUsd micro-USD', ({ wei, microUsd }) => {
+  expect(nativeFeeMicroUsd(wei)).toBe(microUsd)
 })
