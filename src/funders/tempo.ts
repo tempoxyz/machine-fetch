@@ -71,8 +71,10 @@ export function tempoDex(options: TempoDexOptions = {}): Funder {
       const tokenIn = inputs
         .filter((token) => !policy.sameCurrencyOnly || token.currency === currency)
         .map((token) => token.address)
-      // Without an eligible input, pay from the existing balance and let Mppx reject a shortfall.
-      if (tokenIn.length === 0) return undefined
+      // Explicitly disable swapping: Mppx otherwise falls back to the method's own auto-swap
+      // settings. Payment then uses the existing balance, and Mppx rejects a shortfall.
+      if (tokenIn.length === 0)
+        return Object.freeze({ context: Object.freeze({ autoSwap: false }) })
       return Object.freeze({
         context: Object.freeze({
           autoSwap: Object.freeze({

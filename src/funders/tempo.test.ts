@@ -97,7 +97,9 @@ describe('tempoDex', () => {
     const context: FundContext = {
       policy: { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineSeconds: 30 },
     }
-    expect(funder.prepare({ ...requirement, asset: eurc }, context)).toBeUndefined()
+    expect(funder.prepare({ ...requirement, asset: eurc }, context)).toEqual({
+      context: { autoSwap: false },
+    })
   })
 
   test.each([31337, 42431])('resolves only the explicitly selected chain %i', (chainId) => {
