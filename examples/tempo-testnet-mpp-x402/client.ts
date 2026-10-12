@@ -29,7 +29,7 @@ export async function run(options: ClientOptions): Promise<void> {
   await Actions.faucet.fundSync(tempoClient, { account, timeout: 30_000 })
 
   const funder = relay({
-    id: () => 'demo-payment',
+    operationId: () => 'demo-payment',
     // Faucet-funded demo only; use a persistent store for restart recovery.
     operations: memoryStore(),
     payerPrivateKey: privateKey,

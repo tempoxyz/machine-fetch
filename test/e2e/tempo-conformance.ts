@@ -7,7 +7,7 @@ import { tempo } from 'mppx/client'
 import { type Address, createClient, type Hex, http, parseEventLogs } from 'viem'
 import { getTransactionReceipt } from 'viem/actions'
 import { Abis, Actions, Addresses } from 'viem/tempo'
-import { withServer } from './servers/runtime.js'
+import { failed, withServer } from './servers/runtime.js'
 import { tempoServer } from './servers/tempo-server.js'
 import { runLocal } from './setup.js'
 
@@ -122,26 +122,27 @@ await runLocal(async (local) => {
       for (const inputs of [[], [local.tempoUsdc]]) {
         await reset(0n)
         let settlement: Awaited<ReturnType<typeof request>> | undefined
+        let failure: unknown
         try {
           settlement = await request(origin, inputs)
-        } catch {
-          // A strict input allowlist must reject when none of its inputs can fund the payment.
+        } catch (error) {
+          failure = error
         }
+        // A strict input allowlist must fail on-chain for lack of funds, not for infrastructure.
+        const rejected =
+          failure instanceof Error &&
+          (failure.name === 'TransactionExecutionError' || /reverted/.test(failure.message))
         results.push({
           case: 'configured inputs exclude pathUSD',
           inputs,
-          status: settlement ? 'FAIL' : 'PASS',
+          status: rejected ? 'PASS' : 'FAIL',
+          ...(failure instanceof Error ? { failure: failure.name } : {}),
           ...(settlement ?? {}),
         })
         save()
       }
     },
   )
-}).catch(() => {
-  console.error(
-    'Local conformance setup or execution failed; retained results identify the last completed case.',
-  )
-  process.exitCode = 1
-})
+}).catch(failed)
 for (const result of results) if (result.status) console.log(JSON.stringify(result))
 if (results.some((result) => result.status === 'FAIL')) process.exitCode = 1

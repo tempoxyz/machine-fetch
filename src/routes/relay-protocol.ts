@@ -3,10 +3,10 @@ import { immutableSnapshot } from '../core/immutable.js'
 import type { MaybePromise } from '../interfaces/common.js'
 import type {
   BoundedCrossChainQuote,
-  BoundedCrossChainRoute,
-  CrossChainOperation,
-} from '../interfaces/operation.js'
-import type { CrossChainQuoteBase, CrossChainRequest } from '../interfaces/route.js'
+  CrossChainQuoteBase,
+  CrossChainRequest,
+  CrossChainRoute,
+} from '../interfaces/cross-chain.js'
 
 /** Transaction fields returned in a Relay Protocol step. Execution must validate them before use. */
 type RelayTx = Readonly<Record<string, unknown>> &
@@ -55,6 +55,8 @@ type RelayProtocolCurrencyAmount = Readonly<{
 
 /** Provider endpoint and quote settings. */
 type RelayQuoteOptions = Readonly<{
+  /** Route name; set distinct names to configure several Relay endpoints. @default relay-protocol */
+  name?: string
   /** Relay API base URL. @default https://api.relay.link */
   url?: string
   /** Fetch implementation override. @default globalThis.fetch */
@@ -73,22 +75,28 @@ export type RelayProtocolOptions = RelayQuoteOptions &
     ): MaybePromise<Pick<BoundedCrossChainQuote, 'maxAmountIn' | 'fees' | 'expiresAt'>>
     submit(quote: RelayApiQuote, request: CrossChainRequest): MaybePromise<{ reference: string }>
     /** Recover via operation.quote.reference even when no submission reference was saved. */
-    status: BoundedCrossChainRoute['status']
+    status: CrossChainRoute<BoundedCrossChainQuote>['status']
   }>
 
 /** Creates a resumable Relay route with application-supplied signing and status lookup. */
-export function relayProtocol(options: RelayProtocolOptions): BoundedCrossChainRoute {
+export function relayProtocol(
+  options: RelayProtocolOptions,
+): CrossChainRoute<BoundedCrossChainQuote> {
   return Object.freeze({
-    name: 'relay-protocol',
+    name: options.name ?? 'relay-protocol',
+    executionMode: 'bounded',
     async quote(request) {
-      const quote = await fetchRelayQuote(options, request)
-      const guarantees = await options.guarantees(quote.data as RelayApiQuote, request)
+      const { amountIn, data, reference } = await fetchRelayQuote(options, request)
+      const { maxAmountIn, fees, expiresAt } = await options.guarantees(data, request)
       return immutableSnapshot({
-        ...guarantees,
-        ...quote,
-        expiresAt: guarantees.expiresAt,
+        amountIn,
+        data,
+        reference,
         amountOut: request.amountOut,
         minAmountOut: request.amountOut,
+        maxAmountIn,
+        fees,
+        expiresAt,
       })
     },
     async submit({ quote, request }) {
@@ -97,16 +105,14 @@ export function relayProtocol(options: RelayProtocolOptions): BoundedCrossChainR
       validateProviderQuote(providerQuote, request)
       return options.submit(providerQuote, request)
     },
-    status(operation: CrossChainOperation<BoundedCrossChainQuote>, context) {
-      return options.status(operation, context)
-    },
+    status: (operation, context) => options.status(operation, context),
   })
 }
 
 async function fetchRelayQuote(
   options: RelayQuoteOptions,
   request: CrossChainRequest,
-): Promise<CrossChainQuoteBase> {
+): Promise<CrossChainQuoteBase & Readonly<{ data: RelayApiQuote }>> {
   const fetchQuote = options.fetch ?? globalThis.fetch
   const url = (options.url ?? 'https://api.relay.link').replace(/\/$/, '')
   const response = await fetchQuote(`${url}/quote/v2`, {
@@ -135,12 +141,7 @@ async function fetchRelayQuote(
   const amountIn = validateProviderQuote(providerQuote, request)
   const reference = providerQuote.steps?.find((step) => step.requestId)?.requestId
   if (!reference) throw new FundingError('Relay Protocol quote has no request ID')
-  return Object.freeze({
-    amountIn,
-    data: providerQuote,
-    expiresAt: request.deadline,
-    reference,
-  })
+  return Object.freeze({ amountIn, data: providerQuote, reference })
 }
 
 function validateProviderQuote(quote: RelayApiQuote, request: CrossChainRequest): bigint {

@@ -12,7 +12,7 @@ import type {
   PaymentClient,
   PaymentRequirement,
 } from '../interfaces/payment.js'
-import { requestSignal } from './request.js'
+import { requestSignal, x402PaymentRequirement } from './shared.js'
 
 /** Mppx CLI payment-extension contract. */
 export type MppxExtension = Readonly<{
@@ -71,9 +71,9 @@ export function mppxFetch<
   const { funders, onEvent, policy, ...mppx } = options
   return machineFetch({
     client: createMppxPayment(mppx),
-    ...(funders ? { funders } : {}),
-    ...(onEvent ? { onEvent } : {}),
-    ...(policy ? { policy } : {}),
+    funders,
+    onEvent,
+    policy,
   })
 }
 
@@ -102,7 +102,7 @@ export function extension(options: MppxExtensionOptions = {}): MppxExtension {
   const beforePayment = createBeforePayment(machineFetchOptions)
   return Object.freeze({
     async preparePayment({ challenge, credentialContext, signal }) {
-      const prepared = await beforePayment(mppxRequirement(challenge), signal ? { signal } : {})
+      const prepared = await beforePayment(mppxRequirement(challenge), { signal })
       if (!prepared || !Object.hasOwn(prepared, 'context')) return
       if (credentialContext === undefined)
         return Object.freeze({ credentialContext: prepared.context })
@@ -134,10 +134,7 @@ function createMppxPayment<
           polyfill: false,
           async onChallenge(challenge, { createCredential }) {
             signal?.throwIfAborted()
-            const prepared = await beforePayment(
-              mppxRequirement(challenge),
-              signal ? { signal } : {},
-            )
+            const prepared = await beforePayment(mppxRequirement(challenge), { signal })
             signal?.throwIfAborted()
             return createCredential(prepared?.context as never)
           },
@@ -192,18 +189,9 @@ export function mppxRequirement(challenge: Challenge.Challenge): PaymentRequirem
 
 function normalizeX402Challenge(challenge: Challenge.Challenge): PaymentRequirement {
   const request = X402.PaymentRequirementsSchema.parse(challenge.request)
-  const resource = recordField(challenge.request, 'resource')
-  return immutableSnapshot({
-    protocol: 'x402',
-    method: request.scheme,
-    intent: X402.exactIntent,
-    network: request.network,
-    asset: request.asset,
-    amount: BigInt(request.amount),
-    recipient: request.payTo,
-    resource: stringField(resource ?? {}, 'url') ?? challenge.realm,
-    metadata: { challengeMeta: challenge.meta, request: challenge.request },
-  })
+  const resource = stringField(recordField(challenge.request, 'resource') ?? {}, 'url')
+  // Mppx translates only x402 v2 challenges.
+  return immutableSnapshot(x402PaymentRequirement(request, resource ?? challenge.realm, 2))
 }
 
 function stringField(value: Readonly<Record<string, unknown>>, key: string): string | undefined {

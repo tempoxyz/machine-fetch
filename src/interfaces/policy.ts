@@ -33,15 +33,6 @@ export type PaymentPolicy = Readonly<{
   deadlineSeconds?: number
 }>
 
-/** Fully resolved policy passed to funders. */
-export type ResolvedPaymentPolicy = Readonly<{
-  /** Per-selected-payment ceiling; undefined means no ceiling. */
-  maxPayment?: bigint | Money
-  maxFundingSpend?: readonly FundingSpend[]
-  /** Whether the funder must restrict funding to the same reference currency. */
-  sameCurrencyOnly: boolean
-  /** Maximum funding slippage in basis points. */
-  maxSlippageBps: number
-  /** Funding deadline duration in whole seconds; not a general request timeout. */
-  deadlineSeconds: number
-}>
+/** Fully resolved policy passed to funders; funding controls carry their defaults. */
+export type ResolvedPaymentPolicy = Pick<PaymentPolicy, 'maxPayment' | 'maxFundingSpend'> &
+  Required<Pick<PaymentPolicy, 'sameCurrencyOnly' | 'maxSlippageBps' | 'deadlineSeconds'>>

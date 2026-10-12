@@ -7,10 +7,16 @@ import { addSlippage } from '../core/policy.js'
 import { acquiredReceipt, availableReceipt } from '../core/receipt.js'
 import { nowSeconds, untilDeadline, withTimeout } from '../core/time.js'
 import { assertQuoteOptions, isTokenDecimals } from '../core/validate.js'
-import type { EvmClient, EvmFundOptions, EvmToken } from '../interfaces/evm.js'
+import type {
+  EvmClient,
+  EvmFundOptions,
+  EvmQuote,
+  EvmQuoteRequest,
+  EvmRoute,
+  EvmToken,
+} from '../interfaces/evm.js'
 import type { FundContext, Funder, PaymentPreparation } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
-import type { EvmQuote, EvmQuoteRequest, EvmRoute } from '../interfaces/route.js'
 
 const defaultConcurrency = 4
 const defaultTimeoutMs = 10_000
@@ -64,15 +70,10 @@ export function evmFund(options: EvmFundOptions): Funder {
         asset: resolved.token.address,
         decimals: resolved.token.decimals,
         ...(resolved.token.currency ? { currency: resolved.token.currency } : {}),
-        metadata: Object.freeze({
-          ...requirement.metadata,
-          chainId: resolved.chainId,
-          token: resolved.token,
-        }),
       })
     },
     async prepare(requirement, context) {
-      context.signal?.throwIfAborted()
+      context.signal.throwIfAborted()
       if (context.policy.maxFundingSpend)
         throw new FundingError('EVM funder does not support maxFundingSpend')
       const resolved = resolveRequirement(requirement, configured.outputs)
@@ -92,7 +93,7 @@ export function evmFund(options: EvmFundOptions): Funder {
 /** Checks the target balance, then acquires only the shortfall through the cheapest live route. */
 async function acquire(acquisition: Acquisition): Promise<PaymentPreparation> {
   const { options, context, client, account, requirement, resolved } = acquisition
-  context.signal?.throwIfAborted()
+  context.signal.throwIfAborted()
   const deadline = nowSeconds() + context.policy.deadlineSeconds
   const targetBalance = await balanceOf(options, client, account, resolved.token)
   if (targetBalance >= requirement.amount)
@@ -113,7 +114,7 @@ async function acquire(acquisition: Acquisition): Promise<PaymentPreparation> {
       quote: selected.quote,
       maxAmountIn: selected.maxAmountIn,
       deadline: Math.min(deadline, selected.quote.expiresAt ?? Number.POSITIVE_INFINITY),
-      ...(context.signal ? { signal: context.signal } : {}),
+      signal: context.signal,
     }),
   )
   const fundedBalance = await balanceOf(options, client, account, resolved.token)
@@ -121,7 +122,7 @@ async function acquire(acquisition: Acquisition): Promise<PaymentPreparation> {
     throw new FundingError('Route completed without acquiring the required payment balance')
   return Object.freeze({
     funding: acquiredReceipt({
-      route: selected.route,
+      route: selected.route.name,
       network: requirement.network,
       assetIn: selected.tokenIn.address,
       assetOut: resolved.token.address,
@@ -169,12 +170,16 @@ async function selectCandidate(
       return maxAmountIn <= balance ? { route, tokenIn, quote, maxAmountIn } : undefined
     },
   )
-  context.signal?.throwIfAborted()
-  const selected = results.filter(({ quote }) => isLive(quote)).sort(compareCandidates)[0]
-  if (!selected || deadline <= nowSeconds())
+  context.signal.throwIfAborted()
+  const selected = results
+    .filter(({ quote }) => isLive(quote))
+    .sort(compareCandidates(currencyOf(resolved.token)))[0]
+  if (!selected)
     throw new NoRouteError('No trusted route can acquire the required payment asset', {
       cause: failureCause(failures, 'Route quote failures'),
     })
+  if (deadline <= nowSeconds())
+    throw new FundingError('EVM funding deadline expired before route execution')
   return selected
 }
 
@@ -191,6 +196,7 @@ async function fundedInputs(
         (!!token.currency && token.currency.toUpperCase() === target.currency?.toUpperCase())),
   )
   if (eligible.length === 0) throw new NoRouteError('No eligible payment asset is configured')
+  // Unlike quotes, a failed balance read fails the acquisition at once rather than one candidate.
   const funded = (
     await Promise.all(
       eligible.map(async (tokenIn) => ({
@@ -208,7 +214,7 @@ function quoteRoute(
   route: EvmRoute,
   parameters: Omit<EvmQuoteRequest, 'signal'>,
   timeoutMs: number,
-  signal: AbortSignal | undefined,
+  signal: AbortSignal,
 ): Promise<EvmQuote | undefined> {
   return withTimeout(
     async (routeSignal) => route.quote(Object.freeze({ ...parameters, signal: routeSignal })),
@@ -270,11 +276,28 @@ function resolveTokens(tokens: readonly Token[], chainId: number): EvmToken[] {
   })
 }
 
-function compareCandidates(left: Candidate, right: Candidate): number {
-  if (left.tokenIn.currency?.toUpperCase() !== right.tokenIn.currency?.toUpperCase()) return 0
-  const leftScaled = left.quote.amountIn * 10n ** BigInt(right.tokenIn.decimals)
-  const rightScaled = right.quote.amountIn * 10n ** BigInt(left.tokenIn.decimals)
-  return leftScaled < rightScaled ? -1 : leftScaled > rightScaled ? 1 : 0
+/**
+ * Orders candidates totally: inputs in the target currency first, then other currencies by code,
+ * then the lowest decimal-normalized input. Amounts are compared only within one currency because
+ * no exchange rate is known.
+ */
+function compareCandidates(targetCurrency: string) {
+  return (left: Candidate, right: Candidate): number => {
+    const leftCurrency = currencyOf(left.tokenIn)
+    const rightCurrency = currencyOf(right.tokenIn)
+    if (leftCurrency !== rightCurrency) {
+      if (leftCurrency === targetCurrency) return -1
+      if (rightCurrency === targetCurrency) return 1
+      return leftCurrency < rightCurrency ? -1 : 1
+    }
+    const leftScaled = left.quote.amountIn * 10n ** BigInt(right.tokenIn.decimals)
+    const rightScaled = right.quote.amountIn * 10n ** BigInt(left.tokenIn.decimals)
+    return leftScaled < rightScaled ? -1 : leftScaled > rightScaled ? 1 : 0
+  }
+}
+
+function currencyOf(token: EvmToken): string {
+  return token.currency?.toUpperCase() ?? ''
 }
 
 async function withLock<value>(

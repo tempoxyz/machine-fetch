@@ -10,7 +10,7 @@ pnpm test:e2e
 | Example | Run |
 | --- | --- |
 | [Tempo swap + payment](./swap-and-pay/client.ts) | `pnpm example:swap-and-pay` |
-| [Spending limits](./swap-with-limits/client.ts) | `pnpm example:swap-with-limits` |
+| [Spending limits](./swap-with-limits/) | `pnpm example:swap-with-limits` |
 | [Uniswap + x402](./swap-x402/client.ts) | `pnpm example:swap-x402` |
 | [Cross-chain + x402](./cross-chain-swap/client.ts) | `pnpm example:cross-chain-swap` |
 
@@ -20,3 +20,20 @@ fixtures](../test/e2e/) seed a pathUSD/USDC Tempo order book and a USDT/USDC Uni
 generate payers and recipients in memory, and assert balances. USDC and USDT are local test
 contracts. The cross-chain example uses a local inventory relay with a fixed 1:1 rate; it emulates
 the relay boundary, not a production provider.
+
+## Integration snippets
+
+These typecheck in CI but need your own keys, endpoints, or providers:
+
+| File | Shows |
+| --- | --- |
+| [tempo-autoswap.ts](./tempo-autoswap.ts) | Tempo MPP payment funded from OUSD through `tempoDex` |
+| [mppx-x402.ts](./mppx-x402.ts) | One Mppx client paying MPP or x402 challenges |
+| [existing-x402.ts](./existing-x402.ts) | Adding a payment limit to an existing x402 client |
+| [client-transport.ts](./client-transport.ts) | A custom Fetch transport under `x402Fetch` |
+| [evm-fund.ts](./evm-fund.ts) | Same-chain EVM funding through trusted routes |
+| [custom-funder.ts](./custom-funder.ts) | A minimal custom `Funder` |
+| [tempo-base-relay.ts](./tempo-base-relay.ts) | Tempo OUSD to Base USDC cross-chain funding |
+| [relay-protocol.ts](./relay-protocol.ts) | Relay Protocol route with application signing |
+| [cross-chain-x402.ts](./cross-chain-x402.ts), [cross-chain-mppx.ts](./cross-chain-mppx.ts), [mppx-cross-chain.config.ts](./mppx-cross-chain.config.ts) | Wiring cross-chain funding into each client |
+| [tempo-testnet-mpp-x402](./tempo-testnet-mpp-x402/) | A live Tempo testnet walkthrough |

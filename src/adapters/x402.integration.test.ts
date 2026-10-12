@@ -4,12 +4,14 @@ import { x402Client } from '@x402/core/client'
 import { decodePaymentSignatureHeader, encodePaymentRequiredHeader } from '@x402/core/http'
 import type { PaymentRequired, SchemeNetworkClient } from '@x402/core/types'
 import type { Address } from 'viem'
+import { zeroAddress } from 'viem'
 import { base, tempo } from 'viem/chains'
 import { usdc } from 'viem/tokens'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { tempoOusdToBaseUsdc } from '../../examples/tempo-base-relay.js'
-import { fundingState } from '../../test/cross-chain.js'
-import type { CrossChainRequest } from '../interfaces/route.js'
+import { fundingState } from '../../test/fixtures/cross-chain.js'
+import type { CrossChainRequest } from '../interfaces/evm.js'
+import { tempoOusd } from '../presets.js'
 
 import { x402Fetch } from './x402.js'
 
@@ -47,7 +49,7 @@ describe('official x402 live HTTP integration', () => {
     let tempoOusdBalance = 101n
     const steps: string[] = []
     const payer = '0x0000000000000000000000000000000000000004' as Address
-    const ousd = '0x0000000000000000000000000000000000000003' as Address
+    const ousd = tempoOusd(zeroAddress).asset
     const baseUsdcc = usdc.addresses[base.id]
     if (!baseUsdcc) throw new Error('Base USDC is not defined')
     let relayRequest: unknown
@@ -143,7 +145,6 @@ describe('official x402 live HTTP integration', () => {
           status: 'confirmed',
         }),
       },
-      ousd,
       sourceAccount: payer,
       destinationAccount: payer,
       readBaseUsdcBalance: async () => {
@@ -194,13 +195,13 @@ describe('official x402 live HTTP integration', () => {
         throw new Error('relay unavailable')
       },
       fundedBalance: 0n,
-      message: 'Relay state is ambiguous',
+      message: 'Cross-chain state is ambiguous',
     },
     {
       name: 'relay under-delivery',
       fund: async () => ({ amountIn: 101n, reference: 'short-fill' }),
       fundedBalance: 99n,
-      message: 'Relay confirmation did not acquire the required balance',
+      message: 'Cross-chain confirmation did not acquire the required balance',
     },
   ])(
     '$name prevents credential creation and HTTP retry',
@@ -209,7 +210,6 @@ describe('official x402 live HTTP integration', () => {
       let credentials = 0
       let balance = 0n
       const payer = '0x0000000000000000000000000000000000000004' as Address
-      const ousd = '0x0000000000000000000000000000000000000003' as Address
       const baseUsdcc = usdc.addresses[base.id]
       if (!baseUsdcc) throw new Error('Base USDC is not defined')
       const { origin } = await listen((request, response) => {
@@ -271,7 +271,6 @@ describe('official x402 live HTTP integration', () => {
             status: 'confirmed',
           }),
         },
-        ousd,
         sourceAccount: payer,
         destinationAccount: payer,
         readBaseUsdcBalance: async () => balance,

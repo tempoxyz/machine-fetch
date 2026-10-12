@@ -1,14 +1,14 @@
 import type { Address } from 'viem'
 import { describe, expect, test, vi } from 'vitest'
 import { FundingError } from '../core/errors.js'
-import type { CrossChainRequest } from '../interfaces/route.js'
+import type { CrossChainRequest } from '../interfaces/evm.js'
 
 import { baseUsdc, tempoOusd } from '../presets.js'
 import { type RelayApiQuote, type RelayProtocolOptions, relayProtocol } from './relay-protocol.js'
 
 const account = '0x0000000000000000000000000000000000000001' as Address
 const ousd = '0x0000000000000000000000000000000000000002' as Address
-const source = tempoOusd({ account, asset: ousd })
+const source = { ...tempoOusd(account), asset: ousd }
 const destination = baseUsdc(account)
 const request: CrossChainRequest = {
   amountOut: 100n,

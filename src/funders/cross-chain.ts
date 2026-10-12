@@ -1,22 +1,28 @@
 import { failureCause, settleConcurrent } from '../core/concurrent.js'
-import { CrossChainRecoveryError, FundingError, NoRouteError } from '../core/errors.js'
+import { FundingError, NoRouteError } from '../core/errors.js'
 import { immutableSnapshot } from '../core/immutable.js'
-import { settleOperation } from '../core/lifecycle.js'
 import { addSlippage, resolvePolicy, spendKey } from '../core/policy.js'
 import { acquiredReceipt, availableReceipt } from '../core/receipt.js'
 import { nowSeconds, untilDeadline, withTimeout } from '../core/time.js'
 import { assertQuoteOptions, isEvmAddress, isPositive, isTokenDecimals } from '../core/validate.js'
-import type { CrossChainFunder, CrossChainFundOptions, EvmAccount } from '../interfaces/evm.js'
-import type { FundContext, FundingReceipt, PaymentPreparation } from '../interfaces/funder.js'
 import type {
   BoundedCrossChainQuote,
+  CrossChainFunder,
+  CrossChainFundOptions,
   CrossChainOperation,
+  CrossChainQuote,
+  CrossChainQuoteBase,
+  CrossChainRequest,
   CrossChainRoute,
   EstimatedCrossChainQuote,
-} from '../interfaces/operation.js'
+  EvmAccount,
+} from '../interfaces/cross-chain.js'
+import type { FundContext, FundingReceipt, PaymentPreparation } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
 import type { FundingSpend, ResolvedPaymentPolicy } from '../interfaces/policy.js'
-import type { CrossChainQuoteBase, CrossChainRequest } from '../interfaces/route.js'
+import { CrossChainRecoveryError, settleOperation } from './operation.js'
+
+export { CrossChainRecoveryError } from './operation.js'
 
 const defaultConcurrency = 4
 const defaultTimeoutMs = 10_000
@@ -29,7 +35,7 @@ type Settings = Readonly<{
   routes: readonly CrossChainRoute[]
   store: CrossChainFundOptions['operations']
   balance: CrossChainFundOptions['balance']
-  operationId: CrossChainFundOptions['id']
+  operationId: CrossChainFundOptions['operationId']
   concurrency: number
   timeoutMs: number
   pollIntervalMs: number
@@ -45,9 +51,9 @@ type Attempt = Readonly<{
   signal: AbortSignal
 }>
 
-type Candidate = Readonly<{ quote: CrossChainQuoteBase; route: CrossChainRoute }>
+type Candidate = Readonly<{ quote: CrossChainQuote; route: CrossChainRoute }>
 
-/** Creates a funder that obtains an exact payment shortfall through trusted relay routes. */
+/** Creates a funder that obtains an exact payment shortfall through trusted cross-chain routes. */
 export function crossChainFund(options: CrossChainFundOptions): CrossChainFunder {
   validateOptions(options)
   const settings: Settings = Object.freeze({
@@ -56,7 +62,7 @@ export function crossChainFund(options: CrossChainFundOptions): CrossChainFunder
     routes: Object.freeze(options.routes.map(routeSnapshot)),
     store: options.operations,
     balance: options.balance,
-    operationId: options.id,
+    operationId: options.operationId,
     concurrency: options.concurrency ?? defaultConcurrency,
     timeoutMs: options.timeoutMs ?? defaultTimeoutMs,
     pollIntervalMs: options.pollIntervalMs ?? defaultPollIntervalMs,
@@ -68,21 +74,30 @@ export function crossChainFund(options: CrossChainFundOptions): CrossChainFunder
     { policy, signal: outerSignal }: FundContext,
     operationIdFor: (requirementKey: string) => string,
   ): Promise<PaymentPreparation> => {
-    outerSignal?.throwIfAborted()
+    outerSignal.throwIfAborted()
     if (!matchesDestination(requirement, to))
-      throw new FundingError('Relay destination does not match the selected payment')
+      throw new FundingError('Cross-chain destination does not match the selected payment')
     if (policy.sameCurrencyOnly && from.currency.toUpperCase() !== to.currency.toUpperCase())
-      throw new NoRouteError('Relay source and destination currencies do not match')
+      throw new NoRouteError('Cross-chain source and destination currencies do not match')
     const requirementKey = requirementKeyOf(requirement)
     const operationId = operationIdFor(requirementKey)
     if (typeof operationId !== 'string' || !operationId.trim())
-      throw new FundingError('Relay operation ID must be a non-empty string')
+      throw new FundingError('Cross-chain operation ID must be a non-empty string')
+    outerSignal.throwIfAborted()
     const deadline = nowSeconds() + policy.deadlineSeconds
+    // Once funding work starts, another worker sharing this ID may claim and submit it at any time,
+    // so expiry and cancellation always require reconciliation.
     return beforeDeadline(deadline, operationId, outerSignal, async (signal) => {
       const existing = await settings.store.get(operationId)
       if (existing)
         return Object.freeze({
-          funding: await reconcile(settings, existing, requirementKey, requirement.amount, signal),
+          funding: await reconcile(
+            settings,
+            existing,
+            [requirementKey, legacyRequirementKeyOf(requirement)],
+            requirement.amount,
+            signal,
+          ),
         })
       return acquire(settings, {
         requirement,
@@ -96,8 +111,8 @@ export function crossChainFund(options: CrossChainFundOptions): CrossChainFunder
   }
 
   return Object.freeze({
-    name: 'relay',
-    supportsFundingSpend: true,
+    name: 'cross-chain',
+    enforcesFundingSpend: true,
     async recover(operationId, recovery = {}) {
       const { deadlineSeconds } = resolvePolicy(
         recovery.deadlineSeconds === undefined ? {} : { deadlineSeconds: recovery.deadlineSeconds },
@@ -113,7 +128,7 @@ export function crossChainFund(options: CrossChainFundOptions): CrossChainFunder
           return reconcile(
             settings,
             operation,
-            operation.requirementKey,
+            [operation.requirementKey],
             operation.request.amountOut,
             signal,
           )
@@ -136,7 +151,10 @@ export function crossChainFund(options: CrossChainFundOptions): CrossChainFunder
           asset: to.asset,
           amount: topUp.target,
         },
-        { policy: resolvePolicy(topUp.policy), ...(topUp.signal ? { signal: topUp.signal } : {}) },
+        {
+          policy: resolvePolicy(topUp.policy),
+          signal: topUp.signal ?? new AbortController().signal,
+        },
         () => topUp.operationId,
       )
       return prepared.funding
@@ -163,11 +181,11 @@ export function crossChainFund(options: CrossChainFundOptions): CrossChainFunder
 async function reconcile(
   settings: Settings,
   operation: CrossChainOperation,
-  requirementKey: string,
+  requirementKeys: readonly string[],
   requiredBalance: bigint,
   signal: AbortSignal,
 ): Promise<FundingReceipt> {
-  assertOperation(operation, requirementKey, settings.from, settings.to)
+  assertOperation(operation, requirementKeys, settings.from, settings.to)
   const route = settings.routes.find((route) => route.name === operation.route)
   if (!route) throw new CrossChainRecoveryError(operation.id)
   const result = await settleOperation({
@@ -181,7 +199,7 @@ async function reconcile(
   if ((await readFundedBalance(settings.balance, settings.to, operation.id)) < requiredBalance)
     throw new CrossChainRecoveryError(operation.id)
   return acquiredReceipt({
-    route,
+    route: route.name,
     network: settings.to.network,
     assetIn: settings.from.asset,
     assetOut: settings.to.asset,
@@ -211,38 +229,39 @@ async function acquire(settings: Settings, attempt: Attempt): Promise<PaymentPre
     to,
   })
   const selected = await selectQuote(settings, request, policy.maxFundingSpend)
-  let result: Awaited<ReturnType<typeof settleOperation>>
+  signal.throwIfAborted()
+  const { signal: _signal, ...savedRequest } = request
+  const operation: CrossChainOperation = immutableSnapshot({
+    id: operationId,
+    route: selected.route.name,
+    requirementKey: attempt.requirementKey,
+    request: savedRequest,
+    quote: selected.quote as BoundedCrossChainQuote | EstimatedCrossChainQuote,
+  })
+  let claimed: boolean
   try {
-    signal.throwIfAborted()
-    const { signal: _signal, ...savedRequest } = request
-    const operation: CrossChainOperation = immutableSnapshot({
-      id: operationId,
-      route: selected.route.name,
-      requirementKey: attempt.requirementKey,
-      request: savedRequest,
-      quote: selected.quote as BoundedCrossChainQuote | EstimatedCrossChainQuote,
-    })
-    if (!(await settings.store.claim(operation))) throw new CrossChainRecoveryError(operationId)
-    result = await settleOperation({
-      operation,
-      route: selected.route,
-      store: settings.store,
-      signal,
-      submit: true,
-      pollIntervalMs: settings.pollIntervalMs,
-    })
+    claimed = await settings.store.claim(operation)
   } catch (cause) {
-    if (cause instanceof CrossChainRecoveryError) throw cause
+    // The write may have landed even though it reported failure.
     throw new CrossChainRecoveryError(operationId, { cause })
   }
+  if (!claimed) throw new CrossChainRecoveryError(operationId)
+  const result = await settleOperation({
+    operation,
+    route: selected.route,
+    store: settings.store,
+    signal,
+    submit: true,
+    pollIntervalMs: settings.pollIntervalMs,
+  })
   signal.throwIfAborted()
   if ((await readFundedBalance(settings.balance, to, operationId)) < requirement.amount)
     throw new CrossChainRecoveryError(operationId, {
-      message: `Relay confirmation did not acquire the required balance; reconcile operation ${operationId} before retrying`,
+      message: `Cross-chain confirmation did not acquire the required balance; reconcile operation ${operationId} before retrying`,
     })
   return Object.freeze({
     funding: acquiredReceipt({
-      route: selected.route,
+      route: selected.route.name,
       network: to.network,
       assetIn: from.asset,
       assetOut: to.asset,
@@ -274,8 +293,8 @@ async function selectQuote(
     .filter(({ quote }) => validQuote(quote, request))
     .sort((left, right) => compareQuotes(left.quote, right.quote))[0]
   if (!selected)
-    throw new NoRouteError('No trusted relay can fund the payment', {
-      cause: failureCause(failures, 'Relay quote failures'),
+    throw new NoRouteError('No trusted cross-chain route can fund the payment', {
+      cause: failureCause(failures, 'Cross-chain quote failures'),
     })
   return selected
 }
@@ -295,11 +314,11 @@ function quoteRoute(
   route: CrossChainRoute,
   request: CrossChainRequest,
   timeoutMs: number,
-): Promise<CrossChainQuoteBase> {
+): Promise<CrossChainQuote> {
   return withTimeout(async (signal) => route.quote(Object.freeze({ ...request, signal })), {
     milliseconds: Math.min(timeoutMs, untilDeadline(request.deadline)),
     signal: request.signal,
-    timeoutError: () => new FundingError(`Relay route ${route.name} quote timed out`),
+    timeoutError: () => new FundingError(`Cross-chain route ${route.name} quote timed out`),
   })
 }
 
@@ -307,7 +326,10 @@ function compareQuotes(left: CrossChainQuoteBase, right: CrossChainQuoteBase): n
   return left.amountIn < right.amountIn ? -1 : left.amountIn > right.amountIn ? 1 : 0
 }
 
-/** Bounds funding work by its deadline; expiry and cancellation leave the operation reconcilable. */
+/**
+ * Bounds funding work by its deadline. Expiry and cancellation raise CrossChainRecoveryError so the
+ * caller reconciles instead of retrying blindly.
+ */
 function beforeDeadline<result>(
   deadline: number,
   operationId: string,
@@ -319,7 +341,7 @@ function beforeDeadline<result>(
     signal,
     timeoutError: () =>
       new CrossChainRecoveryError(operationId, {
-        message: `Relay funding timed out; reconcile operation ${operationId} before retrying`,
+        message: `Cross-chain funding timed out; reconcile operation ${operationId} before retrying`,
       }),
     abortError: (cause) => new CrossChainRecoveryError(operationId, { cause }),
   })
@@ -331,7 +353,11 @@ function matchesDestination(requirement: PaymentRequirement, to: EvmAccount): bo
   )
 }
 
-function requirementKeyOf(requirement: PaymentRequirement): string {
+/**
+ * Colon-delimited key written by earlier development builds. Accepted only to reconcile records that
+ * already use it; new operations use the unambiguous {@link requirementKeyOf}.
+ */
+function legacyRequirementKeyOf(requirement: PaymentRequirement): string {
   return [
     requirement.protocol,
     requirement.method,
@@ -343,20 +369,33 @@ function requirementKeyOf(requirement: PaymentRequirement): string {
   ].join(':')
 }
 
+/** Encodes payment terms unambiguously; network and resource values themselves contain colons. */
+function requirementKeyOf(requirement: PaymentRequirement): string {
+  return JSON.stringify([
+    requirement.protocol,
+    requirement.method,
+    requirement.network,
+    requirement.asset.toLowerCase(),
+    requirement.amount.toString(),
+    requirement.recipient ?? null,
+    requirement.resource ?? null,
+  ])
+}
+
 function validateOptions(options: CrossChainFundOptions): void {
-  if (typeof options.id !== 'function')
+  if (typeof options.operationId !== 'function')
     throw new FundingError('A stable operation ID resolver is required')
   if (!options.operations) throw new FundingError('A durable operation store is required')
   if (options.pollIntervalMs !== undefined && !isPositive(options.pollIntervalMs))
     throw new FundingError('pollIntervalMs must be positive')
   if (options.routes.length === 0)
-    throw new FundingError('At least one trusted relay route is required')
+    throw new FundingError('At least one trusted cross-chain route is required')
   assertQuoteOptions(options)
   const names = new Set<string>()
   for (const route of options.routes) {
     if (typeof route.name !== 'string' || !route.name.trim())
-      throw new FundingError('Relay route name must be a non-empty string')
-    if (names.has(route.name)) throw new FundingError(`Duplicate relay route: ${route.name}`)
+      throw new FundingError('Cross-chain route name must be a non-empty string')
+    if (names.has(route.name)) throw new FundingError(`Duplicate cross-chain route: ${route.name}`)
     names.add(route.name)
   }
 }
@@ -376,13 +415,6 @@ function accountSnapshot(account: EvmAccount): EvmAccount {
 }
 
 function routeSnapshot(route: CrossChainRoute): CrossChainRoute {
-  if (route.executionMode === 'provider-managed')
-    return Object.freeze({
-      ...route,
-      quote: route.quote.bind(route),
-      submit: route.submit.bind(route),
-      status: route.status.bind(route),
-    })
   return Object.freeze({
     ...route,
     quote: route.quote.bind(route),
@@ -393,7 +425,7 @@ function routeSnapshot(route: CrossChainRoute): CrossChainRoute {
 
 function assertOperation(
   operation: CrossChainOperation,
-  key: string,
+  keys: readonly string[],
   from: EvmAccount,
   to: EvmAccount,
 ): void {
@@ -402,7 +434,7 @@ function assertOperation(
     account.asset.toLowerCase() === expected.asset.toLowerCase() &&
     account.account.toLowerCase() === expected.account.toLowerCase()
   if (
-    operation.requirementKey !== key ||
+    !keys.includes(operation.requirementKey) ||
     !sameAccount(operation.request.from, from) ||
     !sameAccount(operation.request.to, to)
   )

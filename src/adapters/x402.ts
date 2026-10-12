@@ -8,7 +8,7 @@ import type {
   PaymentClient,
   PaymentRequirement,
 } from '../interfaces/payment.js'
-import { requestSignal } from './request.js'
+import { requestSignal, x402PaymentRequirement } from './shared.js'
 
 type ClientState = {
   handler: BeforePayment | undefined
@@ -21,7 +21,7 @@ const states = new WeakMap<x402Client, ClientState>()
 /** Options for adapting an existing official x402 client. */
 export type FromX402Options = Readonly<{
   /** Unwrapped transport used for both the initial request and paid retry. @default globalThis.fetch */
-  fetch?: typeof globalThis.fetch
+  fetch?: typeof globalThis.fetch | undefined
 }>
 
 /** Core machine-fetch options for the x402 convenience wrapper. */
@@ -30,7 +30,7 @@ export type X402FetchOptions = Omit<MachineFetchOptions, 'client'> & FromX402Opt
 /** Wraps an existing official x402 client as a paid Fetch function. */
 export function x402Fetch(client: x402Client, options: X402FetchOptions = {}): MachineFetch {
   const { fetch, ...core } = options
-  return machineFetch({ ...core, client: fromX402(client, fetch ? { fetch } : {}) })
+  return machineFetch({ ...core, client: fromX402(client, { fetch }) })
 }
 
 /** Adapts an existing official x402 client and preserves all registered schemes and policies. */
@@ -94,18 +94,11 @@ export function fromX402(client: x402Client, options: FromX402Options = {}): Pay
 
 /** Converts an official x402 selection to the common payment model. */
 export function x402Requirement(context: PaymentCreationContext): PaymentRequirement {
-  const requirement = context.selectedRequirements
-  return {
-    protocol: 'x402',
-    method: requirement.scheme,
-    intent: 'charge',
-    network: requirement.network,
-    asset: requirement.asset,
-    amount: BigInt(requirement.amount),
-    recipient: requirement.payTo,
-    resource: context.paymentRequired.resource.url,
-    metadata: { extra: requirement.extra, x402Version: context.paymentRequired.x402Version },
-  }
+  return x402PaymentRequirement(
+    context.selectedRequirements,
+    context.paymentRequired.resource.url,
+    context.paymentRequired.x402Version,
+  )
 }
 
 function getState(client: x402Client): ClientState {
@@ -117,10 +110,7 @@ function getState(client: x402Client): ClientState {
     try {
       if (state.handler) {
         state.signal?.throwIfAborted()
-        const prepared = await state.handler(
-          x402Requirement(context),
-          state.signal ? { signal: state.signal } : {},
-        )
+        const prepared = await state.handler(x402Requirement(context), { signal: state.signal })
         state.signal?.throwIfAborted()
         if (prepared?.context !== undefined)
           throw new TypeError('x402 funders cannot provide credential context')
