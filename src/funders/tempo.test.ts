@@ -52,7 +52,7 @@ describe('tempoDex', () => {
     })
   })
 
-  test('defaults to canonical Tempo stablecoins', () => {
+  test('defaults to canonical Tempo stablecoins, swapping from the one not requested', () => {
     const source = tempoDex()
     const context: FundContext = {
       signal,
@@ -60,12 +60,15 @@ describe('tempoDex', () => {
     }
     expect(source.prepare(requirement, context)).toEqual({
       context: {
-        autoSwap: {
-          tokenIn: [getAddress(pathUsd), '0x20C000000000000000000000b9537d11c60E8b50'],
-          slippage: 1,
-        },
+        autoSwap: { tokenIn: ['0x20C000000000000000000000b9537d11c60E8b50'], slippage: 1 },
       },
     })
+    expect(
+      source.prepare(
+        { ...requirement, asset: '0x20C000000000000000000000b9537d11c60E8b50' },
+        context,
+      ),
+    ).toEqual({ context: { autoSwap: { tokenIn: [getAddress(pathUsd)], slippage: 1 } } })
   })
 
   test.each([
@@ -92,6 +95,19 @@ describe('tempoDex', () => {
     }
     expect(funder.prepare(requirement, context)).toEqual({
       context: { autoSwap: { tokenIn, slippage: 1 } },
+    })
+  })
+
+  test('never offers the requested token as its own swap input', () => {
+    const context: FundContext = {
+      signal,
+      policy: { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineSeconds: 30 },
+    }
+    expect(tempoDex({ inputs: [pathUsd] }).prepare(requirement, context)).toEqual({
+      context: { autoSwap: false },
+    })
+    expect(tempoDex({ inputs: [pathUsd, ousd] }).prepare(requirement, context)).toEqual({
+      context: { autoSwap: { tokenIn: [ousd], slippage: 1 } },
     })
   })
 
