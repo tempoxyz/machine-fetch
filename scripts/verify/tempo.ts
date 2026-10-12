@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { PaymentPolicyError } from 'machine-fetch'
@@ -16,20 +15,18 @@ import {
   type PrivateKeyAccount,
   parseEventLogs,
 } from 'viem'
-import { privateKeyToAccount } from 'viem/accounts'
 import { getBlockNumber, getChainId, getTransactionReceipt } from 'viem/actions'
 import { Abis, Actions, Addresses } from 'viem/tempo'
 import { withServer } from '../../test/e2e/servers/runtime.js'
 import { tempoServer } from '../../test/e2e/servers/tempo-server.js'
 import { chains } from './chains.js'
-import { saveFailure, withRunLock } from './tempo-state.js'
+import { runLockFileName, saveFailure, withRunLock } from './run-state.js'
+import { loadAccount, type WalletRecord } from './wallets.js'
 
 // Opt-in live verification. Keys and persistent debit reservations stay outside the repository.
 const registryPath = process.env.WALLET_REGISTRY
 assert(registryPath, 'WALLET_REGISTRY must identify the private wallet registry')
-const registry = JSON.parse(readFileSync(registryPath, 'utf8')) as {
-  wallets: { role: string; address: Address; keystore: string; passwordFile: string }[]
-}
+const registry = JSON.parse(readFileSync(registryPath, 'utf8')) as { wallets: WalletRecord[] }
 const payer = registry.wallets.find((wallet) => wallet.role === 'payer')
 const merchant = registry.wallets.find((wallet) => wallet.role === 'merchant')
 assert(payer && merchant)
@@ -39,8 +36,7 @@ const token = chains[4217].ousd
 const pathUsd = Addresses.pathUsd
 const usdc = chains[4217].usdc
 const directory = dirname(registryPath)
-const lockPath = join(directory, 'mainnet-run.lock')
-await withRunLock(lockPath, async () => {
+await withRunLock(join(directory, runLockFileName), async () => {
   const ledgerPath = join(directory, 'mainnet-ledger.json')
   type Reservation = { id: number; case: string; maximumDebit: string }
   type Ledger = { limit: string; reservations: Reservation[] }
@@ -73,26 +69,7 @@ await withRunLock(lockPath, async () => {
       },
     )
   }
-  let decrypted: string
-  try {
-    decrypted = execFileSync(
-      'cast',
-      ['wallet', 'decrypt-keystore', 'keystore.json', '--keystore-dir', dirname(payer.keystore)],
-      {
-        env: {
-          ...process.env,
-          CAST_UNSAFE_PASSWORD: readFileSync(payer.passwordFile, 'utf8').trim(),
-        },
-        stdio: ['ignore', 'pipe', 'pipe'],
-      },
-    ).toString()
-  } catch {
-    throw new Error('Keystore decryption failed; upstream output suppressed')
-  }
-  const key = decrypted.match(/0x[0-9a-fA-F]{64}/)?.[0] as Hex | undefined
-  assert(key, 'Keystore decryption failed')
-  const signer = privateKeyToAccount(key)
-  assert.equal(signer.address.toLowerCase(), payer.address.toLowerCase())
+  const signer = loadAccount(payer)
   let currentCase = ''
   let signed = 0
   const account: PrivateKeyAccount = {

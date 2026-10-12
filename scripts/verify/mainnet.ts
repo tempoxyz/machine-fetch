@@ -1,14 +1,5 @@
 import assert from 'node:assert/strict'
-import {
-  appendFileSync,
-  closeSync,
-  existsSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { x402Client } from '@x402/core/client'
@@ -49,6 +40,7 @@ import { canResumeFunding, canRetryValidation } from './relay-retry.js'
 import { quoteRejection, readSettledBalance } from './relay-rpc.js'
 import { authorizationEvents, verifySettlement } from './relay-settlement.js'
 import { relayCalls } from './relay-validation.js'
+import { runLockFileName, withRunLock } from './run-state.js'
 import { read, save, stringify } from './store.js'
 import { loadAccount, type WalletRecord } from './wallets.js'
 
@@ -59,9 +51,7 @@ export async function verify() {
   const registryFile = process.env.WALLET_REGISTRY
   assert(registryFile, 'WALLET_REGISTRY required')
   const root = dirname(registryFile)
-  const lockPath = join(root, 'mainnet-run.lock')
-  const lock = openSync(lockPath, 'wx', 0o600)
-  try {
+  await withRunLock(join(root, runLockFileName), async () => {
     const runDir = join(root, 'relay-2026-10-07')
     mkdirSync(runDir, { recursive: true, mode: 0o700 })
     const registry = read<{ wallets: WalletRecord[] }>(registryFile)
@@ -996,8 +986,5 @@ export async function verify() {
       )
       process.exitCode = 1
     })
-  } finally {
-    closeSync(lock)
-    unlinkSync(lockPath)
-  }
+  })
 }
