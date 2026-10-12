@@ -127,6 +127,76 @@ function route(overrides: Partial<EvmRoute> = {}): EvmRoute {
 }
 
 describe('evmFund', () => {
+  test.each([
+    [eurc, usdc, tokenWithoutCurrency],
+    [tokenWithoutCurrency, eurc, usdc],
+    [usdc, tokenWithoutCurrency, eurc],
+  ])('ranks cross-currency candidates independently of input order', async (...inputs) => {
+    let funded = false
+    const execute = () => {
+      funded = true
+      return undefined
+    }
+    const amounts = new Map([
+      [usdcAddress, 50n],
+      [eurcAddress, 10n],
+      [tokenWithoutCurrencyAddress, 5n],
+    ])
+    const funder = evmFund({
+      outputs: [target],
+      inputs,
+      client: () => client,
+      balance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1000n),
+      routes: [
+        route({
+          quote: ({ tokenIn }) => ({ amountIn: amounts.get(tokenIn.address) ?? 0n }),
+          execute,
+        }),
+      ],
+    })
+    await expect(funder.prepare(requirement, crossCurrencyContext)).resolves.toMatchObject({
+      funding: { assetIn: usdcAddress, amountIn: 50n },
+    })
+  })
+
+  test('fails when a source balance cannot be read', async () => {
+    const error = new Error('rpc down')
+    const quote = vi.fn()
+    const funder = evmFund({
+      outputs: [target],
+      inputs: [usdc, dai],
+      client: () => client,
+      balance: ({ token }) => {
+        if (token.address === daiAddress) throw error
+        return token.address === targetAddress ? 0n : 1000n
+      },
+      routes: [route({ quote })],
+    })
+    await expect(funder.prepare(requirement, context)).rejects.toBe(error)
+    expect(quote).not.toHaveBeenCalled()
+  })
+
+  test('orders non-target currencies deterministically by code', async () => {
+    let funded = false
+    const funder = evmFund({
+      outputs: [target],
+      inputs: [eurc, tokenWithoutCurrency],
+      client: () => client,
+      balance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1000n),
+      routes: [
+        route({
+          quote: ({ tokenIn }) => ({ amountIn: tokenIn.address === eurcAddress ? 5n : 10n }),
+          execute: () => {
+            funded = true
+          },
+        }),
+      ],
+    })
+    await expect(funder.prepare(requirement, crossCurrencyContext)).resolves.toMatchObject({
+      funding: { assetIn: tokenWithoutCurrencyAddress },
+    })
+  })
+
   test('enriches payment metadata from Viem tokens', async () => {
     const source = evmFund({
       outputs: [target],
@@ -354,7 +424,7 @@ describe('evmFund', () => {
     const preparation = source.prepare(requirement, {
       policy: { ...context.policy, deadlineSeconds: 1 },
     })
-    const rejection = expect(preparation).rejects.toThrow(NoRouteError)
+    const rejection = expect(preparation).rejects.toThrow('deadline expired before route execution')
     await vi.advanceTimersByTimeAsync(1_000)
 
     await rejection

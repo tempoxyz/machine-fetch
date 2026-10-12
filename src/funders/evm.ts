@@ -170,11 +170,15 @@ async function selectCandidate(
     },
   )
   context.signal?.throwIfAborted()
-  const selected = results.filter(({ quote }) => isLive(quote)).sort(compareCandidates)[0]
-  if (!selected || deadline <= nowSeconds())
+  const selected = results
+    .filter(({ quote }) => isLive(quote))
+    .sort(compareCandidates(currencyOf(resolved.token)))[0]
+  if (!selected)
     throw new NoRouteError('No trusted route can acquire the required payment asset', {
       cause: failureCause(failures, 'Route quote failures'),
     })
+  if (deadline <= nowSeconds())
+    throw new FundingError('EVM funding deadline expired before route execution')
   return selected
 }
 
@@ -191,14 +195,14 @@ async function fundedInputs(
         (!!token.currency && token.currency.toUpperCase() === target.currency?.toUpperCase())),
   )
   if (eligible.length === 0) throw new NoRouteError('No eligible payment asset is configured')
-  const funded = (
-    await Promise.all(
-      eligible.map(async (tokenIn) => ({
-        balance: await balanceOf(options, client, account, tokenIn),
-        tokenIn,
-      })),
-    )
-  ).filter(({ balance }) => balance > 0n)
+  const { results, failures } = await settleConcurrent(
+    eligible,
+    options.concurrency ?? defaultConcurrency,
+    async (tokenIn) => ({ balance: await balanceOf(options, client, account, tokenIn), tokenIn }),
+  )
+  // Unlike quotes, a failed balance read is not an independent candidate failure.
+  if (failures.length > 0) throw failures[0]
+  const funded = results.filter(({ balance }) => balance > 0n)
   if (funded.length === 0)
     throw new InsufficientFundsError('No configured payment asset has a balance')
   return funded
@@ -270,11 +274,28 @@ function resolveTokens(tokens: readonly Token[], chainId: number): EvmToken[] {
   })
 }
 
-function compareCandidates(left: Candidate, right: Candidate): number {
-  if (left.tokenIn.currency?.toUpperCase() !== right.tokenIn.currency?.toUpperCase()) return 0
-  const leftScaled = left.quote.amountIn * 10n ** BigInt(right.tokenIn.decimals)
-  const rightScaled = right.quote.amountIn * 10n ** BigInt(left.tokenIn.decimals)
-  return leftScaled < rightScaled ? -1 : leftScaled > rightScaled ? 1 : 0
+/**
+ * Orders candidates totally: inputs in the target currency first, then other currencies by code,
+ * then the lowest decimal-normalized input. Amounts are compared only within one currency because
+ * no exchange rate is known.
+ */
+function compareCandidates(targetCurrency: string) {
+  return (left: Candidate, right: Candidate): number => {
+    const leftCurrency = currencyOf(left.tokenIn)
+    const rightCurrency = currencyOf(right.tokenIn)
+    if (leftCurrency !== rightCurrency) {
+      if (leftCurrency === targetCurrency) return -1
+      if (rightCurrency === targetCurrency) return 1
+      return leftCurrency < rightCurrency ? -1 : 1
+    }
+    const leftScaled = left.quote.amountIn * 10n ** BigInt(right.tokenIn.decimals)
+    const rightScaled = right.quote.amountIn * 10n ** BigInt(left.tokenIn.decimals)
+    return leftScaled < rightScaled ? -1 : leftScaled > rightScaled ? 1 : 0
+  }
+}
+
+function currencyOf(token: EvmToken): string {
+  return token.currency?.toUpperCase() ?? ''
 }
 
 async function withLock<value>(
