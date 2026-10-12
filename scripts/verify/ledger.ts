@@ -53,3 +53,21 @@ export function reserveDebit(file: string, ledger: Ledger, caseId: string, amoun
   save(file, ledger)
   return reservedTotal(ledger)
 }
+
+/**
+ * Native gas valuation: $10,000/ETH in micro-USD. Deliberately high, so a whole native balance
+ * bounds Base execution and L1 data fees together; the run lock prevents concurrent funding.
+ */
+export const nativeMicroUsdPerEth = 10_000_000_000n
+
+const ceilDiv = (value: bigint, divisor: bigint) => (value + divisor - 1n) / divisor
+
+/** Converts a Tempo fee bound (gas times 18-decimal fee per gas) to micro-USD, rounding up. */
+export function tempoFeeMicroUsd(gas: bigint, maxFeePerGas: bigint) {
+  return ceilDiv(gas * maxFeePerGas, 10n ** 12n)
+}
+
+/** Values a native balance in wei at {@link nativeMicroUsdPerEth}, rounding up. */
+export function nativeFeeMicroUsd(wei: bigint) {
+  return ceilDiv(wei * nativeMicroUsdPerEth, 10n ** 18n)
+}
