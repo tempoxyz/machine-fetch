@@ -25,3 +25,16 @@ test('redacts unknown names and codes and terminates cyclic causes', () => {
   error.cause = error
   expect(errorSummary(error)).toEqual([{ name: 'UnrecognizedError' }])
 })
+test.each([
+  ['ContractFunctionRevertedError', 'ContractFunctionRevertedError'],
+  ['HttpRequestError', 'HttpRequestError'],
+])('distinguishes a read-only contract %s cause', (causeName, expected) => {
+  const cause = Object.assign(new Error('revert data'), { name: causeName })
+  const error = Object.assign(new Error('call failed', { cause }), {
+    name: 'ContractFunctionExecutionError',
+  })
+  expect(errorSummary(error)).toEqual([
+    { name: 'ContractFunctionExecutionError' },
+    { name: expected },
+  ])
+})

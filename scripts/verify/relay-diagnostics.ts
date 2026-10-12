@@ -13,6 +13,9 @@ const names = new Set([
   'TransactionReceiptNotFoundError',
   'WaitForTransactionReceiptTimeoutError',
   'TransactionExecutionError',
+  'CallExecutionError',
+  'ContractFunctionExecutionError',
+  'ContractFunctionRevertedError',
 ])
 const codes = new Set(['ETIMEDOUT', 'ECONNRESET', 'ENOTFOUND', 'ECONNREFUSED', 'ERR_ASSERTION'])
 
