@@ -5,11 +5,11 @@ import { isRecord } from '../core/validate.js'
 import { evmRoute } from '../funders/evm.js'
 import type { MaybePromise } from '../interfaces/common.js'
 import type {
-  CrossChainOperation,
+  CrossChainRequest,
+  CrossChainRoute,
   EstimatedCrossChainQuote,
-  EstimatedCrossChainRoute,
-} from '../interfaces/operation.js'
-import type { CrossChainRequest, EvmExec, EvmQuoteRequest, EvmRoute } from '../interfaces/route.js'
+} from '../interfaces/cross-chain.js'
+import type { EvmExecuteRequest, EvmQuoteRequest, EvmRoute } from '../interfaces/evm.js'
 
 /** Narrow Privy SDK surface consumed by the adapters. */
 export type PrivyClient = Readonly<{
@@ -93,7 +93,7 @@ export type PrivyRouteOptions = Readonly<{
 export type PrivySwapOptions = PrivyRouteOptions &
   Readonly<{
     /** Return one stable ID per intended acquisition; reuse it only to recover that acquisition. */
-    id(request: EvmExec): MaybePromise<string>
+    operationId(request: EvmExecuteRequest): MaybePromise<string>
   }>
 
 /** Creates an estimate-only, exact-output EVM route executed as a Privy wallet action. */
@@ -117,9 +117,9 @@ export function privySwap(options: PrivySwapOptions): EvmRoute {
       })
     },
     async execute(request) {
-      request.signal?.throwIfAborted()
+      request.signal.throwIfAborted()
       assertWallet(request.account, configured.wallet.address)
-      const operationId = await configured.id(request)
+      const operationId = await configured.operationId(request)
       if (typeof operationId !== 'string' || !operationId.trim())
         throw new FundingError('Privy operation ID must be a non-empty string')
       const action = parseAction(
@@ -143,7 +143,7 @@ export function privySwap(options: PrivySwapOptions): EvmRoute {
 }
 
 /** Creates a resumable, estimate-only Privy route for cross-network exact-output funding. */
-export function privyRoute(options: PrivyRouteOptions): EstimatedCrossChainRoute {
+export function privyRoute(options: PrivyRouteOptions): CrossChainRoute<EstimatedCrossChainQuote> {
   const configured = validateOptions(options)
   return Object.freeze({
     name: 'privy',
@@ -186,7 +186,7 @@ export function privyRoute(options: PrivyRouteOptions): EstimatedCrossChainRoute
         throw new FundingError(`Privy swap was ${action.status}`)
       return Object.freeze({ reference: action.id })
     },
-    async status(operation: CrossChainOperation<EstimatedCrossChainQuote>, { signal }) {
+    async status(operation, { signal }) {
       signal.throwIfAborted()
       if (!operation.reference)
         throw new FundingError(
@@ -247,19 +247,19 @@ function withAuthorization<const value extends object>(
     : Object.freeze(value)
 }
 
-/** Same-chain exact-output swap; the policy default applies when slippage is omitted. */
-function sameChainSwapParameters(request: EvmQuoteRequest | EvmExec) {
+/** Same-chain exact-output swap with policy slippage. */
+function sameChainSwapParameters(request: EvmQuoteRequest) {
   const network = `eip155:${request.chainId}`
   return {
     base_amount: request.amountOut.toString(),
     amount_type: 'exact_output' as const,
     source: { asset_address: request.tokenIn.address, caip2: network },
     destination: { asset_address: request.tokenOut.address, caip2: network },
-    slippage_bps: request.maxSlippageBps ?? 100,
+    slippage_bps: request.maxSlippageBps,
   }
 }
 
-function sameChainTerms(request: EvmQuoteRequest | EvmExec): Terms {
+function sameChainTerms(request: EvmQuoteRequest): Terms {
   const network = `eip155:${request.chainId}`
   return {
     amountOut: request.amountOut,
@@ -358,10 +358,10 @@ async function waitForAction(
   options: PrivyRouteOptions,
   actionId: string,
   deadline: number,
-  signal?: AbortSignal,
+  signal: AbortSignal,
 ): Promise<PrivyAction> {
   while (true) {
-    signal?.throwIfAborted()
+    signal.throwIfAborted()
     if (deadline <= nowSeconds()) throw new FundingError('Privy swap confirmation timed out')
     const action = parseAction(
       await options.client.wallets().actions.get(actionId, {

@@ -27,19 +27,3 @@ export class InsufficientFundsError extends FundingError {
 export class OperationStoreError extends MachineFetchError {
   override readonly name: string = 'OperationStoreError'
 }
-
-/** Relay submission may have moved funds and must be reconciled before retrying. */
-export class CrossChainRecoveryError extends FundingError {
-  override readonly name: string = 'CrossChainRecoveryError'
-  /** Identity of the ambiguous funding operation; reconcile it before submitting another. */
-  readonly operationId: string
-
-  constructor(operationId: string, options: Readonly<{ cause?: unknown; message?: string }> = {}) {
-    super(
-      options.message ??
-        `Relay state is ambiguous; reconcile operation ${operationId} before retrying`,
-      { cause: options.cause },
-    )
-    this.operationId = operationId
-  }
-}

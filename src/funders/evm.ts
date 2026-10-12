@@ -7,10 +7,16 @@ import { addSlippage } from '../core/policy.js'
 import { acquiredReceipt, availableReceipt } from '../core/receipt.js'
 import { nowSeconds, untilDeadline, withTimeout } from '../core/time.js'
 import { assertQuoteOptions, isTokenDecimals } from '../core/validate.js'
-import type { EvmClient, EvmFundOptions, EvmToken } from '../interfaces/evm.js'
+import type {
+  EvmClient,
+  EvmFundOptions,
+  EvmQuote,
+  EvmQuoteRequest,
+  EvmRoute,
+  EvmToken,
+} from '../interfaces/evm.js'
 import type { FundContext, Funder, PaymentPreparation } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
-import type { EvmQuote, EvmQuoteRequest, EvmRoute } from '../interfaces/route.js'
 
 const defaultConcurrency = 4
 const defaultTimeoutMs = 10_000
@@ -64,15 +70,10 @@ export function evmFund(options: EvmFundOptions): Funder {
         asset: resolved.token.address,
         decimals: resolved.token.decimals,
         ...(resolved.token.currency ? { currency: resolved.token.currency } : {}),
-        metadata: Object.freeze({
-          ...requirement.metadata,
-          chainId: resolved.chainId,
-          token: resolved.token,
-        }),
       })
     },
     async prepare(requirement, context) {
-      context.signal?.throwIfAborted()
+      context.signal.throwIfAborted()
       if (context.policy.maxFundingSpend)
         throw new FundingError('EVM funder does not support maxFundingSpend')
       const resolved = resolveRequirement(requirement, configured.outputs)
@@ -92,7 +93,7 @@ export function evmFund(options: EvmFundOptions): Funder {
 /** Checks the target balance, then acquires only the shortfall through the cheapest live route. */
 async function acquire(acquisition: Acquisition): Promise<PaymentPreparation> {
   const { options, context, client, account, requirement, resolved } = acquisition
-  context.signal?.throwIfAborted()
+  context.signal.throwIfAborted()
   const deadline = nowSeconds() + context.policy.deadlineSeconds
   const targetBalance = await balanceOf(options, client, account, resolved.token)
   if (targetBalance >= requirement.amount)
@@ -113,7 +114,7 @@ async function acquire(acquisition: Acquisition): Promise<PaymentPreparation> {
       quote: selected.quote,
       maxAmountIn: selected.maxAmountIn,
       deadline: Math.min(deadline, selected.quote.expiresAt ?? Number.POSITIVE_INFINITY),
-      ...(context.signal ? { signal: context.signal } : {}),
+      signal: context.signal,
     }),
   )
   const fundedBalance = await balanceOf(options, client, account, resolved.token)
@@ -121,7 +122,7 @@ async function acquire(acquisition: Acquisition): Promise<PaymentPreparation> {
     throw new FundingError('Route completed without acquiring the required payment balance')
   return Object.freeze({
     funding: acquiredReceipt({
-      route: selected.route,
+      route: selected.route.name,
       network: requirement.network,
       assetIn: selected.tokenIn.address,
       assetOut: resolved.token.address,
@@ -169,7 +170,7 @@ async function selectCandidate(
       return maxAmountIn <= balance ? { route, tokenIn, quote, maxAmountIn } : undefined
     },
   )
-  context.signal?.throwIfAborted()
+  context.signal.throwIfAborted()
   const selected = results
     .filter(({ quote }) => isLive(quote))
     .sort(compareCandidates(currencyOf(resolved.token)))[0]
@@ -213,7 +214,7 @@ function quoteRoute(
   route: EvmRoute,
   parameters: Omit<EvmQuoteRequest, 'signal'>,
   timeoutMs: number,
-  signal: AbortSignal | undefined,
+  signal: AbortSignal,
 ): Promise<EvmQuote | undefined> {
   return withTimeout(
     async (routeSignal) => route.quote(Object.freeze({ ...parameters, signal: routeSignal })),

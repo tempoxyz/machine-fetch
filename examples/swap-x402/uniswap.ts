@@ -1,5 +1,5 @@
 import { evmRoute } from 'machine-fetch/funders/evm'
-import type { EvmExec, EvmQuoteRequest } from 'machine-fetch/interfaces/evm'
+import type { EvmExecuteRequest, EvmQuoteRequest } from 'machine-fetch/interfaces/evm'
 import { type Address, encodeFunctionData, erc20Abi, getAddress, parseAbi } from 'viem'
 import { simulateContract, waitForTransactionReceipt, writeContract } from 'viem/actions'
 
@@ -98,12 +98,12 @@ export function uniswap(fee: 100 | 500 | 3000, deployment: UniswapDeployment) {
   })
 }
 
-function checkDeadline(input: EvmExec) {
+function checkDeadline(input: EvmExecuteRequest) {
   input.signal?.throwIfAborted()
   if (Math.floor(Date.now() / 1_000) >= input.deadline) throw new Error('Swap deadline expired')
 }
 
-async function confirmed(input: EvmExec, hash: `0x${string}`) {
+async function confirmed(input: EvmExecuteRequest, hash: `0x${string}`) {
   const receipt = await waitForTransactionReceipt(input.client, { hash })
   if (receipt.status !== 'success') throw new Error('Swap transaction reverted')
 }

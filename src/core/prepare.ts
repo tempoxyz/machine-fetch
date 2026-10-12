@@ -14,7 +14,7 @@ import { isEvmAddress } from './validate.js'
 type PrepareOptions = Pick<MachineFetchOptions, 'funders' | 'onEvent' | 'policy'>
 
 /** Resolves metadata, selects one funder, and validates policy without moving funds. */
-export async function plan(
+export async function planPayment(
   initial: PaymentRequirement,
   options: Readonly<{
     /** Partial policy; omitted fields receive the standard funding defaults. */
@@ -41,10 +41,10 @@ async function planSnapshot(
     if (resolved !== selected) assertSamePayment(selected, resolved)
     const requirement = resolved === selected ? selected : immutableSnapshot(resolved)
     assertRequirement(requirement, policy)
-    return Object.freeze({ kind: 'fund', funder, requirement, policy })
+    return Object.freeze({ requirement, policy, funder })
   }
   assertRequirement(selected, policy)
-  return Object.freeze({ kind: 'direct', requirement: selected, policy })
+  return Object.freeze({ requirement: selected, policy })
 }
 
 function assertSamePayment(selected: PaymentRequirement, resolved: PaymentRequirement): void {
@@ -79,17 +79,19 @@ function sameIdentifier(left: string, right: string, network: string): boolean {
     : left === right
 }
 
-/** Executes a validated payment plan. Direct plans perform no funding work. */
-export async function runPlan(
-  plan: PaymentPlan,
-  context: Readonly<{ signal?: AbortSignal }> = {},
+/** Runs the plan's funder, if any. A plan without a funder performs no funding work. */
+export async function fundPayment(
+  paymentPlan: PaymentPlan,
+  context: Readonly<{ signal?: AbortSignal | undefined }> = {},
 ): Promise<PaymentPreparation | undefined> {
-  context.signal?.throwIfAborted()
-  if (plan.kind === 'direct') return undefined
-  if (plan.policy.maxFundingSpend && !plan.funder.supportsFundingSpend)
-    throw new PaymentPolicyError('Funder does not support maxFundingSpend')
-  const prepared = await plan.funder.prepare(plan.requirement, { policy: plan.policy, ...context })
-  context.signal?.throwIfAborted()
+  const signal = context.signal ?? new AbortController().signal
+  signal.throwIfAborted()
+  const { funder, requirement, policy } = paymentPlan
+  if (!funder) return undefined
+  if (policy.maxFundingSpend && !funder.enforcesFundingSpend)
+    throw new PaymentPolicyError('Funder does not enforce maxFundingSpend')
+  const prepared = await funder.prepare(requirement, { policy, signal })
+  signal.throwIfAborted()
   return prepared
 }
 
@@ -113,8 +115,8 @@ export function createBeforePayment(options: PrepareOptions): BeforePayment {
       context.signal?.throwIfAborted()
       const paymentPlan = await planSnapshot(requirement, policy, funders)
       requirement = paymentPlan.requirement
-      const prepared = await runPlan(paymentPlan, context)
-      if (prepared?.funding && paymentPlan.kind === 'fund')
+      const prepared = await fundPayment(paymentPlan, context)
+      if (prepared?.funding && paymentPlan.funder)
         emit(
           Object.freeze({
             type: 'funding.complete',
@@ -140,7 +142,7 @@ function funderSnapshots(funders: readonly Funder[] = []): readonly Funder[] {
       const resolve = funder.resolve?.bind(funder)
       return Object.freeze({
         name: funder.name,
-        ...(funder.supportsFundingSpend ? { supportsFundingSpend: true as const } : {}),
+        enforcesFundingSpend: funder.enforcesFundingSpend === true,
         ...(resolve ? { resolve } : {}),
         prepare: funder.prepare.bind(funder),
       })

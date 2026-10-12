@@ -4,6 +4,8 @@ import type { FundContext } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
 import { tempoDex } from './tempo.js'
 
+const signal = new AbortController().signal
+
 const ousd = '0x0000000000000000000000000000000000000001' as Address
 const pathUsd = '0x20c0000000000000000000000000000000000000' as Address
 const eurc = '0x0000000000000000000000000000000000000003' as Address
@@ -42,6 +44,7 @@ describe('tempoDex', () => {
   test('wires machine-fetch slippage into Mppx auto-swap context', async () => {
     const source = tempoDex({ inputs: [ousd] })
     const context: FundContext = {
+      signal,
       policy: { sameCurrencyOnly: true, maxSlippageBps: 50, deadlineSeconds: 30 },
     }
     expect(source.prepare(requirement, context)).toEqual({
@@ -49,19 +52,23 @@ describe('tempoDex', () => {
     })
   })
 
-  test('defaults to canonical Tempo stablecoins', () => {
+  test('defaults to canonical Tempo stablecoins, swapping from the one not requested', () => {
     const source = tempoDex()
     const context: FundContext = {
+      signal,
       policy: { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineSeconds: 30 },
     }
     expect(source.prepare(requirement, context)).toEqual({
       context: {
-        autoSwap: {
-          tokenIn: [getAddress(pathUsd), '0x20C000000000000000000000b9537d11c60E8b50'],
-          slippage: 1,
-        },
+        autoSwap: { tokenIn: ['0x20C000000000000000000000b9537d11c60E8b50'], slippage: 1 },
       },
     })
+    expect(
+      source.prepare(
+        { ...requirement, asset: '0x20C000000000000000000000b9537d11c60E8b50' },
+        context,
+      ),
+    ).toEqual({ context: { autoSwap: { tokenIn: [getAddress(pathUsd)], slippage: 1 } } })
   })
 
   test.each([
@@ -83,10 +90,24 @@ describe('tempoDex', () => {
   ])('$name', ({ sameCurrencyOnly, tokenIn }) => {
     const funder = tempoDex({ inputs: [ousd, { address: eurc, currency: 'eur' }] })
     const context: FundContext = {
+      signal,
       policy: { sameCurrencyOnly, maxSlippageBps: 100, deadlineSeconds: 30 },
     }
     expect(funder.prepare(requirement, context)).toEqual({
       context: { autoSwap: { tokenIn, slippage: 1 } },
+    })
+  })
+
+  test('never offers the requested token as its own swap input', () => {
+    const context: FundContext = {
+      signal,
+      policy: { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineSeconds: 30 },
+    }
+    expect(tempoDex({ inputs: [pathUsd] }).prepare(requirement, context)).toEqual({
+      context: { autoSwap: false },
+    })
+    expect(tempoDex({ inputs: [pathUsd, ousd] }).prepare(requirement, context)).toEqual({
+      context: { autoSwap: { tokenIn: [ousd], slippage: 1 } },
     })
   })
 
@@ -95,6 +116,7 @@ describe('tempoDex', () => {
     const resolved = funder.resolve?.({ ...requirement, asset: eurc })
     expect(resolved).toMatchObject({ currency: 'EUR', decimals: 6 })
     const context: FundContext = {
+      signal,
       policy: { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineSeconds: 30 },
     }
     expect(funder.prepare({ ...requirement, asset: eurc }, context)).toEqual({
@@ -117,6 +139,7 @@ describe('tempoDex', () => {
         outputs: [{ address: eurOutput, currency: 'EUR' }],
       })
       const context: FundContext = {
+        signal,
         policy: { sameCurrencyOnly, maxSlippageBps: 100, deadlineSeconds: 30 },
       }
       expect(funder.prepare({ ...requirement, asset: eurOutput }, context)).toEqual({

@@ -23,22 +23,14 @@ describe('funding receipts', () => {
 
   test.each([
     {
-      name: 'bounded route uses the quote when no actual spend is reported',
-      input: { route: { name: 'bounded' } },
-      expected: { route: 'bounded', amountIn: 101n },
+      name: 'reports only the quote when no actual spend is known',
+      input: { route: 'dex' },
+      expected: { route: 'dex' },
     },
     {
-      name: 'bounded route prefers actual spend and keeps the reference',
-      input: { route: { name: 'bounded' }, amountIn: 99n, reference: 'tx' },
-      expected: { route: 'bounded', amountIn: 99n, reference: 'tx' },
-    },
-    {
-      name: 'provider-managed route keeps the quote as the estimate',
-      input: {
-        route: { name: 'managed', executionMode: 'provider-managed' as const },
-        amountIn: 103n,
-      },
-      expected: { route: 'managed', amountIn: 103n, estimatedAmountIn: 101n },
+      name: 'reports actual spend beside the quote and keeps the reference',
+      input: { route: 'dex', amountIn: 99n, reference: 'tx' },
+      expected: { route: 'dex', amountIn: 99n, reference: 'tx' },
     },
   ])('$name', ({ input, expected }) => {
     const receipt = acquiredReceipt({ ...acquisition, ...input })
@@ -48,6 +40,7 @@ describe('funding receipts', () => {
       assetIn: '0xin',
       assetOut: '0xout',
       amountOut: 100n,
+      quotedAmountIn: 101n,
       ...expected,
     })
     expect(Object.isFrozen(receipt)).toBe(true)

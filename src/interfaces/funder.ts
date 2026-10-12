@@ -12,9 +12,9 @@ export type FundingReceipt = Readonly<{
   network: string
   /** Funding asset spent, when acquisition was necessary. */
   assetIn?: string
-  /** Provider estimate used for route selection when actual spend is reported separately. */
-  estimatedAmountIn?: bigint
-  /** Input amount reported by the source, in atomic units of assetIn; may be the quote amount. */
+  /** Quoted input that selected the route, in atomic units of assetIn. */
+  quotedAmountIn?: bigint
+  /** Actual input reported by the route or provider; absent when only the quote is known. */
   amountIn?: bigint
   /** Prepared payment asset. */
   assetOut: string
@@ -36,15 +36,16 @@ export type PaymentPreparation = Readonly<{
 export type FundContext = Readonly<{
   /** Validated funding controls that custom funders are responsible for enforcing. */
   policy: ResolvedPaymentPolicy
-  signal?: AbortSignal
+  /** Request cancellation; always present, so funders can forward it without checks. */
+  signal: AbortSignal
 }>
 
 /** Resolves payment metadata and makes the requested asset available. */
 export type Funder = Readonly<{
   /** Stable funder name used for identification and observability. */
   name: string
-  /** Declares that preparation enforces every configured funding spend ceiling. */
-  supportsFundingSpend?: true
+  /** Declares that preparation enforces every configured `maxFundingSpend` ceiling. */
+  enforcesFundingSpend?: boolean
   /**
    * Return undefined to decline, or enrich missing metadata while preserving the selected payment.
    * Funders are tried in order; omitting resolve makes this funder a catch-all.
@@ -61,15 +62,9 @@ export type Funder = Readonly<{
 }>
 
 /** A selected payment after metadata resolution and policy validation. */
-export type PaymentPlan =
-  | Readonly<{
-      kind: 'direct'
-      requirement: PaymentRequirement
-      policy: ResolvedPaymentPolicy
-    }>
-  | Readonly<{
-      kind: 'fund'
-      requirement: PaymentRequirement
-      policy: ResolvedPaymentPolicy
-      funder: Funder
-    }>
+export type PaymentPlan = Readonly<{
+  requirement: PaymentRequirement
+  policy: ResolvedPaymentPolicy
+  /** The first matching funder; absent when the payment proceeds directly. */
+  funder?: Funder
+}>

@@ -3,11 +3,12 @@ import { readContract } from 'viem/actions'
 import { defineToken, type Token } from 'viem/tokens'
 import { describe, expect, test, vi } from 'vitest'
 import { FundingError, InsufficientFundsError, NoRouteError } from '../core/errors.js'
-import type { EvmClient } from '../interfaces/evm.js'
+import type { EvmClient, EvmRoute } from '../interfaces/evm.js'
 import type { FundContext } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
-import type { EvmRoute } from '../interfaces/route.js'
 import { evmFund, evmRoute } from './evm.js'
+
+const signal = new AbortController().signal
 
 const targetAddress = '0x0000000000000000000000000000000000000001' as Address
 const usdcAddress = '0x0000000000000000000000000000000000000002' as Address
@@ -59,9 +60,11 @@ const requirement: PaymentRequirement = {
   amount: 100n,
 }
 const context: FundContext = {
+  signal,
   policy: { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineSeconds: 30 },
 }
 const crossCurrencyContext: FundContext = {
+  signal,
   policy: { ...context.policy, sameCurrencyOnly: false },
 }
 
@@ -113,7 +116,7 @@ test('cancels EVM quotes before submission and rejects unsupported funding budge
   ).rejects.toThrow('cancelled')
   expect(execute).not.toHaveBeenCalled()
   await expect(
-    funder.prepare(requirement, { policy: { ...context.policy, maxFundingSpend: [] } }),
+    funder.prepare(requirement, { signal, policy: { ...context.policy, maxFundingSpend: [] } }),
   ).rejects.toThrow('does not support')
 })
 
@@ -155,7 +158,7 @@ describe('evmFund', () => {
       ],
     })
     await expect(funder.prepare(requirement, crossCurrencyContext)).resolves.toMatchObject({
-      funding: { assetIn: usdcAddress, amountIn: 50n },
+      funding: { assetIn: usdcAddress, quotedAmountIn: 50n },
     })
   })
 
@@ -422,6 +425,7 @@ describe('evmFund', () => {
     })
 
     const preparation = source.prepare(requirement, {
+      signal,
       policy: { ...context.policy, deadlineSeconds: 1 },
     })
     const rejection = expect(preparation).rejects.toThrow('deadline expired before route execution')
@@ -766,6 +770,7 @@ describe('evmFund', () => {
     })
 
     await source.prepare(requirement, {
+      signal,
       policy: { ...context.policy, deadlineSeconds: 60, maxSlippageBps: 500 },
     })
 

@@ -1,16 +1,19 @@
 import { mppxFetch } from 'machine-fetch/adapters/mppx'
+import { tempoDex } from 'machine-fetch/funders/tempo'
 import { evm, tempo } from 'mppx/client'
-import { getAddress } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
+import { tempo as tempoChain } from 'viem/chains'
+import { ousd } from 'viem/tokens'
 
 const account = privateKeyToAccount(process.env.EVM_PRIVATE_KEY as `0x${string}`)
-const ousdAddress = process.env.OUSD_ADDRESS
-if (!ousdAddress) throw new Error('OUSD_ADDRESS is required')
-const ousd = getAddress(ousdAddress)
-// Tempo MPP can spend OUSD via an atomic swap; x402 exact offers use the EVM method.
+// Tempo MPP can spend OUSD via an atomic swap; x402 exact offers use the EVM method. The funder,
+// not method-level auto-swap, applies machine-fetch's slippage policy. The limit is in atomic units
+// ($1 of a six-decimal stablecoin) because x402 challenges carry no currency metadata to compare a
+// USD limit against.
 const fetchPaid = mppxFetch({
-  methods: [tempo({ account, autoSwap: { tokenIn: [ousd], slippage: 0.5 } }), evm({ account })],
-  policy: { maxPayment: 1_000_000n },
+  methods: [tempo({ account }), evm({ account })],
+  funders: [tempoDex({ inputs: [ousd.addresses[tempoChain.id]] })],
+  policy: { maxPayment: 1_000_000n, maxSlippageBps: 50 },
 })
 
 const response = await fetchPaid('https://api.example.com/paid')

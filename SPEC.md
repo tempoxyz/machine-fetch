@@ -146,10 +146,10 @@ with its normal credential flow.
 
 ### `PaymentPlan`
 
-`plan` resolves funders, selects exactly one, validates the normalized requirement,
-and applies policy without moving funds. `runPlan` performs the selected plan's funding
-work. Partial policy values receive the standard defaults. A direct plan carries no executable
-funder.
+`planPayment` resolves funders, selects at most one, validates the normalized requirement,
+and applies policy without moving funds. `fundPayment` performs the selected plan's funding
+work. Partial policy values receive the standard defaults. A plan without `funder` proceeds
+directly.
 
 ### `FundingReceipt`
 
@@ -158,7 +158,8 @@ selected `Funder.name` to `funding.complete` events.
 
 A receipt describes preparation, not final payment settlement. `available` means the requested
 asset was already present. `acquired` means the funder obtained the reported output amount.
-Provider-managed routes include `estimatedAmountIn` when `amountIn` is terminal actual spend.
+Acquired receipts carry `quotedAmountIn`, the quote that selected the route; `amountIn` appears
+only when the route or provider reported actual spend.
 
 ## Request lifecycle
 
@@ -167,8 +168,8 @@ For each selected payment, `machineFetch` performs these steps:
 ```text
 protocol challenge selection
   -> immutable PaymentRequirement
-  -> plan               no funds move: funder resolution and policy validation
-  -> runPlan            funds may move: the selected funder's prepare
+  -> planPayment        no funds move: funder resolution and policy validation
+  -> fundPayment        funds may move: the selected funder's prepare
   -> credential creation (owned by Mppx or x402)
   -> authenticated retry
 ```
@@ -317,9 +318,8 @@ Base USDC x402 challenge
     -> create x402 credential
 ```
 
-`tempoOusd({ account, asset })` and `baseUsdc(account)` construct the `from` and `to` accounts.
-OUSD's deployed Tempo address remains explicit; Base USDC is taken from Viem's canonical
-token registry. Relay routes receive exact output, slippage, deadline, `from`, `to`,
+`tempoOusd(account)` and `baseUsdc(account)` construct the `from` and `to` accounts from Viem's
+canonical token registry. Relay routes receive exact output, slippage, deadline, `from`, `to`,
 abort signal, and stable operation ID in `CrossChainRequest`.
 
 All routes are quoted independently with at most `concurrency` active calls (default four)
@@ -343,7 +343,7 @@ include protocol data so contract-deposit executors can recompute and validate o
 ### Resumable relay funding
 
 Every `CrossChainRoute` uses `quote`, `submit`, and `status`. All cross-chain funders require an
-application-owned durable `CrossChainOperationStore` and stable `id` callback. Each payment attempt
+application-owned durable `CrossChainOperationStore` and stable `operationId` callback. Each payment attempt
 needs its own persisted ID; identical requirement keys across separate purchases must not share
 one. Reuse an ID only for recovery of the original attempt.
 
@@ -361,7 +361,7 @@ without `maxFundingSpend`. Terminal status may report actual input and output am
 maximum and all additional fees are summed per network/asset; included fees are not added twice.
 Every debited asset needs a ceiling. No exchange rate or gas price is inferred. Quotes missing
 accounting are ineligible when a cap is configured. The core rejects capped funding through a
-funder that does not declare `supportsFundingSpend: true`; custom funders making that declaration
+funder that does not declare `enforcesFundingSpend: true`; custom funders making that declaration
 must enforce the limits. The existing EVM and Tempo DEX funders reject this policy because their
 contracts cannot currently bound all gas fees. Payment-only `maxPayment` remains independent.
 
@@ -407,8 +407,8 @@ recovery preserve the operation ID and original cause in `CrossChainRecoveryErro
 
 ### Cancellation
 
-`BeforePayment` accepts an optional request context containing `signal`, passed into `runPlan`
-and `FundContext`. Mppx uses request-local challenge hooks. The x402 adapter serializes credential
+`BeforePayment` accepts an optional request context containing `signal`, passed into `fundPayment`
+and `FundContext`, which always carries a signal. Mppx uses request-local challenge hooks. The x402 adapter serializes credential
 creation for its shared client to associate hooks with the correct request; HTTP requests remain
 concurrent. Avoid independently invoking credential creation on that client while it is bound.
 CLI extensions forward a signal when supplied by their host.
@@ -434,10 +434,10 @@ hard budget.
 
 ### Privy wallet actions
 
-`privySwap({ client, wallet, id })` implements provider-managed same-chain EVM funding. It requests
+`privySwap({ client, wallet, operationId })` implements provider-managed same-chain EVM funding. It requests
 and executes exact output with policy slippage, validates chain and token identity, waits for
 terminal wallet-action success, reports estimated and actual input, and relies on independent
-post-balance verification. `id` returns a stable identifier per intended acquisition and becomes
+post-balance verification. `operationId` returns a stable identifier per intended acquisition and becomes
 Privy's idempotency key; retries reuse it, while later acquisitions require a new identifier.
 
 `privyRoute({ client, wallet })` implements a provider-managed resumable relay route. It uses the
@@ -470,7 +470,8 @@ MachineFetchError
 - `NoRouteError`: no configured trusted route can acquire the required asset; preserves one quote
   failure as `cause`, or multiple failures in an `AggregateError`.
 - `InsufficientFundsError`: no configured source asset has spendable balance.
-- `CrossChainRecoveryError`: relay work may have moved funds and must be reconciled before retry;
+- `CrossChainRecoveryError` (exported from `machine-fetch/funders/cross-chain`): relay work may
+  have moved funds and must be reconciled before retry;
   exposes the stable operation ID and preserves the underlying cause for diagnostics.
 - `OperationStoreError`: a built-in operation store rejected a read or write, such as a corrupt
   record, conflicting reference, or I/O or quota failure; the original error is its `cause`.

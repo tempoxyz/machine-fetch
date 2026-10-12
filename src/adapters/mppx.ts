@@ -71,9 +71,9 @@ export function mppxFetch<
   const { funders, onEvent, policy, ...mppx } = options
   return machineFetch({
     client: createMppxPayment(mppx),
-    ...(funders ? { funders } : {}),
-    ...(onEvent ? { onEvent } : {}),
-    ...(policy ? { policy } : {}),
+    funders,
+    onEvent,
+    policy,
   })
 }
 
@@ -102,7 +102,7 @@ export function extension(options: MppxExtensionOptions = {}): MppxExtension {
   const beforePayment = createBeforePayment(machineFetchOptions)
   return Object.freeze({
     async preparePayment({ challenge, credentialContext, signal }) {
-      const prepared = await beforePayment(mppxRequirement(challenge), signal ? { signal } : {})
+      const prepared = await beforePayment(mppxRequirement(challenge), { signal })
       if (!prepared || !Object.hasOwn(prepared, 'context')) return
       if (credentialContext === undefined)
         return Object.freeze({ credentialContext: prepared.context })
@@ -134,10 +134,7 @@ function createMppxPayment<
           polyfill: false,
           async onChallenge(challenge, { createCredential }) {
             signal?.throwIfAborted()
-            const prepared = await beforePayment(
-              mppxRequirement(challenge),
-              signal ? { signal } : {},
-            )
+            const prepared = await beforePayment(mppxRequirement(challenge), { signal })
             signal?.throwIfAborted()
             return createCredential(prepared?.context as never)
           },

@@ -1,31 +1,29 @@
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
 
-const source = (path: string) => fileURLToPath(new URL(`../src/${path}`, import.meta.url))
-const alias = {
-  'machine-fetch/stores/memory': source('stores/memory.ts'),
-  'machine-fetch/stores/local-storage': source('stores/local-storage.ts'),
-  'machine-fetch/stores/file': source('stores/file.ts'),
+const packageJson = JSON.parse(
+  readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+) as { exports: Record<string, { default: string }> }
 
-  'machine-fetch/interfaces/evm': source('interfaces/evm.ts'),
-  'machine-fetch/interfaces': source('interfaces/index.ts'),
-  'machine-fetch/presets': source('presets.ts'),
-  'machine-fetch/adapters/mppx': source('adapters/mppx.ts'),
-  'machine-fetch/adapters/x402': source('adapters/x402.ts'),
-  'machine-fetch/funders/evm': source('funders/evm.ts'),
-  'machine-fetch/funders/cross-chain': source('funders/cross-chain.ts'),
-  'machine-fetch/funders/tempo': source('funders/tempo.ts'),
-  'machine-fetch/routes/privy': source('routes/privy.ts'),
-  'machine-fetch/routes/relay-protocol': source('routes/relay-protocol.ts'),
-  'machine-fetch': source('index.ts'),
-}
+/** Maps every published subpath to its source module, so tests import the public package names. */
+const alias = Object.entries(packageJson.exports).map(([subpath, target]) => ({
+  find: new RegExp(`^machine-fetch${subpath.slice(1).replace(/[/.-]/g, '\\$&')}$`),
+  replacement: fileURLToPath(
+    new URL(
+      `../${target.default.replace(/^\.\/dist\//, 'src/').replace(/\.js$/, '.ts')}`,
+      import.meta.url,
+    ),
+  ),
+}))
+
 export default defineConfig({
   resolve: { alias },
   test: {
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json-summary'],
-      include: ['src/**/*.ts', 'examples/tempo-base-relay.ts'],
+      include: ['src/**/*.ts'],
       exclude: ['src/**/*.test.ts', 'src/interfaces/**'],
       thresholds: { statements: 100, branches: 100, functions: 100, lines: 100 },
     },
@@ -34,7 +32,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: 'unit',
-          include: ['src/**/*.test.ts'],
+          include: ['src/**/*.test.ts', 'examples/**/*.test.ts'],
           exclude: ['src/**/*.integration.test.ts'],
         },
       },

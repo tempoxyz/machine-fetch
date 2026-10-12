@@ -77,7 +77,7 @@ const funding = evmFund({
     privySwap({
       client: privy,
       wallet,
-      id: () => stableFundingOperationId,
+      operationId: () => stableFundingOperationId,
     }),
   ],
   client: () => viemClient,
@@ -87,11 +87,11 @@ const funding = evmFund({
 
 Privy execution is explicitly `provider-managed`: quotes are estimates, and Privy applies
 `maxSlippageBps` to a fresh exact-output execution rather than accepting machine-fetch's
-`maxAmountIn`. The funder verifies the acquired balance and reports both `estimatedAmountIn` and
+`maxAmountIn`. The funder verifies the acquired balance and reports both `quotedAmountIn` and
 actual `amountIn`. A `maxFundingSpend` policy rejects this mode because it cannot provide a hard
 pre-execution input or fee ceiling.
 
-`id` must return the same non-empty operation ID when retrying one acquisition and a new ID for a
+`operationId` must return the same non-empty operation ID when retrying one acquisition and a new ID for a
 later acquisition. Privy uses it as the idempotency key, preventing a retry after ambiguous status
 polling from submitting another swap.
 
@@ -109,11 +109,11 @@ import { x402Fetch } from 'machine-fetch/adapters/x402'
 
 const fetchPaid = x402Fetch(x402, {
   funders: [crossChainFund({
-    from: tempoOusd({ account: tempoAccount.address, asset: ousd }),
+    from: tempoOusd(tempoAccount.address),
     to: baseUsdc(baseAccount.address),
     routes: [relayProtocol({ guarantees: validateBounds, submit: signAndSubmit, status: checkStatus })],
     operations: durableStore,
-    id: () => persistedPaymentAttemptId,
+    operationId: () => persistedPaymentAttemptId,
     balance: readDestinationBalance,
   })],
   policy: {
@@ -139,20 +139,21 @@ Mppx CLI version supporting extensions, beyond the installed direct-client basel
 funds move:
 
 ```ts
-import { plan, runPlan } from 'machine-fetch'
+import { fundPayment, planPayment } from 'machine-fetch'
 
-const paymentPlan = await plan(requirement, { policy: { maxPayment: 100_000n }, funders })
-if (paymentPlan.kind === 'fund') console.log(paymentPlan.funder.name)
-const preparation = await runPlan(paymentPlan)
+const paymentPlan = await planPayment(requirement, { policy: { maxPayment: 100_000n }, funders })
+if (paymentPlan.funder) console.log(paymentPlan.funder.name)
+const preparation = await fundPayment(paymentPlan)
 ```
 
-`plan` resolves metadata and enforces policy without side effects. `runPlan` runs at most one
-selected funder; a direct plan performs no funding work.
+`planPayment` resolves metadata and enforces policy without side effects. `fundPayment` runs at
+most one selected funder; a plan without a funder performs no funding work.
 
 ## Typed failures
 
 ```ts
-import { PaymentPolicyError, CrossChainRecoveryError } from 'machine-fetch'
+import { PaymentPolicyError } from 'machine-fetch'
+import { CrossChainRecoveryError } from 'machine-fetch/funders/cross-chain'
 
 try {
   await fetchPaid('https://api.example.com/data')
