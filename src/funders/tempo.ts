@@ -6,63 +6,93 @@ import type { Funder } from '../interfaces/funder.js'
 const pathUsd = '0x20c0000000000000000000000000000000000000'
 const tempoUsdc = '0x20C000000000000000000000b9537d11c60E8b50'
 
+/** TIP-20 tokens always use six decimals. */
+const tip20Decimals = 6
+
+/** A TIP-20 token and its reference currency. */
+export type TempoToken = Readonly<{
+  address: Address
+  /** Reference currency reported by the token, such as USD or EUR. */
+  currency: string
+}>
+
 /** Options for Mppx's canonical Tempo stablecoin DEX route. */
 export type TempoDexOptions = Readonly<{
   /** Tempo chain ID; set explicitly for testnet or local Tempo nodes. Defaults to mainnet. */
   chainId?: number
-  /** Allowed funding tokens. Replaces the canonical pathUSD and USDC defaults when supplied. */
-  inputs?: readonly Address[]
-  /** Requested Tempo USD tokens eligible for automatic acquisition. */
-  outputs?: readonly Address[]
+  /**
+   * Allowed funding tokens. Replaces the canonical pathUSD and USDC defaults when supplied. A bare
+   * address is a USD token; pass `{ address, currency }` for any other currency.
+   */
+  inputs?: readonly (Address | TempoToken)[]
+  /** Requested tokens eligible for automatic acquisition, in the same form as `inputs`. */
+  outputs?: readonly (Address | TempoToken)[]
 }>
 
 /**
  * Uses Mppx's atomic canonical Tempo stablecoin DEX path.
  *
  * Slippage comes from machine-fetch `maxSlippageBps`; method-level Mppx auto-swap configuration is
- * unnecessary because the funder supplies credential context immediately before signing.
+ * unnecessary because the funder supplies credential context immediately before signing. With
+ * `sameCurrencyOnly`, only inputs in the requested token's currency are offered to the swap.
  */
 export function tempoDex(options: TempoDexOptions = {}): Funder {
   const chainId = options.chainId ?? tempo.id
   if (!Number.isSafeInteger(chainId) || chainId <= 0)
     throw new FundingError('Tempo chain ID must be a positive safe integer')
-  const tokenIn = Object.freeze(
-    (options.inputs ?? [pathUsd, tempoUsdc]).map((token) => getAddress(token)),
-  )
-  const outputs = Object.freeze(
-    (options.outputs ?? [pathUsd, tempoUsdc]).map((token) => getAddress(token)),
-  )
+  const inputs = tokens(options.inputs)
+  const outputs = tokens(options.outputs)
   const network = `eip155:${chainId}`
+  const output = (asset: string) =>
+    isAddress(asset) ? outputs.find((token) => token.address === getAddress(asset)) : undefined
   return Object.freeze({
     name: 'tempo-dex',
     resolve(requirement) {
+      const token = output(requirement.asset)
       if (
         requirement.protocol !== 'mpp' ||
         requirement.method !== 'tempo' ||
         requirement.network !== network ||
-        !isAddress(requirement.asset) ||
-        !outputs.includes(getAddress(requirement.asset))
+        !token
       )
         return undefined
       return Object.freeze({
         ...requirement,
-        asset: getAddress(requirement.asset),
-        currency: 'USD',
-        decimals: 6,
+        asset: token.address,
+        currency: token.currency,
+        decimals: tip20Decimals,
       })
     },
-    prepare(_requirement, { policy, signal }) {
+    prepare(requirement, { policy, signal }) {
       signal?.throwIfAborted()
       if (policy.maxFundingSpend)
         throw new FundingError('Tempo DEX funder does not support maxFundingSpend')
+      const currency = output(requirement.asset)?.currency
+      const tokenIn = inputs
+        .filter((token) => !policy.sameCurrencyOnly || token.currency === currency)
+        .map((token) => token.address)
+      // Without an eligible input, pay from the existing balance and let Mppx reject a shortfall.
+      if (tokenIn.length === 0) return undefined
       return Object.freeze({
         context: Object.freeze({
           autoSwap: Object.freeze({
-            tokenIn,
+            tokenIn: Object.freeze(tokenIn),
             slippage: policy.maxSlippageBps / 100,
           }),
         }),
       })
     },
   })
+}
+
+function tokens(configured: TempoDexOptions['inputs']): readonly TempoToken[] {
+  return Object.freeze(
+    (configured ?? [pathUsd, tempoUsdc]).map((token) =>
+      Object.freeze(
+        typeof token === 'string'
+          ? { address: getAddress(token), currency: 'USD' }
+          : { address: getAddress(token.address), currency: token.currency.toUpperCase() },
+      ),
+    ),
+  )
 }

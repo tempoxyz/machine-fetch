@@ -6,6 +6,7 @@ import { tempoDex } from './tempo.js'
 
 const ousd = '0x0000000000000000000000000000000000000001' as Address
 const pathUsd = '0x20c0000000000000000000000000000000000000' as Address
+const eurc = '0x0000000000000000000000000000000000000003' as Address
 const requirement: PaymentRequirement = {
   protocol: 'mpp',
   method: 'tempo',
@@ -67,10 +68,38 @@ describe('tempoDex', () => {
     [{ ...requirement, protocol: 'x402' }, 'protocol'],
     [{ ...requirement, network: 'eip155:42431' }, 'network'],
     [{ ...requirement, asset: ousd }, 'token'],
+    [{ ...requirement, asset: 'USD' }, 'non-address asset'],
   ])('declines unsupported %s requirements', async (unsupported) => {
     const source = tempoDex({ inputs: [ousd] })
     expect(source.resolve?.(unsupported)).toBeUndefined()
   })
+  test.each([
+    { name: 'filters inputs to the requested currency', sameCurrencyOnly: true, tokenIn: [ousd] },
+    {
+      name: 'offers every input across currencies',
+      sameCurrencyOnly: false,
+      tokenIn: [ousd, eurc],
+    },
+  ])('$name', ({ sameCurrencyOnly, tokenIn }) => {
+    const funder = tempoDex({ inputs: [ousd, { address: eurc, currency: 'eur' }] })
+    const context: FundContext = {
+      policy: { sameCurrencyOnly, maxSlippageBps: 100, deadlineSeconds: 30 },
+    }
+    expect(funder.prepare(requirement, context)).toEqual({
+      context: { autoSwap: { tokenIn, slippage: 1 } },
+    })
+  })
+
+  test('reports the configured currency of non-USD outputs', () => {
+    const funder = tempoDex({ inputs: [ousd], outputs: [{ address: eurc, currency: 'EUR' }] })
+    const resolved = funder.resolve?.({ ...requirement, asset: eurc })
+    expect(resolved).toMatchObject({ currency: 'EUR', decimals: 6 })
+    const context: FundContext = {
+      policy: { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineSeconds: 30 },
+    }
+    expect(funder.prepare({ ...requirement, asset: eurc }, context)).toBeUndefined()
+  })
+
   test.each([31337, 42431])('resolves only the explicitly selected chain %i', (chainId) => {
     const funder = tempoDex({ chainId, inputs: [ousd], outputs: [pathUsd] })
     expect(funder.resolve?.({ ...requirement, network: `eip155:${chainId}` })).toMatchObject({
