@@ -261,7 +261,8 @@ its own auto-swap configuration. The default input and output allowlist is canon
 Tempo USDC. Supplying `inputs` replaces the default funding inputs, for example with OUSD. A bare
 address is a USD token; `{ address, currency }` declares another currency. TIP-20 tokens always use
 six decimals. With `sameCurrencyOnly`, only inputs in the requested token's currency are offered to
-the swap; when none are eligible, the funder supplies no swap context.
+the swap; when none are eligible, the funder disables auto-swap for that payment so neither Mppx
+defaults nor method-level settings can choose other inputs.
 
 ### Viem-backed EVM funding
 
@@ -368,7 +369,9 @@ the returned provider reference even if cancellation arrived during submission. 
 existing operation is reconciled before checking balance or requesting quotes; reuse for a
 different intent or account is rejected. A lost claim never authorizes another submission.
 
-Expiry or cancellation before a claim is attempted is a plain failure: nothing durable exists. If
+Expiry or cancellation after the store lookup proves no saved operation exists, and before a claim
+is attempted, is a plain failure: nothing durable exists. Earlier, or once a claim is attempted, it
+raises `CrossChainRecoveryError`. If
 the quote expires or the request is cancelled after the claim but before submission, the
 orchestrator releases the claim through the store's optional `release` so the ID can be retried
 with a fresh quote. A store without `release`, or a failed release, leaves the claim for
@@ -469,7 +472,7 @@ MachineFetchError
 - `CrossChainRecoveryError`: relay work may have moved funds and must be reconciled before retry;
   exposes the stable operation ID and preserves the underlying cause for diagnostics.
 - `OperationStoreError`: a built-in operation store rejected a read or write, such as a corrupt
-  record or conflicting reference.
+  record, conflicting reference, or I/O or quota failure; the original error is its `cause`.
 
 Protocol-client and route errors may propagate unchanged when they are already `Error` values.
 Both Mppx and official x402 preserve preparation Error identity, including typed reconciliation

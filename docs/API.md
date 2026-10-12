@@ -534,7 +534,8 @@ The subpath exports `relayProtocol`, `RelayApiQuote`, and `RelayProtocolOptions`
 
 Choose a store explicitly when constructing `crossChainFund`. Each implements
 `CrossChainOperationStore`: `get`, atomic `claim`, immutable `setReference`, and `release` for
-operations that were never submitted. Store failures throw `OperationStoreError`.
+operations that were never submitted. Store failures, including corrupt records and I/O or quota
+errors, throw `OperationStoreError` with the original error as `cause`.
 Repeated writes of the same reference are allowed; a different reference is rejected.
 Operations are copied on write/read, and persistent stores preserve bigint amounts.
 No store creates operation IDs, clears records, or silently falls back to memory.
