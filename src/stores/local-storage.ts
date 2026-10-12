@@ -1,6 +1,12 @@
 import { OperationStoreError } from '../core/errors.js'
 import type { CrossChainOperationStore } from '../interfaces/operation.js'
-import { checkReference, checkRelease, deserialize, serialize } from './serialization.js'
+import {
+  checkReference,
+  checkRelease,
+  deserialize,
+  guardStore,
+  serialize,
+} from './serialization.js'
 
 /** Browser storage and same-origin locks; use the same prefix in every tab sharing operations. */
 export type LocalStorageStoreOptions = Readonly<{
@@ -25,7 +31,7 @@ export function localStorageStore(
     const value = storage.getItem(key(id))
     return value === null ? undefined : deserialize(value, id)
   }
-  return {
+  return guardStore({
     get,
     claim(operation) {
       // Snapshot before waiting for another tab's lock.
@@ -50,5 +56,5 @@ export function localStorageStore(
         storage.removeItem(key(id))
       })
     },
-  }
+  })
 }

@@ -2,42 +2,69 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { link, open, readFile, unlink } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import { OperationStoreError } from '../core/errors.js'
 import type { CrossChainOperationStore } from '../interfaces/operation.js'
-import { checkReference, checkRelease, deserialize, serialize } from './serialization.js'
+import {
+  checkReference,
+  checkRelease,
+  deserialize,
+  guardStore,
+  serialize,
+} from './serialization.js'
+
+/**
+ * Occupies an operation's reference slot while it is released, so no reference can be published
+ * concurrently. Provider references are never NUL-prefixed.
+ */
+const releaseMarker = '\u0000released'
 
 /** Creates a persistent store in a private directory on a local POSIX filesystem supporting hard links. */
 export function fileStore(directory: string): CrossChainOperationStore {
   const root = resolve(directory)
   mkdirSync(root, { recursive: true, mode: 0o700 })
-  const path = (id: string, suffix: string) =>
+  const path = (id: string, suffix: 'json' | 'reference') =>
     join(root, `${createHash('sha256').update(id).digest('hex')}.${suffix}`)
   const get = async (id: string) => {
     const value = await read(path(id, 'json'))
     if (value === undefined) return undefined
     const operation = deserialize(value, id)
     const reference = await read(path(id, 'reference'))
+    if (reference === releaseMarker) return undefined
     if (reference === undefined) return operation
     checkReference(operation, reference)
     return { ...operation, reference }
   }
-  return {
+  /** Removes a released claim; the marker goes last so no reference can attach in between. */
+  const removeReleased = async (id: string) => {
+    await unlinkIfPresent(path(id, 'json'))
+    await unlinkIfPresent(path(id, 'reference'))
+    await syncDirectory(root)
+  }
+  return guardStore({
     get,
-    claim(operation) {
+    async claim(operation) {
+      // A marker left by an interrupted release belongs to the released claim, not this one.
+      if ((await read(path(operation.id, 'reference'))) === releaseMarker)
+        await removeReleased(operation.id)
       return publish(root, path(operation.id, 'json'), serialize(operation))
     },
     async setReference(id, reference) {
       checkReference(await get(id), reference)
       if (!(await publish(root, path(id, 'reference'), reference))) {
-        // Another process may have won publication since the initial read.
+        // Another process may have won publication, or begun a release, since the initial read.
         checkReference(await get(id), reference)
       }
     },
     async release(id) {
       checkRelease(await get(id))
-      await unlink(path(id, 'json'))
-      await syncDirectory(root)
+      if (
+        !(await publish(root, path(id, 'reference'), releaseMarker)) &&
+        (await read(path(id, 'reference'))) !== releaseMarker
+      )
+        throw new OperationStoreError('Cannot release a submitted operation')
+      await removeReleased(id)
     },
-  }
+  })
 }
 
 async function read(path: string): Promise<string | undefined> {
@@ -46,6 +73,14 @@ async function read(path: string): Promise<string | undefined> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
     throw error
+  }
+}
+
+async function unlinkIfPresent(path: string): Promise<void> {
+  try {
+    await unlink(path)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
 }
 

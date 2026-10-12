@@ -6,11 +6,17 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, expect, test, vi } from 'vitest'
 import { storedOperation as operation } from '../../test/store.js'
+import { OperationStoreError } from '../core/errors.js'
 import { fileStore } from './file.js'
 
 vi.mock('node:fs/promises', async (original) => {
   const actual = await original<typeof promises>()
-  return { ...actual, link: vi.fn(actual.link), open: vi.fn(actual.open) }
+  return {
+    ...actual,
+    link: vi.fn(actual.link),
+    open: vi.fn(actual.open),
+    unlink: vi.fn(actual.unlink),
+  }
 })
 const actual = await vi.importActual<typeof promises>('node:fs/promises')
 
@@ -32,6 +38,7 @@ function directory() {
 afterEach(() => {
   vi.mocked(promises.link).mockReset().mockImplementation(actual.link)
   vi.mocked(promises.open).mockReset().mockImplementation(actual.open)
+  vi.mocked(promises.unlink).mockReset().mockImplementation(actual.unlink)
   for (const path of directories.splice(0)) fs.rmSync(path, { recursive: true, force: true })
 })
 
@@ -55,11 +62,14 @@ test('corruption and filesystem errors are not treated as absent state', async (
   const record = fs.readdirSync(path)[0]
   if (!record) throw new Error('Missing record')
   fs.writeFileSync(join(path, record), '{broken')
-  await expect(store.get(operation.id)).rejects.toThrow()
+  await expect(store.get(operation.id)).rejects.toMatchObject({
+    name: 'OperationStoreError',
+    cause: expect.any(SyntaxError),
+  })
   expect(await store.claim(operation)).toBe(false)
   fs.unlinkSync(join(path, record))
   fs.mkdirSync(join(path, record))
-  await expect(store.get(operation.id)).rejects.toThrow()
+  await expect(store.get(operation.id)).rejects.toThrow(OperationStoreError)
 })
 
 test.each(['write', 'sync', 'link'] as const)(
@@ -74,7 +84,10 @@ test.each(['write', 'sync', 'link'] as const)(
     if (stage === 'write') failOnOpen(1, 'writeFile', error)
     if (stage === 'sync') failOnOpen(1, 'sync', error)
     if (stage === 'link') vi.mocked(promises.link).mockImplementationOnce(fail)
-    await expect(store.claim(operation)).rejects.toThrow(error)
+    await expect(store.claim(operation)).rejects.toMatchObject({
+      name: 'OperationStoreError',
+      cause: error,
+    })
     expect(await store.get(operation.id)).toBeUndefined()
     expect(fs.readdirSync(path)).toEqual([])
   },
@@ -84,7 +97,10 @@ test('an error after publication leaves the claim available for recovery and blo
   const path = directory()
   const store = fileStore(path)
   failOnOpen(2, 'sync', new Error('Directory sync failed'))
-  await expect(store.claim(operation)).rejects.toThrow('Directory sync failed')
+  await expect(store.claim(operation)).rejects.toMatchObject({
+    name: 'OperationStoreError',
+    cause: new Error('Directory sync failed'),
+  })
   vi.mocked(promises.open).mockImplementation(actual.open)
   expect(await fileStore(path).get(operation.id)).toEqual(operation)
   expect(await store.claim(operation)).toBe(false)
@@ -144,3 +160,65 @@ test('independent processes have exactly one claim winner and one reference winn
   expect(references.filter((result) => result.stdout.trim() === 'true')).toHaveLength(1)
   expect((await fileStore(path).get(operation.id))?.reference).toMatch(/^tx-[abcd]$/)
 }, 15_000)
+
+function recordPaths(path: string) {
+  const record = fs.readdirSync(path).find((name) => name.endsWith('.json'))
+  if (!record) throw new Error('Missing record')
+  const base = join(path, record.slice(0, -'.json'.length))
+  return { json: `${base}.json`, reference: `${base}.reference` }
+}
+
+test('a reference cannot attach while a release holds the reference slot', async () => {
+  const path = directory()
+  const store = fileStore(path)
+  await store.claim(operation)
+  fs.writeFileSync(recordPaths(path).reference, '\u0000released', { mode: 0o600 })
+  expect(await store.get(operation.id)).toBeUndefined()
+  await expect(store.setReference(operation.id, 'tx')).rejects.toThrow('Unknown operation')
+})
+
+test('release rejects a reference published after its initial read', async () => {
+  const path = directory()
+  const store = fileStore(path)
+  await store.claim(operation)
+  vi.mocked(promises.link).mockImplementationOnce(async (temporary, destination) => {
+    fs.writeFileSync(destination, 'tx', { mode: 0o600, flag: 'wx' })
+    await actual.link(temporary, destination)
+  })
+  await expect(store.release?.(operation.id)).rejects.toThrow(
+    'Cannot release a submitted operation',
+  )
+  expect(await store.get(operation.id)).toEqual({ ...operation, reference: 'tx' })
+})
+
+test.each([
+  { name: 'after taking the reference slot', removeRecord: false },
+  { name: 'after removing the record', removeRecord: true },
+])('a release interrupted $name lets the ID be claimed again', async ({ removeRecord }) => {
+  const path = directory()
+  const store = fileStore(path)
+  await store.claim(operation)
+  const paths = recordPaths(path)
+  fs.writeFileSync(paths.reference, '\u0000released', { mode: 0o600 })
+  if (removeRecord) fs.unlinkSync(paths.json)
+  expect(await store.claim(operation)).toBe(true)
+  expect(await store.get(operation.id)).toEqual(operation)
+  await store.setReference(operation.id, 'tx')
+  expect(await store.get(operation.id)).toEqual({ ...operation, reference: 'tx' })
+})
+
+test('a failed release reports a store error and leaves the claim released', async () => {
+  const path = directory()
+  const store = fileStore(path)
+  await store.claim(operation)
+  const error = Object.assign(new Error('Permission denied'), { code: 'EACCES' })
+  vi.mocked(promises.unlink)
+    .mockImplementationOnce(actual.unlink)
+    .mockImplementationOnce(() => Promise.reject(error))
+  await expect(store.release?.(operation.id)).rejects.toMatchObject({
+    name: 'OperationStoreError',
+    cause: error,
+  })
+  expect(await store.get(operation.id)).toBeUndefined()
+  expect(await store.claim(operation)).toBe(true)
+})

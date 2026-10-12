@@ -1,5 +1,5 @@
 import { OperationStoreError } from '../core/errors.js'
-import type { CrossChainOperation } from '../interfaces/operation.js'
+import type { CrossChainOperation, CrossChainOperationStore } from '../interfaces/operation.js'
 
 const prefix = '~machine-fetch:'
 
@@ -16,12 +16,18 @@ export function serialize(operation: CrossChainOperation): string {
 
 /** Corrupt or incompatible records fail closed instead of appearing absent. */
 export function deserialize(serialized: string, id: string): CrossChainOperation {
-  const record = JSON.parse(serialized, (_key, value) => {
-    if (typeof value !== 'string') return value
-    if (value.startsWith(`${prefix}string:`)) return value.slice(`${prefix}string:`.length)
-    if (value.startsWith(`${prefix}bigint:`)) return BigInt(value.slice(`${prefix}bigint:`.length))
-    return value
-  })
+  let record: { version?: unknown; operation?: CrossChainOperation } | null
+  try {
+    record = JSON.parse(serialized, (_key, value) => {
+      if (typeof value !== 'string') return value
+      if (value.startsWith(`${prefix}string:`)) return value.slice(`${prefix}string:`.length)
+      if (value.startsWith(`${prefix}bigint:`))
+        return BigInt(value.slice(`${prefix}bigint:`.length))
+      return value
+    })
+  } catch (cause) {
+    throw new OperationStoreError('Invalid operation record', { cause })
+  }
   if (record?.version !== 1 || record.operation?.id !== id)
     throw new OperationStoreError('Invalid operation record')
   return record.operation
@@ -45,4 +51,24 @@ export function checkRelease(
   if (!operation) throw new OperationStoreError('Unknown operation')
   if (operation.reference !== undefined)
     throw new OperationStoreError('Cannot release a submitted operation')
+}
+
+/** Reports every backend failure, such as I/O or quota errors, as OperationStoreError. */
+export function guardStore(store: Required<CrossChainOperationStore>): CrossChainOperationStore {
+  const guarded =
+    <args extends unknown[], result>(method: (...args: args) => result | Promise<result>) =>
+    async (...args: args): Promise<result> => {
+      try {
+        return await method(...args)
+      } catch (cause) {
+        if (cause instanceof OperationStoreError) throw cause
+        throw new OperationStoreError('Operation store failed', { cause })
+      }
+    }
+  return Object.freeze({
+    get: guarded(store.get),
+    claim: guarded(store.claim),
+    setReference: guarded(store.setReference),
+    release: guarded(store.release),
+  })
 }

@@ -170,13 +170,16 @@ test('browser storage failures stop claims and preserve existing state on refere
   write.mockImplementationOnce(() => {
     throw new Error('Quota exceeded')
   })
-  await expect(store.claim(operation)).rejects.toThrow('Quota')
+  await expect(store.claim(operation)).rejects.toMatchObject({
+    name: 'OperationStoreError',
+    cause: new Error('Quota exceeded'),
+  })
   expect(await store.get(operation.id)).toBeUndefined()
   await store.claim(operation)
   write.mockImplementationOnce(() => {
     throw new Error('Quota exceeded')
   })
-  await expect(store.setReference(operation.id, 'tx')).rejects.toThrow('Quota')
+  await expect(store.setReference(operation.id, 'tx')).rejects.toThrow(OperationStoreError)
   expect(await store.get(operation.id)).toEqual(operation)
 })
 
@@ -184,7 +187,10 @@ test('browser corruption is never interpreted as a missing record', async () => 
   const options = browser()
   options.values.set(JSON.stringify(['machine-fetch:operations', operation.id]), '{broken')
   const store = localStorageStore(options)
-  expect(() => store.get(operation.id)).toThrow()
+  await expect(store.get(operation.id)).rejects.toMatchObject({
+    name: 'OperationStoreError',
+    cause: expect.any(SyntaxError),
+  })
   expect(await store.claim(operation)).toBe(false)
   await expect(store.setReference(operation.id, 'tx')).rejects.toThrow()
 })
