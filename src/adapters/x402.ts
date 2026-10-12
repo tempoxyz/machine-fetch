@@ -8,7 +8,7 @@ import type {
   PaymentClient,
   PaymentRequirement,
 } from '../interfaces/payment.js'
-import { requestSignal } from './request.js'
+import { requestSignal, x402PaymentRequirement } from './shared.js'
 
 type ClientState = {
   handler: BeforePayment | undefined
@@ -94,18 +94,11 @@ export function fromX402(client: x402Client, options: FromX402Options = {}): Pay
 
 /** Converts an official x402 selection to the common payment model. */
 export function x402Requirement(context: PaymentCreationContext): PaymentRequirement {
-  const requirement = context.selectedRequirements
-  return {
-    protocol: 'x402',
-    method: requirement.scheme,
-    intent: 'charge',
-    network: requirement.network,
-    asset: requirement.asset,
-    amount: BigInt(requirement.amount),
-    recipient: requirement.payTo,
-    resource: context.paymentRequired.resource.url,
-    metadata: { extra: requirement.extra, x402Version: context.paymentRequired.x402Version },
-  }
+  return x402PaymentRequirement(
+    context.selectedRequirements,
+    context.paymentRequired.resource.url,
+    context.paymentRequired.x402Version,
+  )
 }
 
 function getState(client: x402Client): ClientState {

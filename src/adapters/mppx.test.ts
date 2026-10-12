@@ -390,6 +390,7 @@ describe('mppxRequirement', () => {
       intent: 'charge',
       network: 'eip155:8453',
       resource: 'https://api.example.com/data',
+      metadata: { x402Version: 2 },
     })
   })
 
