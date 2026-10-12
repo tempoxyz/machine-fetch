@@ -1,12 +1,13 @@
+import { OperationStoreError } from '../core/errors.js'
 import type { CrossChainOperationStore } from '../interfaces/operation.js'
-import { checkReference, deserialize, serialize } from './serialization.js'
+import { checkReference, checkRelease, deserialize, serialize } from './serialization.js'
 
 /** Browser storage and same-origin locks; use the same prefix in every tab sharing operations. */
 export type LocalStorageStoreOptions = Readonly<{
   /** Namespace within localStorage. @default machine-fetch:operations */
   prefix?: string
   /** Defaults to globalThis.localStorage. */
-  storage?: Pick<Storage, 'getItem' | 'setItem'>
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
   /** Defaults to navigator.locks; required for atomic cross-tab claims. */
   locks?: Pick<LockManager, 'request'>
 }>
@@ -17,7 +18,7 @@ export function localStorageStore(
 ): CrossChainOperationStore {
   const storage = options.storage ?? globalThis.localStorage
   const locks = options.locks ?? globalThis.navigator?.locks
-  if (!storage || !locks) throw new Error('localStorage and Web Locks are required')
+  if (!storage || !locks) throw new OperationStoreError('localStorage and Web Locks are required')
   const prefix = options.prefix ?? 'machine-fetch:operations'
   const key = (id: string) => JSON.stringify([prefix, id])
   const get = (id: string) => {
@@ -41,6 +42,12 @@ export function localStorageStore(
         const operation = get(id)
         checkReference(operation, reference)
         storage.setItem(key(id), serialize({ ...operation, reference }))
+      })
+    },
+    release(id) {
+      return locks.request(key(id), () => {
+        checkRelease(get(id))
+        storage.removeItem(key(id))
       })
     },
   }

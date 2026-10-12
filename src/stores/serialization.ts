@@ -1,3 +1,4 @@
+import { OperationStoreError } from '../core/errors.js'
 import type { CrossChainOperation } from '../interfaces/operation.js'
 
 const prefix = '~machine-fetch:'
@@ -8,7 +9,7 @@ export function serialize(operation: CrossChainOperation): string {
     if (typeof value === 'bigint') return `${prefix}bigint:${value}`
     if (typeof value === 'string' && value.startsWith(prefix)) return `${prefix}string:${value}`
     if (typeof value === 'function' || typeof value === 'symbol')
-      throw new Error('Operation data must be JSON serializable')
+      throw new OperationStoreError('Operation data must be JSON serializable')
     return value
   })
 }
@@ -22,7 +23,7 @@ export function deserialize(serialized: string, id: string): CrossChainOperation
     return value
   })
   if (record?.version !== 1 || record.operation?.id !== id)
-    throw new Error('Invalid operation record')
+    throw new OperationStoreError('Invalid operation record')
   return record.operation
 }
 
@@ -31,8 +32,17 @@ export function checkReference(
   operation: CrossChainOperation | undefined,
   reference: string,
 ): asserts operation is CrossChainOperation {
-  if (!operation) throw new Error('Unknown operation')
-  if (!reference.trim()) throw new Error('Operation reference must not be empty')
+  if (!operation) throw new OperationStoreError('Unknown operation')
+  if (!reference.trim()) throw new OperationStoreError('Operation reference must not be empty')
   if (operation.reference !== undefined && operation.reference !== reference)
-    throw new Error('Conflicting operation reference')
+    throw new OperationStoreError('Conflicting operation reference')
+}
+
+/** Only an operation without a submission reference may be released. */
+export function checkRelease(
+  operation: CrossChainOperation | undefined,
+): asserts operation is CrossChainOperation {
+  if (!operation) throw new OperationStoreError('Unknown operation')
+  if (operation.reference !== undefined)
+    throw new OperationStoreError('Cannot release a submitted operation')
 }

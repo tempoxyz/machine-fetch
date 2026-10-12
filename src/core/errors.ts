@@ -23,6 +23,11 @@ export class InsufficientFundsError extends FundingError {
   override readonly name: string = 'InsufficientFundsError'
 }
 
+/** An operation store rejected a read or write; never treat this as an absent operation. */
+export class OperationStoreError extends MachineFetchError {
+  override readonly name: string = 'OperationStoreError'
+}
+
 /** Relay submission may have moved funds and must be reconciled before retrying. */
 export class CrossChainRecoveryError extends FundingError {
   override readonly name: string = 'CrossChainRecoveryError'

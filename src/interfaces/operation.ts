@@ -37,6 +37,11 @@ export type CrossChainOperationStore<operation extends CrossChainOperation = Cro
     claim(operation: operation): MaybePromise<boolean>
     /** Atomically attach a reference; reject attempts to replace a different reference. */
     setReference(id: string, reference: string): MaybePromise<void>
+    /**
+     * Remove a claimed operation that was never submitted, so its ID can be retried with a fresh
+     * quote. Must reject when a reference is attached. Without it, such operations stay claimed.
+     */
+    release?(id: string): MaybePromise<void>
   }>
 
 /** Provider state; only completed permits payment credential creation. */

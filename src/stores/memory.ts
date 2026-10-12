@@ -1,5 +1,5 @@
 import type { CrossChainOperation, CrossChainOperationStore } from '../interfaces/operation.js'
-import { checkReference } from './serialization.js'
+import { checkReference, checkRelease } from './serialization.js'
 
 /** Creates isolated process-local state for tests and demos; it does not survive a restart. */
 export function memoryStore(): CrossChainOperationStore {
@@ -17,6 +17,10 @@ export function memoryStore(): CrossChainOperationStore {
       const operation = operations.get(id)
       checkReference(operation, reference)
       operations.set(id, { ...operation, reference })
+    },
+    release(id) {
+      checkRelease(operations.get(id))
+      operations.delete(id)
     },
   }
 }

@@ -10,7 +10,7 @@ import type {
 } from '../interfaces/operation.js'
 import type { CrossChainRequest } from '../interfaces/route.js'
 import { baseUsdc, tempoOusd } from '../presets.js'
-import { CrossChainRecoveryError } from './errors.js'
+import { CrossChainRecoveryError, FundingError } from './errors.js'
 import { resolvePolicy } from './policy.js'
 import { createBeforePayment } from './prepare.js'
 
@@ -128,21 +128,22 @@ describe('resumable funding', () => {
     ).resolves.toMatchObject({ status: 'acquired' })
   })
 
-  test('stops if cancellation occurs while assigning the operation identity', async () => {
+  test('stops without a durable operation if cancelled while assigning its identity', async () => {
     const f = setup()
     const controller = new AbortController()
     const funder = crossChainFund({
       ...fundingState(),
       ...f.options,
       id: () => {
-        controller.abort()
+        controller.abort(new Error('cancelled'))
         return 'operation'
       },
     })
     await expect(
       funder.prepare(requirement, { policy, signal: controller.signal }),
-    ).rejects.toMatchObject({ operationId: 'operation' })
+    ).rejects.toThrow('cancelled')
     expect(f.submit).not.toHaveBeenCalled()
+    expect(f.entries.has('operation')).toBe(false)
   })
   test('saves intent before submission and resumes across funder instances without requoting', async () => {
     const f = setup()
@@ -288,6 +289,74 @@ describe('resumable funding', () => {
       }),
     ).rejects.toMatchObject({ operationId: 'operation' })
     expect(f.submit).not.toHaveBeenCalled()
+  })
+
+  function interruptedClaim(
+    f: ReturnType<typeof setup>,
+    interrupt: (operation: CrossChainOperation) => void,
+    release: NonNullable<CrossChainOperationStore['release']> = (id) => {
+      f.entries.delete(id)
+    },
+  ): CrossChainOperationStore {
+    return {
+      ...f.store,
+      claim: async (operation) => {
+        const result = await f.store.claim(operation)
+        interrupt(operation)
+        return result
+      },
+      release,
+    }
+  }
+
+  const expire = (operation: CrossChainOperation) => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(operation.quote.expiresAt * 1000 + 1))
+  }
+
+  test('releases a claim whose quote expired before submission so it can be retried', async () => {
+    const f = setup()
+    const failure = await Promise.resolve(
+      crossChainFund({ ...f.options, operations: interruptedClaim(f, expire) }).prepare(
+        requirement,
+        { policy },
+      ),
+    ).catch((error: unknown) => error)
+    expect(failure).toBeInstanceOf(FundingError)
+    expect(failure).not.toBeInstanceOf(CrossChainRecoveryError)
+    expect(f.submit).not.toHaveBeenCalled()
+    expect(f.entries.has('operation')).toBe(false)
+    vi.useRealTimers()
+    await expect(crossChainFund(f.options).prepare(requirement, { policy })).resolves.toMatchObject(
+      {
+        funding: { status: 'acquired' },
+      },
+    )
+  })
+
+  test('reports cancellation during a claim as ambiguous, then releases it unsubmitted', async () => {
+    const f = setup()
+    const controller = new AbortController()
+    const operations = interruptedClaim(f, () => controller.abort(new Error('cancelled')))
+    await expect(
+      crossChainFund({ ...f.options, operations }).prepare(requirement, {
+        policy,
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ operationId: 'operation' })
+    await vi.waitFor(() => expect(f.entries.has('operation')).toBe(false))
+    expect(f.submit).not.toHaveBeenCalled()
+  })
+
+  test('keeps an unsubmittable claim for reconciliation when release fails', async () => {
+    const f = setup()
+    const operations = interruptedClaim(f, expire, () => {
+      throw new Error('storage down')
+    })
+    await expect(
+      crossChainFund({ ...f.options, operations }).prepare(requirement, { policy }),
+    ).rejects.toMatchObject({ operationId: 'operation', cause: new Error('storage down') })
+    expect(f.entries.has('operation')).toBe(true)
   })
 
   test('stops before submission if the durable write fails', async () => {

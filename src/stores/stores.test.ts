@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { storedOperation as operation } from '../../test/store.js'
+import { OperationStoreError } from '../core/errors.js'
 import { fileStore } from './file.js'
 import { localStorageStore } from './local-storage.js'
 import { memoryStore } from './memory.js'
@@ -20,6 +21,9 @@ function browser() {
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => {
       values.set(key, value)
+    },
+    removeItem: (key: string) => {
+      values.delete(key)
     },
   }
   const tails = new Map<string, Promise<unknown>>()
@@ -101,6 +105,22 @@ describe.each([
     await expect(
       Promise.resolve().then(() => store.setReference(operation.id, ' ')),
     ).rejects.toThrow('empty')
+  })
+  test('releases only unsubmitted operations so their IDs can be claimed again', async () => {
+    const open = create()
+    const store = open()
+    await store.claim(operation)
+    await open().release?.(operation.id)
+    expect(await store.get(operation.id)).toBeUndefined()
+    expect(await store.claim(operation)).toBe(true)
+    await store.setReference(operation.id, 'transaction')
+    await expect(Promise.resolve().then(() => open().release?.(operation.id))).rejects.toThrow(
+      OperationStoreError,
+    )
+    expect(await store.get(operation.id)).toEqual({ ...operation, reference: 'transaction' })
+    await expect(Promise.resolve().then(() => store.release?.('missing'))).rejects.toThrow(
+      'Unknown',
+    )
   })
   test('conflicting concurrent references never overwrite the winner', async () => {
     const open = create()

@@ -125,7 +125,7 @@ describe('crossChainFund', () => {
         request: expect.objectContaining({
           amountOut: 100n,
           maxSlippageBps: 50,
-          id: expect.stringContaining('operation:x402:exact'),
+          id: expect.stringContaining('operation:["x402","exact"'),
         }),
       }),
     )
@@ -471,7 +471,31 @@ describe('crossChainFund', () => {
     },
   )
 
-  test('aborts an active route quote at the overall deadline', async () => {
+  test('reports cancellation while quoting as a plain abort with nothing to reconcile', async () => {
+    const controller = new AbortController()
+    const state = fundingState()
+    const relay = crossChainFund({
+      ...state,
+      from: sourceAccount,
+      to: destinationAccount,
+      routes: [
+        route('hung', {
+          quote: () => {
+            controller.abort(new Error('cancelled'))
+            return new Promise(() => undefined)
+          },
+        }),
+      ],
+      balance: () => 0n,
+    })
+    const failure = await Promise.resolve(
+      relay.prepare(requirement, { ...context, signal: controller.signal }),
+    ).catch((error: unknown) => error)
+    expect(failure).toEqual(new Error('cancelled'))
+    expect(await state.operations.get('test-operation')).toBeUndefined()
+  })
+
+  test('aborts an active route quote at the overall deadline without an ambiguous claim', async () => {
     vi.useFakeTimers()
     const aborted = vi.fn()
     const relay = crossChainFund({
@@ -493,10 +517,11 @@ describe('crossChainFund', () => {
     const preparation = relay.prepare(requirement, {
       policy: { ...context.policy, deadlineSeconds: 1 },
     })
-    const rejection = expect(preparation).rejects.toThrow('reconcile operation')
+    const rejection = expect(preparation).rejects.toThrow('timed out before submission')
     await vi.advanceTimersByTimeAsync(1_000)
     await rejection
     expect(aborted).toHaveBeenCalledOnce()
+    await expect(preparation).rejects.not.toBeInstanceOf(CrossChainRecoveryError)
     vi.useRealTimers()
   })
 

@@ -10,7 +10,11 @@ import { CrossChainRecoveryError, FundingError } from './errors.js'
 import { immutableSnapshot } from './immutable.js'
 import { nowSeconds, sleep } from './time.js'
 
-/** Submits only a newly claimed operation, then waits for provider completion. */
+/**
+ * Submits only a newly claimed operation, then waits for provider completion. A claimed operation
+ * that cannot be submitted (expired quote or cancellation) is released when the store supports it,
+ * because nothing was broadcast; otherwise it stays claimed for reconciliation.
+ */
 export async function settleOperation(
   options: Readonly<{
     operation: CrossChainOperation
@@ -23,11 +27,10 @@ export async function settleOperation(
 ): Promise<CrossChainResult> {
   let operation = immutableSnapshot(options.operation)
   const { route, store, signal } = options
+  if (options.submit) await releaseUnsubmittable(operation, store, signal)
   try {
     signal.throwIfAborted()
     if (options.submit) {
-      if (operation.quote.expiresAt <= nowSeconds())
-        throw new FundingError('Relay quote expired before submission')
       const request = Object.freeze({ ...operation.request, signal })
       const result =
         route.executionMode === 'provider-managed'
@@ -67,4 +70,24 @@ export async function settleOperation(
   } catch (cause) {
     throw new CrossChainRecoveryError(operation.id, { cause })
   }
+}
+
+async function releaseUnsubmittable(
+  operation: CrossChainOperation,
+  store: CrossChainOperationStore<CrossChainOperation>,
+  signal: AbortSignal,
+): Promise<void> {
+  const failure = signal.aborted
+    ? { reason: signal.reason }
+    : operation.quote.expiresAt <= nowSeconds()
+      ? { reason: new FundingError('Relay quote expired before submission') }
+      : undefined
+  if (!failure) return
+  if (!store.release) throw new CrossChainRecoveryError(operation.id, { cause: failure.reason })
+  try {
+    await store.release(operation.id)
+  } catch (cause) {
+    throw new CrossChainRecoveryError(operation.id, { cause })
+  }
+  throw failure.reason
 }
