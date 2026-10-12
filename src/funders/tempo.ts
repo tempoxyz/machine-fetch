@@ -3,8 +3,8 @@ import { tempo } from 'viem/chains'
 import { FundingError } from '../core/errors.js'
 import type { Funder } from '../interfaces/funder.js'
 
-const pathUsd = '0x20c0000000000000000000000000000000000000' as Address
-const tempoUsdc = '0x20C000000000000000000000b9537d11c60E8b50' as Address
+const pathUsd = '0x20c0000000000000000000000000000000000000'
+const tempoUsdc = '0x20C000000000000000000000b9537d11c60E8b50'
 
 /** Options for Mppx's canonical Tempo stablecoin DEX route. */
 export type TempoDexOptions = Readonly<{

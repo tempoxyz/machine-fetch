@@ -5,10 +5,11 @@ import type {
   MachineFetchOptions,
   PaymentRequirement,
 } from '../interfaces/payment.js'
-import type { PaymentPolicy } from '../interfaces/policy.js'
+import type { PaymentPolicy, ResolvedPaymentPolicy } from '../interfaces/policy.js'
 import { PaymentPolicyError } from './errors.js'
 import { immutableSnapshot } from './immutable.js'
 import { assertRequirement, resolvePolicy } from './policy.js'
+import { isEvmAddress } from './validate.js'
 
 type PrepareOptions = Pick<MachineFetchOptions, 'funders' | 'onEvent' | 'policy'>
 
@@ -21,20 +22,26 @@ export async function plan(
     funders?: readonly Funder[]
   }> = {},
 ): Promise<PaymentPlan> {
-  const selected = immutableSnapshot(initial)
-  const policy = resolvePolicy(options.policy)
-  const funders = funderSnapshots(options.funders)
+  return planSnapshot(
+    immutableSnapshot(initial),
+    resolvePolicy(options.policy),
+    funderSnapshots(options.funders),
+  )
+}
+
+/** Plans an already-snapshotted requirement with validated configuration. */
+async function planSnapshot(
+  selected: PaymentRequirement,
+  policy: ResolvedPaymentPolicy,
+  funders: readonly Funder[],
+): Promise<PaymentPlan> {
   for (const funder of funders) {
-    if (funder.resolve) {
-      const resolved = await funder.resolve(selected)
-      if (!resolved) continue
-      assertSamePayment(selected, resolved)
-      const requirement = immutableSnapshot(resolved)
-      assertRequirement(requirement, policy)
-      return Object.freeze({ kind: 'fund', funder, requirement, policy })
-    }
-    assertRequirement(selected, policy)
-    return Object.freeze({ kind: 'fund', funder, requirement: selected, policy })
+    const resolved = funder.resolve ? await funder.resolve(selected) : selected
+    if (!resolved) continue
+    if (resolved !== selected) assertSamePayment(selected, resolved)
+    const requirement = resolved === selected ? selected : immutableSnapshot(resolved)
+    assertRequirement(requirement, policy)
+    return Object.freeze({ kind: 'fund', funder, requirement, policy })
   }
   assertRequirement(selected, policy)
   return Object.freeze({ kind: 'direct', requirement: selected, policy })
@@ -72,10 +79,6 @@ function sameIdentifier(left: string, right: string, network: string): boolean {
     : left === right
 }
 
-function isEvmAddress(value: string): boolean {
-  return /^0x[\da-f]{40}$/i.test(value)
-}
-
 /** Executes a validated payment plan. Direct plans perform no funding work. */
 export async function runPlan(
   plan: PaymentPlan,
@@ -108,7 +111,7 @@ export function createBeforePayment(options: PrepareOptions): BeforePayment {
     await emit(Object.freeze({ type: 'payment.challenge', requirement }))
     try {
       context.signal?.throwIfAborted()
-      const paymentPlan = await plan(initial, { funders, policy })
+      const paymentPlan = await planSnapshot(requirement, policy, funders)
       requirement = paymentPlan.requirement
       const prepared = await runPlan(paymentPlan, context)
       if (prepared?.funding && paymentPlan.kind === 'fund')
