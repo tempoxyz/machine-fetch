@@ -133,6 +133,22 @@ Factories for [x402](https://github.com/tempoxyz/machine-fetch/blob/main/example
 The CLI factory's result should be the default export of your config file; it requires an upstream
 Mppx CLI version supporting extensions, beyond the installed direct-client baseline of 0.12.0.
 
+## Inspect a payment before funding
+
+`machineFetch` composes two exported steps. Call them directly to authorize a decision before any
+funds move:
+
+```ts
+import { plan, runPlan } from 'machine-fetch'
+
+const paymentPlan = await plan(requirement, { policy: { maxPayment: 100_000n }, funders })
+if (paymentPlan.kind === 'fund') console.log(paymentPlan.funder.name)
+const preparation = await runPlan(paymentPlan)
+```
+
+`plan` resolves metadata and enforces policy without side effects. `runPlan` runs at most one
+selected funder; a direct plan performs no funding work.
+
 ## Typed failures
 
 ```ts

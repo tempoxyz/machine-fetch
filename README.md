@@ -90,7 +90,7 @@ Add funders to either wrapper's `funders` array. Routes and wallets are configur
 | [`tempoDex`](./docs/API.md#machine-fetchfunderstempo) | Atomic Tempo swaps via the Stablecoin dex |
 | [`evmFund`](./docs/API.md#machine-fetchfundersevm) | Swap ERC-20 tokens before payment via pluggable dexes |
 | [`crossChainFund`](./docs/API.md#machine-fetchfunderscross-chain) | Acquire the payment token on another chain |
-| [`privySwap` / `privyRoute`](./docs/API.md#machine-fetchprivy) | Fund through Privy wallet actions |
+| [`privySwap` / `privyRoute`](./docs/API.md#machine-fetchroutesprivy) | Fund through Privy wallet actions |
 
 See the [integration guide](./docs/INTEGRATIONS.md) for client setup, custom transports,
 cross-chain funding, and error handling. See the [API reference](./docs/API.md) for policy and lifecycle options.
@@ -127,6 +127,10 @@ Run all four locally with Docker Compose: `pnpm test:e2e`. See [setup](https://g
 Run `pnpm check`, `pnpm test`, and `pnpm build`. Tests are colocated with implementations;
 Vitest projects separate unit, local HTTP integration, fixture, and verification tests.
 Use `pnpm test:integration` or `pnpm test:verification` for a partial run.
+
+Documentation is plain Markdown: [`SPEC.md`](./SPEC.md) states required behavior,
+[`docs/API.md`](./docs/API.md) is the reference, [`docs/INTEGRATIONS.md`](./docs/INTEGRATIONS.md)
+holds guides, and [`SECURITY.md`](./SECURITY.md) describes the trust model.
 
 Shared contracts live in `src/interfaces/`; implementations live in `src/core/`,
 `src/adapters/`, `src/funders/`, and `src/routes/`. Package subpaths mirror these directories; chain-neutral types are exported from `machine-fetch/interfaces`, and EVM/cross-chain types from `machine-fetch/interfaces/evm`.

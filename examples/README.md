@@ -15,5 +15,8 @@ pnpm test:e2e
 | [Cross-chain + x402](./cross-chain-swap/client.ts) | `pnpm example:cross-chain-swap` |
 
 Each command starts fresh containers, seeds liquidity, verifies real payments, and cleans up.
-[Shared test fixtures](../test/e2e/) handle setup and assertions. USDC and USDT are local test
-contracts; the cross-chain example uses a local inventory relay.
+Docker Compose runs Anvil Tempo (31337) and EVM (31338) nodes without forks. [Shared test
+fixtures](../test/e2e/) seed a pathUSD/USDC Tempo order book and a USDT/USDC Uniswap V3 pool,
+generate payers and recipients in memory, and assert balances. USDC and USDT are local test
+contracts. The cross-chain example uses a local inventory relay with a fixed 1:1 rate; it emulates
+the relay boundary, not a production provider.
