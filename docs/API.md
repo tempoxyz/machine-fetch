@@ -428,8 +428,9 @@ operation before submission, and verifies completion against the destination bal
 failures are isolated. Submission failures never fall through to another route.
 
 `id` must return a persisted, unique ID for each payment attempt. Reuse it only to recover that
-same attempt. The requirement key describes payment terms; it is not a globally unique payment ID.
-Two separate purchases with identical terms still need different IDs.
+same attempt. The requirement key describes payment terms; it is not a globally unique payment ID,
+and its encoding may change between versions, so never derive persisted IDs from it. Two separate
+purchases with identical terms still need different IDs.
 
 `CrossChainRoute` is a union of bounded and explicitly `provider-managed` routes. Both expose
 `name`, `quote(request)`, `submit({ quote, request })`, and `status(operation, { signal })`.
@@ -574,8 +575,9 @@ browser retention is insufficient. localStorage is accessible to scripts on the 
 
 `fileStore` creates directories with mode `0700` and records with `0600`; existing directory
 permissions are not changed. IDs are hashed into filenames. Complete records are flushed before
-atomic publication, and the containing directory is synced before success. Operations and
-references are separate immutable files; a lost response never makes a saved claim reusable.
+atomic publication, and the containing directory is synced before success. Each operation and its
+outcome (reference or release) are separate immutable files, and a release starts a new generation
+rather than deleting anything; a lost response never makes a saved claim reusable.
 It targets small local stores on macOS/Linux, not network filesystems or a
 multi-host database. Use a trusted persistent directory and retain it across application restarts.
 An interrupted process may leave an ignored `.tmp` file; it does not authorize submission.

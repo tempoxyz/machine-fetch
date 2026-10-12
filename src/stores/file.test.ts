@@ -49,7 +49,7 @@ test('private files use opaque names and persist across store recreation', async
   await store.setReference(operation.id, 'tx')
   expect(fs.statSync(path).mode & 0o777).toBe(0o700)
   for (const name of fs.readdirSync(path)) {
-    expect(name).toMatch(/^[a-f0-9]{64}\.(json|reference)$/)
+    expect(name).toMatch(/^[a-f0-9]{64}\.0\.(json|outcome)$/)
     expect(fs.statSync(join(path, name)).mode & 0o777).toBe(0o600)
   }
   expect(await fileStore(path).get(operation.id)).toEqual({ ...operation, reference: 'tx' })
@@ -111,11 +111,23 @@ test('a competing reference published after the read cannot be overwritten', asy
   const store = fileStore(path)
   await store.claim(operation)
   vi.mocked(promises.link).mockImplementationOnce(async (temporary, destination) => {
-    fs.writeFileSync(destination, 'other', { mode: 0o600, flag: 'wx' })
+    fs.writeFileSync(destination, 'reference:other', { mode: 0o600, flag: 'wx' })
     await actual.link(temporary, destination)
   })
   await expect(store.setReference(operation.id, 'tx')).rejects.toThrow('Conflicting')
   expect((await store.get(operation.id))?.reference).toBe('other')
+})
+
+test('a reference published after a concurrent release is rejected', async () => {
+  const path = directory()
+  const store = fileStore(path)
+  await store.claim(operation)
+  vi.mocked(promises.link).mockImplementationOnce(async (temporary, destination) => {
+    fs.writeFileSync(destination, 'released', { mode: 0o600, flag: 'wx' })
+    await actual.link(temporary, destination)
+  })
+  await expect(store.setReference(operation.id, 'tx')).rejects.toThrow('Unknown operation')
+  expect(await store.get(operation.id)).toBeUndefined()
 })
 
 test('orphaned temporary files never count as claimed operations', async () => {
@@ -161,64 +173,79 @@ test('independent processes have exactly one claim winner and one reference winn
   expect((await fileStore(path).get(operation.id))?.reference).toMatch(/^tx-[abcd]$/)
 }, 15_000)
 
-function recordPaths(path: string) {
-  const record = fs.readdirSync(path).find((name) => name.endsWith('.json'))
-  if (!record) throw new Error('Missing record')
-  const base = join(path, record.slice(0, -'.json'.length))
-  return { json: `${base}.json`, reference: `${base}.reference` }
-}
-
-test('a reference cannot attach while a release holds the reference slot', async () => {
+test('a released claim reads as absent and the next claim starts a new generation', async () => {
   const path = directory()
   const store = fileStore(path)
   await store.claim(operation)
-  fs.writeFileSync(recordPaths(path).reference, '\u0000released', { mode: 0o600 })
+  await store.release?.(operation.id)
   expect(await store.get(operation.id)).toBeUndefined()
   await expect(store.setReference(operation.id, 'tx')).rejects.toThrow('Unknown operation')
-})
-
-test('release rejects a reference published after its initial read', async () => {
-  const path = directory()
-  const store = fileStore(path)
-  await store.claim(operation)
-  vi.mocked(promises.link).mockImplementationOnce(async (temporary, destination) => {
-    fs.writeFileSync(destination, 'tx', { mode: 0o600, flag: 'wx' })
-    await actual.link(temporary, destination)
-  })
+  await expect(store.release?.(operation.id)).rejects.toThrow('Unknown operation')
+  expect(await store.claim(operation)).toBe(true)
+  await store.setReference(operation.id, 'tx')
+  expect(await fileStore(path).get(operation.id)).toEqual({ ...operation, reference: 'tx' })
   await expect(store.release?.(operation.id)).rejects.toThrow(
     'Cannot release a submitted operation',
   )
-  expect(await store.get(operation.id)).toEqual({ ...operation, reference: 'tx' })
+  expect(fs.readdirSync(path).sort()).toEqual(
+    expect.arrayContaining([
+      expect.stringMatching(/\.1\.json$/),
+      expect.stringMatching(/\.1\.outcome$/),
+    ]),
+  )
 })
 
-test.each([
-  { name: 'after taking the reference slot', removeRecord: false },
-  { name: 'after removing the record', removeRecord: true },
-])('a release interrupted $name lets the ID be claimed again', async ({ removeRecord }) => {
+test('release and reference publication exclude each other', async () => {
+  const path = directory()
+  await fileStore(path).claim(operation)
+  const results = await Promise.allSettled([
+    fileStore(path).setReference(operation.id, 'tx'),
+    fileStore(path).release?.(operation.id),
+  ])
+  expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1)
+  const stored = await fileStore(path).get(operation.id)
+  if (results[0].status === 'fulfilled') expect(stored).toEqual({ ...operation, reference: 'tx' })
+  else expect(stored).toBeUndefined()
+})
+
+test('only one claimant reuses a released ID', async () => {
+  const path = directory()
+  await fileStore(path).claim(operation)
+  await fileStore(path).release?.(operation.id)
+  const claims = await Promise.all(
+    Array.from({ length: 8 }, () => fileStore(path).claim(operation)),
+  )
+  expect(claims.filter(Boolean)).toHaveLength(1)
+})
+
+test('any provider reference string round-trips, including the release outcome name', async () => {
+  const store = fileStore(directory())
+  await store.claim(operation)
+  await store.setReference(operation.id, 'released')
+  expect(await store.get(operation.id)).toEqual({ ...operation, reference: 'released' })
+  expect(await store.claim(operation)).toBe(false)
+})
+
+test('a malformed outcome is reported instead of treated as a reference', async () => {
   const path = directory()
   const store = fileStore(path)
   await store.claim(operation)
-  const paths = recordPaths(path)
-  fs.writeFileSync(paths.reference, '\u0000released', { mode: 0o600 })
-  if (removeRecord) fs.unlinkSync(paths.json)
-  expect(await store.claim(operation)).toBe(true)
-  expect(await store.get(operation.id)).toEqual(operation)
-  await store.setReference(operation.id, 'tx')
-  expect(await store.get(operation.id)).toEqual({ ...operation, reference: 'tx' })
+  const record = fs.readdirSync(path).find((name) => name.endsWith('.0.json'))
+  if (!record) throw new Error('Missing record')
+  fs.writeFileSync(join(path, record.replace(/json$/, 'outcome')), 'tx', { mode: 0o600 })
+  await expect(store.get(operation.id)).rejects.toThrow('Invalid operation record')
 })
 
-test('a failed release reports a store error and leaves the claim released', async () => {
+test('a failed release reports a store error and keeps the claim', async () => {
   const path = directory()
   const store = fileStore(path)
   await store.claim(operation)
-  const error = Object.assign(new Error('Permission denied'), { code: 'EACCES' })
-  vi.mocked(promises.unlink)
-    .mockImplementationOnce(actual.unlink)
-    .mockImplementationOnce(() => Promise.reject(error))
+  const error = new Error('Injected I/O failure')
+  failOnOpen(1, 'sync', error)
   await expect(store.release?.(operation.id)).rejects.toMatchObject({
     name: 'OperationStoreError',
     cause: error,
   })
-  expect(await store.get(operation.id)).toBeUndefined()
-  expect(await store.claim(operation)).toBe(true)
+  vi.mocked(promises.open).mockImplementation(actual.open)
+  expect(await store.get(operation.id)).toEqual(operation)
 })

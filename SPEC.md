@@ -548,10 +548,13 @@ Operation persistence is explicitly selected; `crossChainFund` never defaults to
 `stores/local-storage` exports `localStorageStore({ prefix?, storage?, locks? })`, using browser
 localStorage plus required origin-scoped exclusive Web Locks for claims and reference attachment.
 `stores/file` exports `fileStore(directory)` for small Node applications on local POSIX filesystems.
-It publishes flushed immutable operation and reference files with atomic hard links; filenames
-hash IDs, directories default to `0700`, and records to `0600`. Existing directory modes are retained.
-It syncs the directory before returning publication success. Concurrent claim losers never submit;
-a reference cannot overwrite a different winner. Orphaned temporary files are ignored.
+It publishes flushed immutable files with atomic hard links; filenames hash IDs, directories default
+to `0700`, and records to `0600`. Existing directory modes are retained. It syncs the directory before
+returning publication success. Each ID holds numbered generations; a generation's single outcome
+file records either its reference or its release, so a release and a reference can never both
+succeed, and releasing lets the next claim start a new generation. Nothing is deleted. Concurrent
+claim losers never submit; a reference cannot overwrite a different winner. Orphaned temporary
+files are ignored.
 
 All stores implement `get`, `claim`, `setReference`, and `release`. `release` removes only an
 operation without a reference. Returned snapshots cannot mutate stored

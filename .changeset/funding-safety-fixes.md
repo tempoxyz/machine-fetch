@@ -9,14 +9,16 @@ Fix funding edge cases found in review.
   retried. Expiry or cancellation after the store shows no saved operation, and before a claim, is a
   plain failure instead of `CrossChainRecoveryError`.
 - Encode cross-chain requirement keys as JSON so colon-containing networks and resources cannot
-  collide; operations saved with the earlier colon-delimited key still reconcile.
+  collide. Breaking: the key passed to the ID resolver changes format, so applications that derived
+  operation IDs from it must reconcile in-flight operations before upgrading. Operations saved with
+  the earlier colon-delimited key still reconcile under their original IDs.
 - `tempoDex` accepts `{ address, currency }` tokens, stops labeling every output as USD, honors
   `sameCurrencyOnly` when choosing swap inputs, and disables auto-swap when none are eligible.
 - `evmFund` ranks cross-currency candidates deterministically and reports an expired funding
   deadline as `FundingError` instead of `NoRouteError`.
 - Deliver `onEvent` observers asynchronously so they never delay payment.
 - Normalize x402 requirements identically in the Mppx and x402 adapters.
-- `fileStore` uses asynchronous I/O, and its `release` reserves the reference slot so a release
-  cannot race a reference publication. Built-in stores report every failure as the new
+- `fileStore` uses asynchronous I/O and stores numbered generations whose single outcome file is
+  either a reference or a release, so the two cannot race. Built-in stores report every failure as the new
   `OperationStoreError`, preserving the original error as `cause`.
   `localStorageStore` storage overrides must implement `removeItem`.
