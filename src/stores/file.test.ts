@@ -132,6 +132,20 @@ test('a reference published after a concurrent release is rejected', async () =>
   expect(await store.get(operation.id)).toBeUndefined()
 })
 
+test('a release that loses to a concurrent reference is rejected', async () => {
+  const path = directory()
+  const store = fileStore(path)
+  await store.claim(operation)
+  vi.mocked(promises.link).mockImplementationOnce(async (temporary, destination) => {
+    fs.writeFileSync(destination, 'reference:tx', { mode: 0o600, flag: 'wx' })
+    await actual.link(temporary, destination)
+  })
+  await expect(store.release?.(operation.id)).rejects.toThrow(
+    'Cannot release a submitted operation',
+  )
+  expect(await store.get(operation.id)).toEqual({ ...operation, reference: 'tx' })
+})
+
 test('orphaned temporary files never count as claimed operations', async () => {
   const path = directory()
   fs.writeFileSync(join(path, 'interrupted.tmp'), '{partial')
