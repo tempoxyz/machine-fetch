@@ -27,7 +27,11 @@ export async function settleOperation(
 ): Promise<CrossChainResult> {
   let operation = immutableSnapshot(options.operation)
   const { route, store, signal } = options
-  if (options.submit) await releaseUnsubmittable(operation, store, signal)
+  if (options.submit) {
+    // Checked synchronously before submit, so no await can let the quote expire in between.
+    const failure = unsubmittable(operation, signal)
+    if (failure) await releaseUnsubmitted(operation, store, failure)
+  }
   try {
     signal.throwIfAborted()
     if (options.submit) {
@@ -72,17 +76,23 @@ export async function settleOperation(
   }
 }
 
-async function releaseUnsubmittable(
+/** Why a claimed operation must not be submitted now, if anything. */
+function unsubmittable(
+  operation: CrossChainOperation,
+  signal: AbortSignal,
+): Readonly<{ reason: unknown }> | undefined {
+  if (signal.aborted) return { reason: signal.reason }
+  if (operation.quote.expiresAt <= nowSeconds())
+    return { reason: new FundingError('Relay quote expired before submission') }
+  return undefined
+}
+
+/** Releases a claim proven unsubmitted and rethrows its reason, or keeps it for reconciliation. */
+async function releaseUnsubmitted(
   operation: CrossChainOperation,
   store: CrossChainOperationStore<CrossChainOperation>,
-  signal: AbortSignal,
-): Promise<void> {
-  const failure = signal.aborted
-    ? { reason: signal.reason }
-    : operation.quote.expiresAt <= nowSeconds()
-      ? { reason: new FundingError('Relay quote expired before submission') }
-      : undefined
-  if (!failure) return
+  failure: Readonly<{ reason: unknown }>,
+): Promise<never> {
   if (!store.release) throw new CrossChainRecoveryError(operation.id, { cause: failure.reason })
   try {
     await store.release(operation.id)
