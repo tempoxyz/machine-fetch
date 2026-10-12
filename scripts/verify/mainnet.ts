@@ -28,6 +28,7 @@ import { prepareTransactionRequest, sendTransaction, waitForTransactionReceipt }
 import { withServer } from '../../test/e2e/servers/runtime.js'
 import { x402Server } from '../../test/e2e/servers/x402-server.js'
 import { type ChainId, chainIds, chains, isChainId } from './chains.js'
+import { assertCapacity, ledgerFileName, loadLedger, reserveDebit } from './ledger.js'
 import {
   type MatrixCase,
   type MatrixReport,
@@ -122,15 +123,8 @@ export async function verify() {
           })
     }
 
-    type Ledger = {
-      limit: string
-      reservations: { id: number; case: string; maximumDebit: string }[]
-    }
-    const ledgerFile = join(root, 'mainnet-ledger.json')
-    const ledger = read<Ledger>(ledgerFile)
-    const totalLimit = BigInt(process.env.MAX_TOTAL_MICROUSD ?? ledger.limit)
-    assert(totalLimit > 0n && totalLimit <= 4_990_000n, 'Total limit must be at most $4.99')
-    ledger.limit = totalLimit.toString()
+    const ledgerFile = join(root, ledgerFileName)
+    const ledger = loadLedger(ledgerFile, process.env.MAX_TOTAL_MICROUSD)
     let phase = 'initializing'
     let activeCase = ''
     let trackingWork = false
@@ -164,27 +158,12 @@ export async function verify() {
     const statuses = new Map<string, string>()
     const resumeOnlyCases = new Set<string>()
 
-    function checkBudget(amount: bigint) {
-      assert(amount >= 0n)
-      const total = ledger.reservations.reduce((sum, entry) => sum + BigInt(entry.maximumDebit), 0n)
-      assert(total + amount <= totalLimit, 'BUDGET_EXHAUSTED')
-    }
     function reserve(amount: bigint) {
-      checkBudget(amount)
-      ledger.reservations.push({
-        id: ledger.reservations.length + 1,
-        case: activeCase,
-        maximumDebit: amount.toString(),
-      })
-      save(ledgerFile, ledger)
-      const reserved = ledger.reservations.reduce(
-        (sum, entry) => sum + BigInt(entry.maximumDebit),
-        0n,
-      )
+      const reserved = reserveDebit(ledgerFile, ledger, activeCase, amount)
       log('budget.reserved', {
         debitMicroUsd: amount.toString(),
         reservedMicroUsd: reserved.toString(),
-        remainingMicroUsd: (totalLimit - reserved).toString(),
+        remainingMicroUsd: (BigInt(ledger.limit) - reserved).toString(),
       })
     }
     const ceil = (value: bigint, divisor: bigint) => (value + divisor - 1n) / divisor
@@ -299,7 +278,7 @@ export async function verify() {
           const source = request.from.chainId
           assert(isChainId(source), 'Unregistered chain')
           const gasPerCall = source === 4217 ? 2_000n : await feeBound(source, request.from.account)
-          checkBudget(input + gasPerCall * BigInt(calls.length))
+          assertCapacity(ledger, input + gasPerCall * BigInt(calls.length))
           for (const [index, call] of calls.entries()) {
             request.signal.throwIfAborted()
             await sendCall(

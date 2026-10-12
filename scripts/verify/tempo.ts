@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { PaymentPolicyError } from 'machine-fetch'
 import { mppxFetch } from 'machine-fetch/adapters/mppx'
@@ -20,13 +20,15 @@ import { Abis, Actions, Addresses } from 'viem/tempo'
 import { withServer } from '../../test/e2e/servers/runtime.js'
 import { tempoServer } from '../../test/e2e/servers/tempo-server.js'
 import { chains } from './chains.js'
+import { ledgerFileName, loadLedger, reserveDebit } from './ledger.js'
 import { runLockFileName, saveFailure, withRunLock } from './run-state.js'
+import { read, save } from './store.js'
 import { loadAccount, type WalletRecord } from './wallets.js'
 
 // Opt-in live verification. Keys and persistent debit reservations stay outside the repository.
 const registryPath = process.env.WALLET_REGISTRY
 assert(registryPath, 'WALLET_REGISTRY must identify the private wallet registry')
-const registry = JSON.parse(readFileSync(registryPath, 'utf8')) as { wallets: WalletRecord[] }
+const registry = read<{ wallets: WalletRecord[] }>(registryPath)
 const payer = registry.wallets.find((wallet) => wallet.role === 'payer')
 const merchant = registry.wallets.find((wallet) => wallet.role === 'merchant')
 assert(payer && merchant)
@@ -37,38 +39,15 @@ const pathUsd = Addresses.pathUsd
 const usdc = chains[4217].usdc
 const directory = dirname(registryPath)
 await withRunLock(join(directory, runLockFileName), async () => {
-  const ledgerPath = join(directory, 'mainnet-ledger.json')
-  type Reservation = { id: number; case: string; maximumDebit: string }
-  type Ledger = { limit: string; reservations: Reservation[] }
-  let ledger: Ledger
-  try {
-    ledger = JSON.parse(readFileSync(ledgerPath, 'utf8')) as Ledger
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-    ledger = { limit: '1000000', reservations: [] }
-  }
-  assert.equal(ledger.limit, '1000000')
-  let results: Record<string, unknown>[]
-  try {
-    results = JSON.parse(readFileSync(join(directory, 'mainnet-results.json'), 'utf8'))
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-    results = []
-  }
+  const ledgerPath = join(directory, ledgerFileName)
+  const ledger = loadLedger(ledgerPath, process.env.MAX_TOTAL_MICROUSD)
+  const resultsPath = join(directory, 'mainnet-results.json')
+  const results = existsSync(resultsPath) ? read<Record<string, unknown>[]>(resultsPath) : []
   assert(
     !results.some((result) => result.status === 'FAIL' && Number(result.signatures) > 0),
     'A previous signed failure requires reconciliation before another live run',
   )
-  const save = () => {
-    writeFileSync(ledgerPath, `${JSON.stringify(ledger, null, 2)}\n`, { mode: 0o600 })
-    writeFileSync(
-      join(directory, 'mainnet-results.json'),
-      `${JSON.stringify(results, null, 2)}\n`,
-      {
-        mode: 0o600,
-      },
-    )
-  }
+  const saveResults = () => save(resultsPath, results)
   const signer = loadAccount(payer)
   let currentCase = ''
   let signed = 0
@@ -100,18 +79,7 @@ await withRunLock(join(directory, runLockFileName), async () => {
       assert.equal(decoded.args[1], 10_000n)
       const feeBound = (tx.gas * tx.maxFeePerGas + 10n ** 12n - 1n) / 10n ** 12n
       assert(feeBound > 0n && feeBound <= 1_000n, 'Fee maximum exceeds $0.001')
-      const maximumDebit = 10_000n + feeBound
-      const reserved = ledger.reservations.reduce(
-        (sum, entry) => sum + BigInt(entry.maximumDebit),
-        0n,
-      )
-      assert(reserved + maximumDebit <= BigInt(ledger.limit), 'Cumulative $1 budget exhausted')
-      ledger.reservations.push({
-        id: ledger.reservations.length + 1,
-        case: currentCase,
-        maximumDebit: maximumDebit.toString(),
-      })
-      save()
+      reserveDebit(ledgerPath, ledger, currentCase, 10_000n + feeBound)
       signed++
       return signer.signTransaction(transaction, options)
     },
@@ -153,10 +121,10 @@ await withRunLock(join(directory, runLockFileName), async () => {
         signatures: signed - initialSigned,
       }
       results.push(failure)
-      await saveFailure(failure, save, snapshot)
+      await saveFailure(failure, saveResults, snapshot)
       process.exitCode = 1
     }
-    save()
+    saveResults()
     console.log(`${results.at(-1)?.status}: ${name}`)
   }
 
@@ -300,7 +268,7 @@ await withRunLock(join(directory, runLockFileName), async () => {
       )
     }
     fetchPaid.dispose()
-    save()
+    saveResults()
   }
 
   await main()
