@@ -1,8 +1,22 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+
+/** Pins consumer installs to the versions locked for this repository. */
+const pin = (name, modules = 'node_modules') =>
+  `${name}@${JSON.parse(readFileSync(join(modules, name, 'package.json'), 'utf8')).version}`
+// zod is an Mppx dependency rather than a direct one; pnpm stores it beside Mppx.
+const mppxModules = dirname(realpathSync('node_modules/mppx'))
 
 const root = mkdtempSync(join(tmpdir(), 'machine-fetch-package-'))
 const npm = (args, cwd = root) =>
@@ -15,18 +29,18 @@ try {
   assert(packed.files.every(({ path }) => !/\.test\./.test(path)))
   const variants = {
     core: { dependencies: [] },
-    stores: { dependencies: ['viem@2.57.1', '@types/node@24.13.3'] },
+    stores: { dependencies: [pin('viem'), pin('@types/node')] },
     mppx: {
       dependencies: [
-        'mppx@0.12.0',
-        'viem@2.57.1',
-        '@modelcontextprotocol/sdk@1.30.0',
-        '@types/node@24.13.3',
-        'zod@4.5.4',
+        pin('mppx'),
+        pin('viem'),
+        pin('@modelcontextprotocol/sdk'),
+        pin('@types/node'),
+        pin('zod', mppxModules),
       ],
     },
     x402: {
-      dependencies: ['@x402/core@2.25.0', '@x402/fetch@2.25.0', '@types/node@24.13.3'],
+      dependencies: [pin('@x402/core'), pin('@x402/fetch'), pin('@types/node')],
     },
   }
   for (const [name, variant] of Object.entries(variants)) {
@@ -42,7 +56,7 @@ try {
         '--no-audit',
         '--no-fund',
         join(root, packed.filename),
-        'typescript@7.0.2',
+        pin('typescript'),
         ...variant.dependencies,
       ],
       directory,
