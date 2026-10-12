@@ -29,6 +29,7 @@ type Settings = Readonly<{
   routes: readonly CrossChainRoute[]
   store: CrossChainFundOptions['operations']
   balance: CrossChainFundOptions['balance']
+  operationId: CrossChainFundOptions['id']
   concurrency: number
   timeoutMs: number
   pollIntervalMs: number
@@ -55,6 +56,7 @@ export function crossChainFund(options: CrossChainFundOptions): CrossChainFunder
     routes: Object.freeze(options.routes.map(routeSnapshot)),
     store: options.operations,
     balance: options.balance,
+    operationId: options.id,
     concurrency: options.concurrency ?? defaultConcurrency,
     timeoutMs: options.timeoutMs ?? defaultTimeoutMs,
     pollIntervalMs: options.pollIntervalMs ?? defaultPollIntervalMs,
@@ -149,7 +151,7 @@ export function crossChainFund(options: CrossChainFundOptions): CrossChainFunder
       })
     },
     prepare(requirement, context) {
-      return fund(requirement, context, options.id)
+      return fund(requirement, context, settings.operationId)
     },
   })
 }

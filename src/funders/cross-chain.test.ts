@@ -131,6 +131,22 @@ describe('crossChainFund', () => {
     )
   })
 
+  test('keeps the operation ID resolver captured at construction', async () => {
+    const options = {
+      ...fundingState(),
+      id: () => 'original',
+      from: sourceAccount,
+      to: destinationAccount,
+      routes: [route('relay')],
+      balance: () => 0n,
+    }
+    const relay = crossChainFund(options)
+    options.id = () => 'replaced'
+    await expect(relay.prepare(requirement, context)).rejects.toMatchObject({
+      operationId: 'original',
+    })
+  })
+
   test('preserves the only relay quote failure', async () => {
     const cause = new Error('relay offline')
     const relay = crossChainFund({
