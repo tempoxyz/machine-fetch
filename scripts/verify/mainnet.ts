@@ -116,9 +116,12 @@ export async function verify() {
     const ledgerFile = join(root, ledgerFileName)
     const ledger = loadLedger(ledgerFile, process.env.MAX_TOTAL_MICROUSD)
     const matrix = loadMatrix()
+    const stateFile = join(runDir, 'results.json')
     assert(
       canUseRunDirectory({
-        exists: existsSync(runDir),
+        recordedCases: existsSync(stateFile)
+          ? Object.keys(read<Record<string, unknown>>(stateFile))
+          : [],
         reservedCases: ledger.reservations.map((entry) => entry.case),
         fundedCases: matrix.cases.filter((entry) => !entry.readOnly).map(({ id }) => id),
       }),
@@ -196,7 +199,6 @@ export async function verify() {
     let phase: Phase = 'initializing'
     let activeCase = ''
     let trackingWork = false
-    const stateFile = join(runDir, 'results.json')
     type CaseResult = { status: string; [key: string]: unknown }
     const state = existsSync(stateFile) ? read<Record<string, CaseResult>>(stateFile) : {}
     const matrixReportFile = join(runDir, 'matrix-results.json')

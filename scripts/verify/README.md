@@ -96,9 +96,10 @@ needs review before relying on it. Named bounds are at the top of
 ### Run directory
 
 `RELAY_RUN_DIR` selects the directory for Relay records, relative to the registry directory
-or absolute (default `relay`). The runner refuses to create a new run directory while the
-ledger holds reservations for funded Relay cases, because those cases can only be reconciled
-against their original records; pass the existing directory instead.
+or absolute (default `relay`). The runner refuses any directory whose `results.json` does not
+record every funded Relay case holding a ledger reservation, including new or empty directories,
+because those cases can only be reconciled against their original records; pass that directory
+instead.
 
 | File | Contents |
 | --- | --- |
