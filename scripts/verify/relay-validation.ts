@@ -12,6 +12,7 @@ import {
   isAddress,
   parseAbi,
 } from 'viem'
+import { chains, isChainId } from './chains.js'
 
 const depositAbi = parseAbi([
   'function depositErc20(address depositor,address token,uint256 amount,bytes32 id)',
@@ -21,7 +22,7 @@ const protocolChains = {
   base: 'ethereum-vm',
   ethereum: 'ethereum-vm',
 } as const
-const names: Record<number, string> = { 4217: 'tempo', 8453: 'base', 1: 'ethereum' }
+const chainName = (chainId: number) => (isChainId(chainId) ? chains[chainId].name : undefined)
 
 /** Verifies a Relay order and returns only locally reconstructed calls, never opaque provider calldata. */
 export function relayCalls(
@@ -69,10 +70,10 @@ export function relayCalls(
   assert.equal(order.inputs.length, 1)
   const payment = order.inputs[0]?.payment
   assert(payment)
-  assert.equal(payment.chainId, names[request.from.chainId])
+  assert.equal(payment.chainId, chainName(request.from.chainId))
   assert.equal(payment.currency.toLowerCase(), request.from.asset.toLowerCase())
   assert.equal(BigInt(payment.amount), amount)
-  assert.equal(order.output.chainId, names[request.to.chainId])
+  assert.equal(order.output.chainId, chainName(request.to.chainId))
   assert.equal(order.output.payments.length, 1)
   const output = order.output.payments[0]
   assert(output)
@@ -85,9 +86,9 @@ export function relayCalls(
   for (const input of order.inputs)
     for (const refund of input.refunds) {
       const endpoint =
-        refund.chainId === names[request.from.chainId]
+        refund.chainId === chainName(request.from.chainId)
           ? request.from
-          : refund.chainId === names[request.to.chainId]
+          : refund.chainId === chainName(request.to.chainId)
             ? request.to
             : undefined
       assert(endpoint, 'Unexpected refund chain')

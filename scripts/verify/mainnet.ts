@@ -34,9 +34,9 @@ import {
   zeroAddress,
 } from 'viem'
 import { prepareTransactionRequest, sendTransaction, waitForTransactionReceipt } from 'viem/actions'
-import { base, mainnet, tempo } from 'viem/chains'
 import { withServer } from '../../test/e2e/servers/runtime.js'
 import { x402Server } from '../../test/e2e/servers/x402-server.js'
+import { type ChainId, chainIds, chains, isChainId } from './chains.js'
 import {
   type MatrixCase,
   type MatrixReport,
@@ -51,6 +51,8 @@ import { authorizationEvents, verifySettlement } from './relay-settlement.js'
 import { relayCalls } from './relay-validation.js'
 import { read, save, stringify } from './store.js'
 import { loadAccount, type WalletRecord } from './wallets.js'
+
+const baseUsdc = chains[8453].usdc
 
 /** Runs the opt-in funded verification suite; importing this module has no side effects. */
 export async function verify() {
@@ -72,37 +74,26 @@ export async function verify() {
     const merchant = record('merchant')
     const payerKey = loadAccount(payer)
     const merchantKey = loadAccount(merchant)
-    const ousd = {
-      4217: '0x20c0000000000000000000006a37da5c996874be',
-      8453: '0xb2000000000000000000002feb517dfec7415344',
-      1: '0x9f6f3991d525015a6f8caf062c83b62fd3ac4436',
-    } as const
-    const baseUsdc = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913' as const
-    const networks = { 4217: tempo.extend({ feeToken: ousd[4217] }), 8453: base, 1: mainnet }
-    type ChainId = keyof typeof networks
-    const rpc = {
-      4217: 'https://rpc.tempo.xyz',
-      8453: 'https://mainnet.base.org',
-      1: 'https://ethereum.publicnode.com',
-    }
-    const publicClient = (id: ChainId) =>
-      createPublicClient({
-        chain: networks[id],
+    const publicClient = (id: number) => {
+      assert(isChainId(id), 'Unregistered chain')
+      return createPublicClient({
+        chain: chains[id].chain,
         transport:
           id === 8453
             ? fallback(
                 [
-                  http(process.env.BASE_READ_RPC_URL ?? rpc[id], { retryCount: 1 }),
-                  http('https://base-rpc.publicnode.com', { retryCount: 1 }),
+                  http(process.env.BASE_READ_RPC_URL ?? chains[id].rpc, { retryCount: 1 }),
+                  http(chains[id].fallbackRpc, { retryCount: 1 }),
                 ],
                 { shouldThrow: () => false },
               )
-            : http(rpc[id]),
+            : http(chains[id].rpc),
         pollingInterval: 1_000,
       })
+    }
     const asset = (
       chainId: ChainId,
-      token: Address = ousd[chainId],
+      token: Address = chains[chainId].ousd,
       address: Address = payer.address,
     ): EvmAccount => ({
       account: address,
@@ -116,7 +107,7 @@ export async function verify() {
     const balanceKey = (account: EvmAccount) =>
       `${account.chainId}:${account.asset.toLowerCase()}:${account.account.toLowerCase()}`
     async function balance(account: EvmAccount) {
-      const client = publicClient(account.chainId as ChainId)
+      const client = publicClient(account.chainId)
       const readBalance = (blockNumber?: bigint) =>
         account.asset === zeroAddress
           ? client.getBalance({
@@ -209,14 +200,14 @@ export async function verify() {
     const ceil = (value: bigint, divisor: bigint) => (value + divisor - 1n) / divisor
     // A deliberately conservative native-gas valuation: $10,000/ETH. Full native balance
     // bounds Base execution and L1 data fees together; no concurrent funding is permitted.
-    async function feeBound(chain: ChainId, address: Address) {
+    async function feeBound(chain: number, address: Address) {
       if (chain === 4217) return 4_000n
       const native = await publicClient(chain).getBalance({ address })
       return ceil(native * 10_000_000_000n, 10n ** 18n)
     }
-    let chains: { id: number; protocol?: { v2?: { depository?: Address } } }[] = []
+    let relayChains: { id: number; protocol?: { v2?: { depository?: Address } } }[] = []
     function depository(chainId: number) {
-      const value = chains.find((chain) => chain.id === chainId)?.protocol?.v2?.depository
+      const value = relayChains.find((chain) => chain.id === chainId)?.protocol?.v2?.depository
       assert(value)
       return value
     }
@@ -229,8 +220,8 @@ export async function verify() {
       log('transaction.preparing', { chainId, inputDebit: inputDebit.toString() })
       const wallet = createWalletClient({
         account: payerKey,
-        chain: networks[chainId],
-        transport: http(rpc[chainId]),
+        chain: chains[chainId].chain,
+        transport: http(chains[chainId].rpc),
       })
       const prepared = await prepareTransactionRequest(
         wallet,
@@ -285,7 +276,7 @@ export async function verify() {
           const gas =
             request.from.chainId === 4217
               ? 4_000n
-              : await publicClient(request.from.chainId as ChainId).getBalance({
+              : await publicClient(request.from.chainId).getBalance({
                   address: request.from.account,
                 })
           return {
@@ -295,7 +286,7 @@ export async function verify() {
               {
                 kind: 'gas' as const,
                 network: request.from.network,
-                asset: request.from.chainId === 4217 ? ousd[4217] : zeroAddress,
+                asset: request.from.chainId === 4217 ? chains[4217].ousd : zeroAddress,
                 amount: gas,
                 includedInAmountIn: false,
               },
@@ -315,15 +306,14 @@ export async function verify() {
           )
           const input = BigInt(quote.details?.currencyIn?.amount ?? '0')
           assert(input <= 250_000n, 'SOURCE_DEBIT_LIMIT')
-          const gasPerCall =
-            request.from.chainId === 4217
-              ? 2_000n
-              : await feeBound(request.from.chainId as ChainId, request.from.account)
+          const source = request.from.chainId
+          assert(isChainId(source), 'Unregistered chain')
+          const gasPerCall = source === 4217 ? 2_000n : await feeBound(source, request.from.account)
           checkBudget(input + gasPerCall * BigInt(calls.length))
           for (const [index, call] of calls.entries()) {
             request.signal.throwIfAborted()
             await sendCall(
-              request.from.chainId as ChainId,
+              source,
               call,
               index === calls.length - 1 ? BigInt(quote.details?.currencyIn?.amount ?? '0') : 0n,
             )
@@ -379,7 +369,7 @@ export async function verify() {
               assert(/^0x[0-9a-fA-F]{64}$/.test(hash))
               log('destination.receipt-check', { chainId: operation.request.to.chainId, hash })
               const receipt = await publicClient(
-                operation.request.to.chainId as ChainId,
+                operation.request.to.chainId,
               ).waitForTransactionReceipt({ hash, timeout: 60_000 })
               log('destination.receipt', {
                 hash,
@@ -760,7 +750,7 @@ export async function verify() {
             x402Server({
               account: guardedMerchant,
               amount: '0.01',
-              rpcUrl: rpc[8453],
+              rpcUrl: chains[8453].rpc,
               authorization: { name: 'USD Coin', version: '2' },
               onSubmitted: (hash) => save(join(runDir, `${activeCase}-settlement.json`), { hash }),
               onSettlement: (receipt) => {
@@ -860,17 +850,11 @@ export async function verify() {
             signal: AbortSignal.timeout(20_000),
           })
           assert(response.ok)
-          chains = ((await response.json()) as { chains: typeof chains }).chains
+          relayChains = ((await response.json()) as { chains: typeof relayChains }).chains
         },
         ...Object.fromEntries(
-          (
-            [
-              ['tempo', 4217],
-              ['base', 8453],
-              ['ethereum', 1],
-            ] as const
-          ).map(([name, id]) => [
-            `${name}-rpc`,
+          chainIds.map((id) => [
+            `${chains[id].name}-rpc`,
             async () => {
               phase = `verify-chain-${id}`
               assert.equal(await publicClient(id).getChainId(), id)
@@ -895,7 +879,7 @@ export async function verify() {
         const quote = entry.quote
         if (!quote) continue
         assert(entry.readOnly && entry.group === 'quotes')
-        assert([4217, 8453, 1].includes(quote.from) && [4217, 8453, 1].includes(quote.to))
+        assert(isChainId(quote.from) && isChainId(quote.to))
         assert(['10000', '50000'].includes(quote.amount))
         handlers[entry.id] = async () => {
           phase = 'read-only-quote'
