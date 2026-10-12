@@ -18,11 +18,10 @@ import {
 } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { getBlockNumber, getChainId, getTransactionReceipt } from 'viem/actions'
-import { tempo as chain } from 'viem/chains'
 import { Abis, Actions, Addresses } from 'viem/tempo'
 import { withServer } from '../../test/e2e/servers/runtime.js'
 import { tempoServer } from '../../test/e2e/servers/tempo-server.js'
-
+import { chains } from './chains.js'
 import { saveFailure, withRunLock } from './tempo-state.js'
 
 // Opt-in live verification. Keys and persistent debit reservations stay outside the repository.
@@ -36,9 +35,9 @@ const merchant = registry.wallets.find((wallet) => wallet.role === 'merchant')
 assert(payer && merchant)
 const payerAddress = payer.address
 const merchantAddress = merchant.address
-const token = '0x20c0000000000000000000006a37da5c996874be' as const
+const token = chains[4217].ousd
 const pathUsd = Addresses.pathUsd
-const usdc = '0x20C000000000000000000000b9537d11c60E8b50' as const
+const usdc = chains[4217].usdc
 const directory = dirname(registryPath)
 const lockPath = join(directory, 'mainnet-run.lock')
 await withRunLock(lockPath, async () => {
@@ -142,8 +141,8 @@ await withRunLock(lockPath, async () => {
   }
   const client = createClient({
     account,
-    chain: chain.extend({ feeToken: token }),
-    transport: http('https://rpc.tempo.xyz'),
+    chain: chains[4217].chain,
+    transport: http(chains[4217].rpc),
   })
   const balance = async (asset: Address, address: Address) =>
     (await Actions.token.getBalance(client, { token: asset, account: address })).amount
@@ -229,7 +228,7 @@ await withRunLock(lockPath, async () => {
     const app = tempoServer({
       recipient: merchantAddress,
       currency: token,
-      rpcUrl: 'https://rpc.tempo.xyz',
+      rpcUrl: chains[4217].rpc,
     })
     await withServer(
       async (request) =>
@@ -310,7 +309,7 @@ await withRunLock(lockPath, async () => {
         tempoServer({
           recipient: merchantAddress,
           currency: output,
-          rpcUrl: 'https://rpc.tempo.xyz',
+          rpcUrl: chains[4217].rpc,
         }),
         async (origin) => {
           await check(`unavailable OUSD route to ${output} rejects without signing`, async () => {
