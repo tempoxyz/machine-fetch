@@ -70,7 +70,7 @@ export type MachineFetchOptions = Readonly<{
   funders?: readonly Funder[]
   /** Local limits applied before funding and signing; maxPayment is unset by default. */
   policy?: PaymentPolicy
-  /** Awaited observer; thrown errors are ignored. Do not log sensitive event metadata. */
+  /** Observer called without blocking payment; failures are ignored. Do not log sensitive metadata. */
   onEvent?(event: MachineFetchEvent): MaybePromise<void>
 }>
 

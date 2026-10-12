@@ -98,24 +98,24 @@ export function createBeforePayment(options: PrepareOptions): BeforePayment {
   const policy = resolvePolicy(options.policy)
   const funders = funderSnapshots(options.funders)
   const onEvent = options.onEvent
-  const emit = async (event: MachineFetchEvent) => {
-    try {
-      await onEvent?.(event)
-    } catch {
-      // Observers cannot alter payment control flow.
-    }
+  // Observers run beside the payment, never in front of it, and cannot alter its control flow.
+  const emit = (event: MachineFetchEvent) => {
+    if (onEvent)
+      void Promise.resolve(event)
+        .then(onEvent)
+        .catch(() => undefined)
   }
 
   return async (initial, context = {}) => {
     let requirement = immutableSnapshot(initial)
-    await emit(Object.freeze({ type: 'payment.challenge', requirement }))
+    emit(Object.freeze({ type: 'payment.challenge', requirement }))
     try {
       context.signal?.throwIfAborted()
       const paymentPlan = await planSnapshot(requirement, policy, funders)
       requirement = paymentPlan.requirement
       const prepared = await runPlan(paymentPlan, context)
       if (prepared?.funding && paymentPlan.kind === 'fund')
-        await emit(
+        emit(
           Object.freeze({
             type: 'funding.complete',
             funder: paymentPlan.funder.name,
@@ -123,12 +123,12 @@ export function createBeforePayment(options: PrepareOptions): BeforePayment {
             receipt: immutableSnapshot(prepared.funding),
           }),
         )
-      await emit(Object.freeze({ type: 'payment.ready', requirement }))
+      emit(Object.freeze({ type: 'payment.ready', requirement }))
       context.signal?.throwIfAborted()
       return prepared
     } catch (cause) {
       const error = cause instanceof Error ? cause : new Error('Payment preparation failed')
-      await emit(Object.freeze({ type: 'payment.failed', requirement, error }))
+      emit(Object.freeze({ type: 'payment.failed', requirement, error }))
       throw error
     }
   }
