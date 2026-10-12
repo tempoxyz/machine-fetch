@@ -4,7 +4,7 @@ import { tempo } from 'mppx/client'
 import type { Address, Chain, Client, PrivateKeyAccount, Transport } from 'viem'
 import { Addresses } from 'viem/tempo'
 
-/** Pays a USDC endpoint by atomically swapping pathUSD on Tempo. */
+/** Pays up to $0.25 by atomically swapping pathUSD on Tempo; pricier challenges are rejected. */
 export async function run(
   wallet: Client<Transport, Chain, PrivateKeyAccount>,
   usdc: Address,
@@ -25,6 +25,7 @@ export async function run(
         outputs: [usdc],
       }),
     ],
+    policy: { maxPayment: { amount: '0.25', currency: 'USD' }, maxSlippageBps: 50 },
   })
   try {
     return await fetchPaid(url)
