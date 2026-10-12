@@ -81,10 +81,11 @@ export function crossChainFund(options: CrossChainFundOptions): CrossChainFunder
       throw new FundingError('Relay operation ID must be a non-empty string')
     outerSignal?.throwIfAborted()
     const deadline = nowSeconds() + policy.deadlineSeconds
-    // Until a claim is attempted nothing durable exists, so expiry and cancellation are plain failures.
-    let claimed = false
+    // An earlier attempt may have saved this operation, so failures stay ambiguous until the lookup
+    // proves none exists. From then until a claim is attempted, nothing durable can exist.
+    let ambiguous = true
     const onClaim = () => {
-      claimed = true
+      ambiguous = true
     }
     return beforeDeadline(
       deadline,
@@ -92,18 +93,17 @@ export function crossChainFund(options: CrossChainFundOptions): CrossChainFunder
       outerSignal,
       async (signal) => {
         const existing = await settings.store.get(operationId)
-        if (existing) {
-          onClaim()
+        if (existing)
           return Object.freeze({
             funding: await reconcile(
               settings,
               existing,
-              requirementKey,
+              [requirementKey, legacyRequirementKeyOf(requirement)],
               requirement.amount,
               signal,
             ),
           })
-        }
+        ambiguous = false
         return acquire(settings, {
           requirement,
           requirementKey,
@@ -114,7 +114,7 @@ export function crossChainFund(options: CrossChainFundOptions): CrossChainFunder
           onClaim,
         })
       },
-      () => claimed,
+      () => ambiguous,
     )
   }
 
@@ -136,7 +136,7 @@ export function crossChainFund(options: CrossChainFundOptions): CrossChainFunder
           return reconcile(
             settings,
             operation,
-            operation.requirementKey,
+            [operation.requirementKey],
             operation.request.amountOut,
             signal,
           )
@@ -186,11 +186,11 @@ export function crossChainFund(options: CrossChainFundOptions): CrossChainFunder
 async function reconcile(
   settings: Settings,
   operation: CrossChainOperation,
-  requirementKey: string,
+  requirementKeys: readonly string[],
   requiredBalance: bigint,
   signal: AbortSignal,
 ): Promise<FundingReceipt> {
-  assertOperation(operation, requirementKey, settings.from, settings.to)
+  assertOperation(operation, requirementKeys, settings.from, settings.to)
   const route = settings.routes.find((route) => route.name === operation.route)
   if (!route) throw new CrossChainRecoveryError(operation.id)
   const result = await settleOperation({
@@ -363,6 +363,22 @@ function matchesDestination(requirement: PaymentRequirement, to: EvmAccount): bo
   )
 }
 
+/**
+ * Colon-delimited key written by earlier development builds. Accepted only to reconcile records that
+ * already use it; new operations use the unambiguous {@link requirementKeyOf}.
+ */
+function legacyRequirementKeyOf(requirement: PaymentRequirement): string {
+  return [
+    requirement.protocol,
+    requirement.method,
+    requirement.network,
+    requirement.asset.toLowerCase(),
+    requirement.amount,
+    requirement.recipient ?? '',
+    requirement.resource ?? '',
+  ].join(':')
+}
+
 /** Encodes payment terms unambiguously; network and resource values themselves contain colons. */
 function requirementKeyOf(requirement: PaymentRequirement): string {
   return JSON.stringify([
@@ -426,7 +442,7 @@ function routeSnapshot(route: CrossChainRoute): CrossChainRoute {
 
 function assertOperation(
   operation: CrossChainOperation,
-  key: string,
+  keys: readonly string[],
   from: EvmAccount,
   to: EvmAccount,
 ): void {
@@ -435,7 +451,7 @@ function assertOperation(
     account.asset.toLowerCase() === expected.asset.toLowerCase() &&
     account.account.toLowerCase() === expected.account.toLowerCase()
   if (
-    operation.requirementKey !== key ||
+    !keys.includes(operation.requirementKey) ||
     !sameAccount(operation.request.from, from) ||
     !sameAccount(operation.request.to, to)
   )

@@ -359,6 +359,48 @@ describe('resumable funding', () => {
     expect(f.entries.has('operation')).toBe(true)
   })
 
+  test('treats cancellation during the saved-operation lookup as ambiguous', async () => {
+    const f = setup()
+    const controller = new AbortController()
+    const operations: CrossChainOperationStore = {
+      ...f.store,
+      get: () => {
+        controller.abort(new Error('cancelled'))
+        return new Promise(() => undefined)
+      },
+    }
+    await expect(
+      crossChainFund({ ...f.options, operations }).prepare(requirement, {
+        policy,
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ operationId: 'operation' })
+    expect(f.submit).not.toHaveBeenCalled()
+  })
+
+  test('reconciles an operation saved with the legacy colon-delimited requirement key', async () => {
+    const f = setup()
+    await crossChainFund(f.options).prepare(requirement, { policy })
+    const saved = f.entries.get('operation')
+    if (!saved) throw new Error('Expected a saved operation')
+    const legacyKey = [
+      requirement.protocol,
+      requirement.method,
+      requirement.network,
+      requirement.asset.toLowerCase(),
+      requirement.amount,
+      '',
+      '',
+    ].join(':')
+    f.entries.set('operation', { ...saved, requirementKey: legacyKey })
+    await expect(crossChainFund(f.options).prepare(requirement, { policy })).resolves.toMatchObject(
+      {
+        funding: { status: 'acquired' },
+      },
+    )
+    expect(f.submit).toHaveBeenCalledTimes(1)
+  })
+
   test('stops before submission if the durable write fails', async () => {
     const f = setup()
     await expect(
