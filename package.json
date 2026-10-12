@@ -121,7 +121,6 @@
     "testnet:client": "tsx --tsconfig examples/tsconfig.json examples/tempo-testnet-mpp-x402/client.ts",
     "testnet:server": "tsx --tsconfig examples/tsconfig.json examples/tempo-testnet-mpp-x402/server.ts",
     "verify": "tsx --tsconfig test/tsconfig.json scripts/verify/cli.ts",
-    "verify:quotes": "tsx --tsconfig test/tsconfig.json scripts/verify/relay-quotes.ts",
     "verify:tempo": "tsx --tsconfig test/tsconfig.json scripts/verify/tempo.ts"
   },
   "engines": {
