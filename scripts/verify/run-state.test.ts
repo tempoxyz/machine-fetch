@@ -2,33 +2,30 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test, vi } from 'vitest'
+import { runLockFileName, saveFailure, withRunLock } from './run-state.js'
 import { read, save } from './store.js'
-import { saveFailure, withRunLock } from './tempo-state.js'
 
-test.each(['ledger', 'results', 'limit', 'keystore'])(
-  'releases the lock after %s initialization failure',
-  async (stage) => {
-    const root = mkdtempSync(join(tmpdir(), 'tempo-lock-'))
-    const path = join(root, 'mainnet-run.lock')
-    try {
-      await expect(
-        withRunLock(path, async () => {
-          expect(existsSync(path)).toBe(true)
-          throw new Error(stage)
-        }),
-      ).rejects.toThrow(stage)
-      expect(existsSync(path)).toBe(false)
-      await expect(withRunLock(path, async () => 'retry')).resolves.toBe('retry')
-      expect(existsSync(path)).toBe(false)
-    } finally {
-      rmSync(root, { recursive: true, force: true })
-    }
-  },
-)
+test('releases the lock after a failed run so the next run can start', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'run-lock-'))
+  const path = join(root, runLockFileName)
+  try {
+    await expect(
+      withRunLock(path, async () => {
+        expect(existsSync(path)).toBe(true)
+        throw new Error('initialization failed')
+      }),
+    ).rejects.toThrow('initialization failed')
+    expect(existsSync(path)).toBe(false)
+    await expect(withRunLock(path, async () => 'retry')).resolves.toBe('retry')
+    expect(existsSync(path)).toBe(false)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
 
 test('a competing run cannot remove the active lock', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'tempo-lock-'))
-  const path = join(root, 'mainnet-run.lock')
+  const root = mkdtempSync(join(tmpdir(), 'run-lock-'))
+  const path = join(root, runLockFileName)
   try {
     await withRunLock(path, async () => {
       await expect(withRunLock(path, async () => undefined)).rejects.toMatchObject({
@@ -44,7 +41,7 @@ test('a competing run cannot remove the active lock', async () => {
 test.each([true, false])(
   'persists a signed retry guard before optional snapshot (RPC failure: %s)',
   async (rpcFails) => {
-    const root = mkdtempSync(join(tmpdir(), 'tempo-failure-'))
+    const root = mkdtempSync(join(tmpdir(), 'run-failure-'))
     const path = join(root, 'mainnet-results.json')
     const failure = { case: 'direct payment', status: 'FAIL', signatures: 1 }
     try {
