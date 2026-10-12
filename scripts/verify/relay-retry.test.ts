@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { canResumeFunding, canRetryCase } from './relay-retry.js'
+import { canResumeFunding, canRetryCase, canUseRunDirectory } from './relay-retry.js'
 
 const clean = { hasOperation: false, hasReservation: false, hasTransaction: false }
 test.each([
@@ -67,4 +67,14 @@ test.each([
   { status: 'PASS' },
 ])('blocks unsafe ambiguous recovery case %#', (change) => {
   expect(canResumeFunding({ ...ambiguous, ...change })).toBe(false)
+})
+
+const fundedCases = ['base-merchant-gas', 'mppx-relay-payment']
+test.each([
+  { exists: true, reservedCases: ['mppx-relay-payment'], allowed: true },
+  { exists: false, reservedCases: [], allowed: true },
+  { exists: false, reservedCases: ['OUSD direct GET'], allowed: true },
+  { exists: false, reservedCases: ['OUSD direct GET', 'base-merchant-gas'], allowed: false },
+])('run directory exists=$exists with reservations $reservedCases: $allowed', (input) => {
+  expect(canUseRunDirectory({ ...input, fundedCases })).toBe(input.allowed)
 })

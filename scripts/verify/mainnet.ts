@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { x402Client } from '@x402/core/client'
 import { ExactEvmScheme } from '@x402/evm/exact/client'
@@ -45,7 +45,7 @@ import {
   selectCases,
 } from './matrix.js'
 import { errorSummary } from './relay-diagnostics.js'
-import { canResumeFunding, canRetryCase } from './relay-retry.js'
+import { canResumeFunding, canRetryCase, canUseRunDirectory } from './relay-retry.js'
 import { quoteRejection, readSettledBalance } from './relay-rpc.js'
 import { authorizationEvents, verifySettlement } from './relay-settlement.js'
 import { relayCalls } from './relay-validation.js'
@@ -72,6 +72,15 @@ const quoteAmounts = ['10000', '50000'] // Exact outputs allowed for read-only q
 const policy = { maxPayment: paymentAmount, maxSlippageBps: 50, deadlineSeconds: 120 }
 
 const bytes32 = /^0x[0-9a-fA-F]{64}$/
+const defaultRunDir = 'relay'
+
+function loadMatrix() {
+  const matrix = JSON.parse(
+    readFileSync(fileURLToPath(new URL('./relay-matrix.json', import.meta.url)), 'utf8'),
+  ) as { version: number; cases: MatrixCase[] }
+  assert.equal(matrix.version, 1)
+  return matrix
+}
 
 /** Runner phase recorded with every event and failed case. */
 type Phase =
@@ -103,7 +112,18 @@ export async function verify() {
   assert(registryFile, 'WALLET_REGISTRY required')
   const root = dirname(registryFile)
   await withRunLock(join(root, runLockFileName), async () => {
-    const runDir = join(root, 'relay-2026-10-07')
+    const runDir = resolve(root, process.env.RELAY_RUN_DIR || defaultRunDir)
+    const ledgerFile = join(root, ledgerFileName)
+    const ledger = loadLedger(ledgerFile, process.env.MAX_TOTAL_MICROUSD)
+    const matrix = loadMatrix()
+    assert(
+      canUseRunDirectory({
+        exists: existsSync(runDir),
+        reservedCases: ledger.reservations.map((entry) => entry.case),
+        fundedCases: matrix.cases.filter((entry) => !entry.readOnly).map(({ id }) => id),
+      }),
+      'Relay reservations exist; set RELAY_RUN_DIR to their run directory',
+    )
     mkdirSync(runDir, { recursive: true, mode: 0o700 })
     const registry = read<{ wallets: WalletRecord[] }>(registryFile)
     const record = (role: string) => {
@@ -173,8 +193,6 @@ export async function verify() {
           })
     }
 
-    const ledgerFile = join(root, ledgerFileName)
-    const ledger = loadLedger(ledgerFile, process.env.MAX_TOTAL_MICROUSD)
     let phase: Phase = 'initializing'
     let activeCase = ''
     let trackingWork = false
@@ -809,10 +827,6 @@ export async function verify() {
       })
     }
     async function main() {
-      const matrix = JSON.parse(
-        readFileSync(fileURLToPath(new URL('./relay-matrix.json', import.meta.url)), 'utf8'),
-      ) as { version: number; cases: MatrixCase[] }
-      assert.equal(matrix.version, 1)
       const mode = process.argv[2] ?? 'all'
       const requested = process.env.MATRIX_CASES?.split(',')
         .map((id) => id.trim())
