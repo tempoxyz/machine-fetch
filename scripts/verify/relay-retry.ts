@@ -20,15 +20,19 @@ export function canRetryCase(input: {
 }
 
 /**
- * Allows a run directory only if it already exists or no funded Relay case holds a reservation.
- * A fresh directory would drop the operations and results that guard reconciliation.
+ * Allows a run directory only if it records every funded Relay case that holds a ledger
+ * reservation. Cases are recorded as RUNNING before they reserve, so any other directory, including
+ * an empty or unrelated one, lacks the operations and results that guard reconciliation and could
+ * fund those cases again.
  */
 export function canUseRunDirectory(input: {
-  exists: boolean
+  recordedCases: readonly string[]
   reservedCases: readonly string[]
   fundedCases: readonly string[]
 }) {
-  return input.exists || !input.reservedCases.some((id) => input.fundedCases.includes(id))
+  return input.reservedCases.every(
+    (id) => !input.fundedCases.includes(id) || input.recordedCases.includes(id),
+  )
 }
 
 /** Allows status-only reconciliation of saved funding, including a lost submission response. */

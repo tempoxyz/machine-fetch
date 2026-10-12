@@ -71,10 +71,31 @@ test.each([
 
 const fundedCases = ['base-merchant-gas', 'mppx-relay-payment']
 test.each([
-  { exists: true, reservedCases: ['mppx-relay-payment'], allowed: true },
-  { exists: false, reservedCases: [], allowed: true },
-  { exists: false, reservedCases: ['OUSD direct GET'], allowed: true },
-  { exists: false, reservedCases: ['OUSD direct GET', 'base-merchant-gas'], allowed: false },
-])('run directory exists=$exists with reservations $reservedCases: $allowed', (input) => {
-  expect(canUseRunDirectory({ ...input, fundedCases })).toBe(input.allowed)
+  { name: 'no reservations', recordedCases: [], reservedCases: [], allowed: true },
+  {
+    name: 'read-only reservations',
+    recordedCases: [],
+    reservedCases: ['OUSD direct GET'],
+    allowed: true,
+  },
+  {
+    name: 'every funded reservation recorded',
+    recordedCases: ['mppx-relay-payment', 'base-merchant-gas'],
+    reservedCases: ['mppx-relay-payment', 'base-merchant-gas'],
+    allowed: true,
+  },
+  {
+    name: 'empty or fresh directory',
+    recordedCases: [],
+    reservedCases: ['OUSD direct GET', 'base-merchant-gas'],
+    allowed: false,
+  },
+  {
+    name: 'unrelated directory with other cases',
+    recordedCases: ['OUSD direct GET'],
+    reservedCases: ['mppx-relay-payment'],
+    allowed: false,
+  },
+])('run directory with $name: $allowed', ({ name: _name, allowed, ...input }) => {
+  expect(canUseRunDirectory({ ...input, fundedCases })).toBe(allowed)
 })
