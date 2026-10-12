@@ -1,18 +1,31 @@
-/** Maps with bounded concurrency while preserving input order. Callers validate concurrency. */
-export async function mapConcurrent<input, output>(
+/**
+ * Maps with bounded concurrency, isolating failures. Declined (undefined) results are dropped;
+ * rejections are collected in completion order. Callers validate concurrency.
+ */
+export async function settleConcurrent<input, output>(
   values: readonly input[],
   concurrency: number,
-  map: (value: input) => Promise<output>,
-): Promise<output[]> {
-  const results = new Array<output>(values.length)
+  map: (value: input) => Promise<output | undefined>,
+): Promise<Readonly<{ results: output[]; failures: unknown[] }>> {
+  const settled = new Array<output | undefined>(values.length)
+  const failures: unknown[] = []
   let next = 0
   await Promise.all(
     Array.from({ length: Math.min(concurrency, values.length) }, async () => {
       while (next < values.length) {
         const index = next++
-        results[index] = await map(values[index] as input)
+        try {
+          settled[index] = await map(values[index] as input)
+        } catch (cause) {
+          failures.push(cause)
+        }
       }
     }),
   )
-  return results
+  return { results: settled.filter((result) => result !== undefined), failures }
+}
+
+/** Preserves a sole failure as an error cause, or aggregates several. */
+export function failureCause(failures: readonly unknown[], message: string): unknown {
+  return failures.length > 1 ? new AggregateError(failures, message) : failures[0]
 }

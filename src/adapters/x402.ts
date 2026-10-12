@@ -8,6 +8,7 @@ import type {
   PaymentClient,
   PaymentRequirement,
 } from '../interfaces/payment.js'
+import { requestSignal } from './request.js'
 
 type ClientState = {
   handler: BeforePayment | undefined
@@ -42,10 +43,7 @@ export function fromX402(client: x402Client, options: FromX402Options = {}): Pay
       state.handler = beforePayment
       return {
         fetch: (input, init) => {
-          const signal =
-            init?.signal === null
-              ? undefined
-              : (init?.signal ?? (input instanceof Request ? input.signal : undefined))
+          const signal = requestSignal(input, init)
           signal?.throwIfAborted()
           // The upstream hook has no request context. Serialize only credential creation so
           // concurrent HTTP requests cannot lend one another an abort signal.

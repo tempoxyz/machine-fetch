@@ -4,6 +4,7 @@ import { Types as X402 } from 'mppx/x402'
 import { immutableSnapshot } from '../core/immutable.js'
 import { machineFetch } from '../core/machine-fetch.js'
 import { createBeforePayment } from '../core/prepare.js'
+import { isRecord } from '../core/validate.js'
 import type { MaybePromise } from '../interfaces/common.js'
 import type {
   MachineFetch,
@@ -11,6 +12,7 @@ import type {
   PaymentClient,
   PaymentRequirement,
 } from '../interfaces/payment.js'
+import { requestSignal } from './request.js'
 
 /** Mppx CLI payment-extension contract. */
 export type MppxExtension = Readonly<{
@@ -142,10 +144,7 @@ function createMppxPayment<
         })
       const wrapped = wrap()
       const fetch: typeof globalThis.fetch = (input, init) => {
-        const signal =
-          init?.signal === null
-            ? undefined
-            : (init?.signal ?? (input instanceof Request ? input.signal : undefined))
+        const signal = requestSignal(input, init)
         signal?.throwIfAborted()
         return (signal ? wrap(signal) : wrapped).fetch(input, init)
       }
@@ -220,13 +219,7 @@ function recordField(
   key: string,
 ): Readonly<Record<string, unknown>> | undefined {
   const field = value[key]
-  return field !== null && typeof field === 'object' && !Array.isArray(field)
-    ? (field as Readonly<Record<string, unknown>>)
-    : undefined
-}
-
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
+  return isRecord(field) ? field : undefined
 }
 
 function networkFromChainId(value: unknown): string | undefined {

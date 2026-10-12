@@ -1,8 +1,12 @@
 import { type Address, erc20Abi, getAddress } from 'viem'
 import { readContract } from 'viem/actions'
 import { defineToken, type Token } from 'viem/tokens'
-import { mapConcurrent } from '../core/concurrent.js'
+import { failureCause, settleConcurrent } from '../core/concurrent.js'
 import { FundingError, InsufficientFundsError, NoRouteError } from '../core/errors.js'
+import { addSlippage } from '../core/policy.js'
+import { acquiredReceipt, availableReceipt } from '../core/receipt.js'
+import { nowSeconds, untilDeadline, withTimeout } from '../core/time.js'
+import { assertQuoteOptions, isTokenDecimals } from '../core/validate.js'
 import type { EvmClient, EvmFundOptions, EvmToken } from '../interfaces/evm.js'
 import type { FundContext, Funder, PaymentPreparation } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
@@ -14,6 +18,16 @@ const defaultTimeoutMs = 10_000
 type Resolved = Readonly<{
   chainId: number
   token: EvmToken
+}>
+
+/** Everything one locked acquisition needs; resolved once per payment. */
+type Acquisition = Readonly<{
+  options: EvmFundOptions
+  context: FundContext
+  client: EvmClient
+  account: Address
+  requirement: PaymentRequirement
+  resolved: Resolved
 }>
 
 type Candidate = Readonly<{
@@ -28,6 +42,7 @@ export function evmRoute<const route extends EvmRoute>(route: route): route {
   return Object.freeze({
     ...route,
     executionMode: route.executionMode ?? 'bounded',
+    // Copies prototype getters too, so class-based routes keep their name.
     name: route.name,
     execute: route.execute.bind(route),
     quote: route.quote.bind(route),
@@ -36,8 +51,8 @@ export function evmRoute<const route extends EvmRoute>(route: route): route {
 
 /** Creates a funder that acquires exact EVM payment assets through caller-trusted routes. */
 export function evmFund(options: EvmFundOptions): Funder {
+  validateOptions(options)
   const configured = optionsSnapshot(options)
-  validateOptions(configured)
   const locks = new Map<string, Promise<void>>()
   return Object.freeze({
     name: 'evm',
@@ -68,107 +83,24 @@ export function evmFund(options: EvmFundOptions): Funder {
       if (!account) throw new FundingError('An EVM account address is required')
       const key = `${resolved.chainId}:${account.toLowerCase()}`
       return withLock(locks, key, () =>
-        prepare(configured, context, client, account, requirement, resolved),
+        acquire({ options: configured, context, client, account, requirement, resolved }),
       )
     },
   })
 }
 
-async function prepare(
-  options: EvmFundOptions,
-  context: FundContext,
-  client: EvmClient,
-  account: Address,
-  requirement: PaymentRequirement,
-  resolved: Resolved,
-): Promise<PaymentPreparation> {
+/** Checks the target balance, then acquires only the shortfall through the cheapest live route. */
+async function acquire(acquisition: Acquisition): Promise<PaymentPreparation> {
+  const { options, context, client, account, requirement, resolved } = acquisition
   context.signal?.throwIfAborted()
-  const operationDeadline = nowSeconds() + context.policy.deadlineSeconds
+  const deadline = nowSeconds() + context.policy.deadlineSeconds
   const targetBalance = await balanceOf(options, client, account, resolved.token)
   if (targetBalance >= requirement.amount)
     return Object.freeze({
-      funding: Object.freeze({
-        status: 'available',
-        network: requirement.network,
-        assetOut: resolved.token.address,
-        amountOut: requirement.amount,
-      }),
+      funding: availableReceipt(requirement.network, resolved.token.address, requirement.amount),
     })
   const amountOut = requirement.amount - targetBalance
-
-  const { sameCurrencyOnly, maxSlippageBps: slippageBps } = context.policy
-  const tokenInputs = resolveTokens(options.inputs, resolved.chainId).filter(
-    (token) => token.address.toLowerCase() !== resolved.token.address.toLowerCase(),
-  )
-  const eligible = sameCurrencyOnly
-    ? tokenInputs.filter(
-        (token) =>
-          token.currency && token.currency.toUpperCase() === resolved.token.currency?.toUpperCase(),
-      )
-    : tokenInputs
-  if (eligible.length === 0) throw new NoRouteError('No eligible payment asset is configured')
-
-  const fundedInputs = (
-    await Promise.all(
-      eligible.map(async (tokenIn) => ({
-        balance: await balanceOf(options, client, account, tokenIn),
-        tokenIn,
-      })),
-    )
-  ).filter(({ balance }) => balance > 0n)
-  if (fundedInputs.length === 0)
-    throw new InsufficientFundsError('No configured payment asset has a balance')
-
-  const quoteJobs = fundedInputs.flatMap(({ balance, tokenIn }) =>
-    options.routes.map((route) => ({ balance, route, tokenIn })),
-  )
-  const failures: unknown[] = []
-  const candidates = (
-    await mapConcurrent(quoteJobs, options.concurrency ?? defaultConcurrency, async (job) => {
-      try {
-        const { balance, route, tokenIn } = job
-        const quoted = await quoteRoute(
-          route,
-          {
-            amountOut,
-            chainId: resolved.chainId,
-            client,
-            deadline: operationDeadline,
-            maxSlippageBps: slippageBps,
-            tokenIn,
-            tokenOut: resolved.token,
-          },
-          options.timeoutMs ?? defaultTimeoutMs,
-          context.signal,
-        )
-        if (!quoted) return undefined
-        const quote = Object.freeze(quoted)
-        if (
-          quote.amountIn <= 0n ||
-          (quote.expiresAt !== undefined && quote.expiresAt <= nowSeconds())
-        )
-          return undefined
-        const maxAmountIn = addSlippage(quote.amountIn, slippageBps)
-        return maxAmountIn <= balance ? { route, tokenIn, quote, maxAmountIn } : undefined
-      } catch (cause) {
-        failures.push(cause)
-        return undefined
-      }
-    })
-  ).filter((candidate): candidate is Candidate => candidate !== undefined)
-  context.signal?.throwIfAborted()
-  const selected = candidates.filter(isLiveCandidate).sort(compareCandidates)[0]
-  if (!selected || operationDeadline <= nowSeconds())
-    throw new NoRouteError('No trusted route can acquire the required payment asset', {
-      cause:
-        failures.length === 1
-          ? failures[0]
-          : failures.length > 1
-            ? new AggregateError(failures, 'Route quote failures')
-            : undefined,
-    })
-
-  const deadline = Math.min(operationDeadline, selected.quote.expiresAt ?? Number.POSITIVE_INFINITY)
+  const selected = await selectCandidate(acquisition, amountOut, deadline)
   const result = await selected.route.execute(
     Object.freeze({
       chainId: resolved.chainId,
@@ -177,10 +109,10 @@ async function prepare(
       tokenIn: selected.tokenIn,
       tokenOut: resolved.token,
       amountOut,
-      maxSlippageBps: slippageBps,
+      maxSlippageBps: context.policy.maxSlippageBps,
       quote: selected.quote,
       maxAmountIn: selected.maxAmountIn,
-      deadline,
+      deadline: Math.min(deadline, selected.quote.expiresAt ?? Number.POSITIVE_INFINITY),
       ...(context.signal ? { signal: context.signal } : {}),
     }),
   )
@@ -188,58 +120,108 @@ async function prepare(
   if (fundedBalance < requirement.amount)
     throw new FundingError('Route completed without acquiring the required payment balance')
   return Object.freeze({
-    funding: Object.freeze({
-      route: selected.route.name,
-      status: 'acquired',
+    funding: acquiredReceipt({
+      route: selected.route,
       network: requirement.network,
       assetIn: selected.tokenIn.address,
-      amountIn: result?.amountIn ?? selected.quote.amountIn,
-      ...(selected.route.executionMode === 'provider-managed'
-        ? { estimatedAmountIn: selected.quote.amountIn }
-        : {}),
       assetOut: resolved.token.address,
       amountOut,
-      ...(result?.reference ? { reference: result.reference } : {}),
+      quotedAmountIn: selected.quote.amountIn,
+      amountIn: result?.amountIn,
+      reference: result?.reference,
     }),
   })
 }
 
-async function quoteRoute(
+/** Quotes every funded input against every route and returns the cheapest live candidate. */
+async function selectCandidate(
+  acquisition: Acquisition,
+  amountOut: bigint,
+  deadline: number,
+): Promise<Candidate> {
+  const { options, context, client, resolved } = acquisition
+  const slippageBps = context.policy.maxSlippageBps
+  const jobs = (await fundedInputs(acquisition)).flatMap(({ balance, tokenIn }) =>
+    options.routes.map((route) => ({ balance, route, tokenIn })),
+  )
+  const { results, failures } = await settleConcurrent(
+    jobs,
+    options.concurrency ?? defaultConcurrency,
+    async ({ balance, route, tokenIn }): Promise<Candidate | undefined> => {
+      const quoted = await quoteRoute(
+        route,
+        {
+          amountOut,
+          chainId: resolved.chainId,
+          client,
+          deadline,
+          maxSlippageBps: slippageBps,
+          tokenIn,
+          tokenOut: resolved.token,
+        },
+        options.timeoutMs ?? defaultTimeoutMs,
+        context.signal,
+      )
+      if (!quoted) return undefined
+      const quote = Object.freeze(quoted)
+      if (quote.amountIn <= 0n || !isLive(quote)) return undefined
+      const maxAmountIn = addSlippage(quote.amountIn, slippageBps)
+      return maxAmountIn <= balance ? { route, tokenIn, quote, maxAmountIn } : undefined
+    },
+  )
+  context.signal?.throwIfAborted()
+  const selected = results.filter(({ quote }) => isLive(quote)).sort(compareCandidates)[0]
+  if (!selected || deadline <= nowSeconds())
+    throw new NoRouteError('No trusted route can acquire the required payment asset', {
+      cause: failureCause(failures, 'Route quote failures'),
+    })
+  return selected
+}
+
+/** Returns configured inputs that are eligible under policy and currently hold a balance. */
+async function fundedInputs(
+  acquisition: Acquisition,
+): Promise<readonly Readonly<{ balance: bigint; tokenIn: EvmToken }>[]> {
+  const { options, context, client, account, resolved } = acquisition
+  const target = resolved.token
+  const eligible = resolveTokens(options.inputs, resolved.chainId).filter(
+    (token) =>
+      token.address.toLowerCase() !== target.address.toLowerCase() &&
+      (!context.policy.sameCurrencyOnly ||
+        (!!token.currency && token.currency.toUpperCase() === target.currency?.toUpperCase())),
+  )
+  if (eligible.length === 0) throw new NoRouteError('No eligible payment asset is configured')
+  const funded = (
+    await Promise.all(
+      eligible.map(async (tokenIn) => ({
+        balance: await balanceOf(options, client, account, tokenIn),
+        tokenIn,
+      })),
+    )
+  ).filter(({ balance }) => balance > 0n)
+  if (funded.length === 0)
+    throw new InsufficientFundsError('No configured payment asset has a balance')
+  return funded
+}
+
+function quoteRoute(
   route: EvmRoute,
   parameters: Omit<EvmQuoteRequest, 'signal'>,
   timeoutMs: number,
-  outerSignal?: AbortSignal,
+  signal: AbortSignal | undefined,
 ): Promise<EvmQuote | undefined> {
-  outerSignal?.throwIfAborted()
-  const controller = new AbortController()
-  const immutableParameters = Object.freeze({ ...parameters, signal: controller.signal })
-  const timeoutMilliseconds = Math.max(
-    0,
-    Math.min(timeoutMs, parameters.deadline * 1_000 - Date.now()),
+  return withTimeout(
+    async (routeSignal) => route.quote(Object.freeze({ ...parameters, signal: routeSignal })),
+    {
+      milliseconds: Math.min(timeoutMs, untilDeadline(parameters.deadline)),
+      signal,
+      timeoutError: () => new FundingError(`EVM route ${route.name} quote timed out`),
+    },
   )
-  let rejectTimeout!: (error: Error) => void
-  const timedOut = new Promise<never>((_resolve, reject) => {
-    rejectTimeout = reject
-  })
-  const abort = () => {
-    controller.abort(outerSignal?.reason)
-    rejectTimeout(outerSignal?.reason)
-  }
-  outerSignal?.addEventListener('abort', abort, { once: true })
-  const timeout = setTimeout(() => {
-    controller.abort()
-    rejectTimeout(new FundingError(`EVM route ${route.name} quote timed out`))
-  }, timeoutMilliseconds)
-  try {
-    return await Promise.race([route.quote(immutableParameters), timedOut])
-  } finally {
-    clearTimeout(timeout)
-    outerSignal?.removeEventListener('abort', abort)
-  }
 }
 
-function isLiveCandidate(candidate: Candidate): boolean {
-  return candidate.quote.expiresAt === undefined || candidate.quote.expiresAt > nowSeconds()
+function isLive(quote: EvmQuote): boolean {
+  return quote.expiresAt === undefined || quote.expiresAt > nowSeconds()
 }
 
 async function balanceOf(
@@ -288,10 +270,6 @@ function resolveTokens(tokens: readonly Token[], chainId: number): EvmToken[] {
   })
 }
 
-function addSlippage(amount: bigint, basisPoints: number): bigint {
-  return (amount * BigInt(10_000 + basisPoints) + 9_999n) / 10_000n
-}
-
 function compareCandidates(left: Candidate, right: Candidate): number {
   if (left.tokenIn.currency?.toUpperCase() !== right.tokenIn.currency?.toUpperCase()) return 0
   const leftScaled = left.quote.amountIn * 10n ** BigInt(right.tokenIn.decimals)
@@ -320,26 +298,13 @@ async function withLock<value>(
   }
 }
 
-function nowSeconds(): number {
-  return Math.floor(Date.now() / 1_000)
-}
-
 function validateOptions(options: EvmFundOptions): void {
   if (options.outputs.length === 0) throw new FundingError('At least one payment token is required')
   if (options.inputs.length === 0) throw new FundingError('At least one source token is required')
   if (options.routes.length === 0) throw new FundingError('At least one trusted route is required')
-  if (
-    options.concurrency !== undefined &&
-    (!Number.isInteger(options.concurrency) || options.concurrency <= 0)
-  )
-    throw new FundingError('concurrency must be a positive integer')
-  if (
-    options.timeoutMs !== undefined &&
-    (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0)
-  )
-    throw new FundingError('timeoutMs must be a positive number')
+  assertQuoteOptions(options)
   for (const token of [...options.outputs, ...options.inputs]) {
-    if (!Number.isSafeInteger(token.decimals) || token.decimals < 0 || token.decimals > 255)
+    if (!isTokenDecimals(token.decimals))
       throw new FundingError('Token decimals must be an integer from 0 to 255')
   }
 }
@@ -354,14 +319,15 @@ function optionsSnapshot(options: EvmFundOptions): EvmFundOptions {
 }
 
 function tokenSnapshot(token: Token): Token {
-  return Object.freeze(
-    defineToken({
-      addresses: Object.freeze({ ...token.addresses }),
-      currency: token.currency,
-      decimals: token.decimals,
-      name: token.name,
-      popular: token.popular,
-      symbol: token.symbol,
-    }),
-  ) as unknown as Token
+  const snapshot = defineToken({
+    addresses: Object.freeze({ ...token.addresses }),
+    currency: token.currency,
+    decimals: token.decimals,
+    name: token.name,
+    popular: token.popular,
+    symbol: token.symbol,
+  })
+  // Viem tokens are callable; freezing in place keeps the call signature in the type.
+  Object.freeze(snapshot)
+  return snapshot
 }

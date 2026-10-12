@@ -8,6 +8,7 @@ import type {
 import type { CrossChainResult } from '../interfaces/route.js'
 import { CrossChainRecoveryError, FundingError } from './errors.js'
 import { immutableSnapshot } from './immutable.js'
+import { nowSeconds, sleep } from './time.js'
 
 /** Submits only a newly claimed operation, then waits for provider completion. */
 export async function settleOperation(
@@ -25,7 +26,7 @@ export async function settleOperation(
   try {
     signal.throwIfAborted()
     if (options.submit) {
-      if (operation.quote.expiresAt <= Math.floor(Date.now() / 1000))
+      if (operation.quote.expiresAt <= nowSeconds())
         throw new FundingError('Relay quote expired before submission')
       const request = Object.freeze({ ...operation.request, signal })
       const result =
@@ -61,23 +62,9 @@ export async function settleOperation(
         }
       if (result.status !== 'pending')
         throw new FundingError(`Relay operation requires reconciliation: ${result.status}`)
-      await pause(options.pollIntervalMs, signal)
+      await sleep(options.pollIntervalMs, signal)
     }
   } catch (cause) {
     throw new CrossChainRecoveryError(operation.id, { cause })
   }
-}
-
-function pause(milliseconds: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const abort = () => {
-      clearTimeout(timer)
-      reject(signal.reason)
-    }
-    const timer = setTimeout(() => {
-      signal.removeEventListener('abort', abort)
-      resolve()
-    }, milliseconds)
-    signal.addEventListener('abort', abort, { once: true })
-  })
 }
