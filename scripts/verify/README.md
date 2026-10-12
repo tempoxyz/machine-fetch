@@ -112,15 +112,10 @@ Use a new result filename for each local run to preserve its disposable wallet r
 
 ## Relay OUSD route matrix
 
-Read-only, no wallet keys or spending:
-
-```sh
-QUOTE_RESULTS=/tmp/relay-quotes-new.json pnpm verify:quotes
-```
-
-Queries all six directions between Tempo, Base and Ethereum OUSD, at 0.01 and 0.05
-exact output, in both contract and strict deposit-address modes. The output path must
-not already exist. Quote success does not establish settlement success.
+Read-only route quotes run as the matrix `quotes` group (`pnpm verify quotes`). They cover
+all six directions between Tempo, Base and Ethereum OUSD, at 0.01 and 0.05 exact output, in
+both contract and strict deposit-address modes. Quote success does not establish settlement
+success.
 
 User-operated mainnet execution (review first; these commands spend funds):
 
