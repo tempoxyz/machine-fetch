@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, expect, test, vi } from 'vitest'
-import { storedOperation as operation } from '../../test/store.js'
+import { storedOperation as operation } from '../../test/fixtures/store.js'
 import { OperationStoreError } from '../core/errors.js'
 import { fileStore } from './file.js'
 import { releasedReference, serialize } from './serialization.js'
@@ -156,7 +156,7 @@ test('orphaned temporary files never count as claimed operations', async () => {
 test('independent processes have exactly one claim winner and one reference winner', async () => {
   const path = directory()
   const storeUrl = new URL('./file.ts', import.meta.url).href
-  const fixtureUrl = new URL('../../test/store.ts', import.meta.url).href
+  const fixtureUrl = new URL('../../test/fixtures/store.ts', import.meta.url).href
   const run = promisify(execFile)
   const script = `
     import { fileStore } from ${JSON.stringify(storeUrl)};

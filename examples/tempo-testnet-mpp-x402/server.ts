@@ -34,8 +34,9 @@ export async function serve(options: ServerOptions = {}): Promise<{
     try {
       const result = await app(ServerRequest.fromNodeListener(request, response))
       await NodeListener.sendResponse(response, result)
-    } catch (error) {
-      response.writeHead(500).end(error instanceof Error ? error.message : 'Unknown error')
+    } catch {
+      // Upstream errors can contain payment details; clients only need the failure.
+      response.writeHead(500).end('Payment verification or settlement failed')
     }
   })
 

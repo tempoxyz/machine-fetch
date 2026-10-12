@@ -70,17 +70,21 @@ export function tempoDex(options: TempoDexOptions = {}): Funder {
       signal.throwIfAborted()
       if (policy.maxFundingSpend)
         throw new FundingError('Tempo DEX funder does not support maxFundingSpend')
-      const currency = output(requirement.asset)?.currency
+      const requested = output(requirement.asset)
       const tokenIn = inputs
-        .filter((token) => !policy.sameCurrencyOnly || token.currency === currency)
+        .filter(
+          (token) =>
+            token.address !== requested?.address &&
+            (!policy.sameCurrencyOnly || token.currency === requested?.currency),
+        )
         .map((token) => token.address)
-      // Mppx appends its USD default inputs to any list, so a same-currency swap into another
-      // currency cannot be enforced. Explicitly disable swapping then, and when nothing is eligible:
-      // otherwise Mppx falls back to the method's own auto-swap settings. Payment then uses the
-      // existing balance, and Mppx rejects a shortfall.
+      // Mppx appends its USD default inputs to any list, and falls back to them (or the method's own
+      // auto-swap settings) for an empty one, so a same-currency swap into another currency cannot be
+      // enforced. Explicitly disable swapping then, and when nothing is eligible. Payment then uses
+      // the existing balance, and Mppx rejects a shortfall.
       if (
         tokenIn.length === 0 ||
-        (policy.sameCurrencyOnly && currency !== mppxDefaultInputCurrency)
+        (policy.sameCurrencyOnly && requested?.currency !== mppxDefaultInputCurrency)
       )
         return Object.freeze({ context: Object.freeze({ autoSwap: false }) })
       return Object.freeze({

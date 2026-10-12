@@ -52,9 +52,14 @@ export async function withServer(
   }
 }
 
-/** Prints only a bounded error category; upstream errors can contain signing material. */
-export function failed(): void {
+/**
+ * Reports a failure without unbounded upstream detail, which can contain signing material. CI runs
+ * use disposable local keys, so they also print the error name and a bounded message.
+ */
+export function failed(error: unknown): void {
   console.error('Example failed. Check configuration, balances, liquidity, and RPC availability.')
+  if (process.env.CI && error instanceof Error)
+    console.error(`${error.name}: ${error.message}`.slice(0, 500))
   process.exitCode = 1
 }
 

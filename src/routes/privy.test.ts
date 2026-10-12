@@ -1,7 +1,7 @@
 import type { Address } from 'viem'
 import { defineToken } from 'viem/tokens'
 import { describe, expect, test, vi } from 'vitest'
-import { fundingState } from '../../test/cross-chain.js'
+import { fundingState } from '../../test/fixtures/cross-chain.js'
 import { crossChainFund } from '../funders/cross-chain.js'
 
 import { evmFund } from '../funders/evm.js'

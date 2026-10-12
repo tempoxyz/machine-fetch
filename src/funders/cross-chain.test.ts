@@ -1,6 +1,6 @@
 import type { Address } from 'viem'
 import { describe, expect, test, vi } from 'vitest'
-import { fundingState } from '../../test/cross-chain.js'
+import { fundingState } from '../../test/fixtures/cross-chain.js'
 import { FundingError, NoRouteError } from '../core/errors.js'
 import type {
   BoundedCrossChainQuote,

@@ -8,7 +8,7 @@ import { base, tempo } from 'viem/chains'
 import { usdc } from 'viem/tokens'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { tempoOusdToBaseUsdc } from '../../examples/tempo-base-relay.js'
-import { fundingState } from '../../test/cross-chain.js'
+import { fundingState } from '../../test/fixtures/cross-chain.js'
 import type { CrossChainRequest } from '../interfaces/evm.js'
 import { tempoOusd } from '../presets.js'
 
