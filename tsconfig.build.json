@@ -11,5 +11,5 @@
     "types": ["node"]
   },
   "include": ["src/**/*.ts"],
-  "exclude": ["src/**/*.test.ts", "src/pages.gen.ts", "src/**/*.test-d.ts"]
+  "exclude": ["src/**/*.test.ts"]
 }

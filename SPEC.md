@@ -83,13 +83,6 @@ use type-only imports. Public subpaths point directly to these modules;
 `machine-fetch/funders/cross-chain` is the cross-chain funding API, while `machine-fetch/routes/relay-protocol`
 selects the Relay Protocol provider.
 
-Tests live beside their implementation. `test/vitest.config.ts` defines unit, integration,
-fixture, and verification projects. Opt-in funded tooling lives in `scripts/verify/`, outside
-the published package. Importing its mainnet module does not load wallets or execute a run;
-the CLI invokes it explicitly. Persistent case IDs, result paths, and budget records are
-unchanged. Run the CLI with `pnpm verify`; previous CLI paths are removed.
-Historical authorization attempts without durable nonce metadata require manual reconciliation.
-
 ## Package surface
 
 ```text
@@ -110,46 +103,16 @@ Importing the core entrypoint does not load Mppx, x402, or Viem at runtime.
 
 ## Core interface
 
+Type signatures live in [docs/API.md](./docs/API.md). This section states the behavior every
+implementation must preserve.
+
 ### `machineFetch`
-
-```ts
-type MachineFetchOptions = {
-  client: PaymentClient
-  funders?: readonly Funder[]
-  policy?: PaymentPolicy
-  onEvent?(event: MachineFetchEvent): void | Promise<void>
-}
-
-declare function machineFetch(options: MachineFetchOptions): MachineFetch
-
-type MachineFetch = {
-  (input: RequestInfo | URL, init?: RequestInit): Promise<Response>
-  readonly raw: typeof globalThis.fetch
-  dispose(): void
-}
-```
 
 The returned function follows the Fetch call shape. `raw` exposes the unwrapped Fetch
 implementation and bypasses all payment handling. `dispose()` releases adapter state when an
 adapter requires explicit cleanup.
 
 ### `PaymentRequirement`
-
-```ts
-type PaymentRequirement = {
-  protocol: string
-  method: string
-  intent: string
-  network: string
-  asset: string
-  amount: bigint
-  recipient?: string
-  resource?: string
-  currency?: string
-  decimals?: number
-  metadata?: Readonly<Record<string, unknown>>
-}
-```
 
 `amount` is expressed in atomic units of `asset`. `network` and `asset` identify the actual payment
 target; display symbols do not identify assets. `currency` and `decimals` are optional metadata used
@@ -159,23 +122,6 @@ Adapters may retain protocol data in `metadata`, but funders must treat it as un
 
 ### `PaymentClient`
 
-```ts
-type PaymentClient = {
-  bind(options: { beforePayment: BeforePayment }): BoundPaymentClient
-}
-
-type BeforePayment = (
-  requirement: PaymentRequirement,
-  context?: { signal?: AbortSignal },
-) => PaymentPreparation | undefined | Promise<PaymentPreparation | undefined>
-
-type BoundPaymentClient = {
-  fetch: typeof globalThis.fetch
-  raw: typeof globalThis.fetch
-  dispose?(): void
-}
-```
-
 A payment adapter calls `beforePayment` after selecting a challenge and immediately before creating
 a credential. Rejection from the hook must abort credential creation and propagate through Fetch.
 
@@ -184,29 +130,6 @@ response handling. It must not reinterpret a resolved requirement as permission 
 selected payment.
 
 ### `Funder`
-
-```ts
-type Funder = {
-  name: string
-  resolve?(
-    requirement: PaymentRequirement,
-  ): PaymentRequirement | undefined | Promise<PaymentRequirement | undefined>
-  prepare(
-    requirement: PaymentRequirement,
-    context: FundContext,
-  ): PaymentPreparation | undefined | Promise<PaymentPreparation | undefined>
-}
-
-type FundContext = {
-  policy: ResolvedPaymentPolicy
-  signal?: AbortSignal
-}
-
-type PaymentPreparation = {
-  context?: unknown
-  funding?: FundingReceipt
-}
-```
 
 Funders are evaluated in configuration order. A funder with `resolve` matches when
 it returns a requirement and declines by returning `undefined`. A funder without `resolve`
@@ -223,38 +146,12 @@ with its normal credential flow.
 
 ### `PaymentPlan`
 
-```ts
-type PaymentPlan =
-  | { kind: 'direct'; requirement: PaymentRequirement; policy: ResolvedPaymentPolicy }
-  | {
-      kind: 'fund'
-      funder: Funder
-      requirement: PaymentRequirement
-      policy: ResolvedPaymentPolicy
-    }
-```
-
 `plan` resolves funders, selects exactly one, validates the normalized requirement,
-and applies policy without moving funds. `prepare` performs the selected plan's funding
-work. The options object is optional and accepts `policy?: PaymentPolicy` plus
-`funders?: readonly Funder[]`. Partial policy values receive the standard defaults internally.
-The explicit union prevents direct payments from carrying an executable funder.
+and applies policy without moving funds. `runPlan` performs the selected plan's funding
+work. Partial policy values receive the standard defaults. A direct plan carries no executable
+funder.
 
 ### `FundingReceipt`
-
-```ts
-type FundingReceipt = {
-  route?: string
-  status: 'available' | 'acquired'
-  network: string
-  assetIn?: string
-  estimatedAmountIn?: bigint
-  amountIn?: bigint
-  assetOut: string
-  amountOut: bigint
-  reference?: string
-}
-```
 
 `route` identifies the optional concrete executor selected by the funder. Machine-fetch adds the
 selected `Funder.name` to `funding.complete` events.
@@ -266,6 +163,15 @@ Provider-managed routes include `estimatedAmountIn` when `amountIn` is terminal 
 ## Request lifecycle
 
 For each selected payment, `machineFetch` performs these steps:
+
+```text
+protocol challenge selection
+  -> immutable PaymentRequirement
+  -> plan               no funds move: funder resolution and policy validation
+  -> runPlan            funds may move: the selected funder's prepare
+  -> credential creation (owned by Mppx or x402)
+  -> authenticated retry
+```
 
 1. Emit `payment.challenge` with the adapter-normalized requirement.
 2. Create a `PaymentPlan`: evaluate funders in order, accept the first match, validate that
@@ -283,27 +189,8 @@ Observer failures are ignored. An `onEvent` callback cannot change payment contr
 
 ## Policy
 
-```ts
-type PaymentPolicy = {
-  maxPayment?: bigint | { amount: string; currency: string }
-  maxFundingSpend?: readonly { network: string; asset: string; amount: bigint }[]
-  sameCurrencyOnly?: boolean
-  maxSlippageBps?: number
-  deadlineSeconds?: number
-}
-```
-
-Defaults:
-
-```ts
-{
-  sameCurrencyOnly: true,
-  maxSlippageBps: 100,
-  deadlineSeconds: 30,
-}
-```
-
-Policy is resolved once when the wrapper is created.
+Defaults are `sameCurrencyOnly: true`, `maxSlippageBps: 100`, and `deadlineSeconds: 30`. Policy is
+resolved once when the wrapper is created.
 
 - A `bigint` `maxPayment` is compared directly with the selected payment's atomic amount.
 - A currency-denominated `maxPayment` requires matching `currency` metadata and known `decimals`.
@@ -322,13 +209,6 @@ points. Funding deadlines must be positive whole seconds.
 
 `mppxFetch(options)` creates a paid Fetch function from Mppx methods plus machine-fetch funders,
 policy, and events.
-
-```ts
-const fetchPaid = mppxFetch({
-  methods: [tempo({ account })],
-  policy: { maxPayment: 250_000n },
-})
-```
 
 `fromMppx(client, options?)` adapts an existing Mppx client. It reuses that client's methods,
 transport, and raw Fetch implementation. Create-time Mppx settings that are not exposed by the
@@ -356,11 +236,6 @@ public x402 schema before normalization.
 Its optional `fetch` transport is used for initial requests and paid retries and exposed as `raw`.
 `fromX402(client, options?)` exposes that client as a `PaymentClient` for the core constructor.
 
-```ts
-const x402 = new x402Client().register('eip155:8453', new ExactEvmScheme(account))
-const fetchPaid = x402Fetch(x402, { policy: { maxPayment: 100_000n } })
-```
-
 Existing scheme registrations, extensions, selection policy, spend controls, and hooks remain
 active. The adapter runs preparation through the client's pre-credential hook and uses the official
 Fetch wrapper for challenge and retry behavior.
@@ -377,14 +252,6 @@ fully owned by the registered x402 scheme.
 the requested TIP-20 balance and may batch an exact-output stablecoin swap with payment in one
 transaction.
 
-```ts
-const fetchPaid = mppxFetch({
-  methods: [tempo({ account })],
-  funders: [tempoDex({ inputs: [ousd] })],
-  policy: { maxPayment: { amount: '0.25', currency: 'USD' }, maxSlippageBps: 50 },
-})
-```
-
 The optional positive safe-integer `chainId` selects a Tempo network; mainnet remains the default.
 Testnet and local integrations should explicitly configure their input and output tokens.
 The funder supplies Mppx credential context immediately before signing. `maxSlippageBps` is
@@ -396,15 +263,6 @@ Tempo USDC. Supplying `inputs` replaces the default funding inputs, for example 
 
 `evmFund(options)` creates a `Funder` for EVM requirements whose network is expressed as
 `eip155:<chainId>`.
-
-```ts
-const source = evmFund({
-  outputs: [requestedToken],
-  inputs: [ousd],
-  routes: [trustedRoute],
-  client,
-})
-```
 
 - `outputs` are Viem token definitions for assets a server may request.
 - `inputs` are Viem token definitions the account may spend.
@@ -547,25 +405,6 @@ reverse a submitted transaction; durable operations remain available for reconci
 
 ### EVM route shape
 
-```ts
-type EvmRoute = {
-  name: string
-  executionMode?: 'bounded' | 'provider-managed'
-  quote(
-    parameters: EvmQuoteRequest,
-  ): EvmQuote | undefined | Promise<EvmQuote | undefined>
-  execute(
-    parameters: EvmExec,
-  ): { reference?: string } | undefined | Promise<{ reference?: string } | undefined>
-}
-
-type EvmQuote = {
-  amountIn: bigint
-  expiresAt?: number
-  data?: unknown
-}
-```
-
 `evmRoute(route)` creates a frozen route snapshot while preserving its concrete TypeScript type.
 The route implementation owns router allowlisting, allowance strategy, quote validation,
 simulation, transaction construction, submission, and confirmation.
@@ -594,20 +433,8 @@ destination network.
 
 ## Events
 
-```ts
-type MachineFetchEvent =
-  | { type: 'payment.challenge'; requirement: PaymentRequirement }
-  | {
-      type: 'funding.complete'
-      funder: string
-      requirement: PaymentRequirement
-      receipt: FundingReceipt
-    }
-  | { type: 'payment.ready'; requirement: PaymentRequirement }
-  | { type: 'payment.failed'; requirement: PaymentRequirement; error: Error }
-```
-
-Events are observability signals, not an authorization interface. Applications must not place
+`machineFetch` emits `payment.challenge`, `funding.complete`, `payment.ready`, and
+`payment.failed`. Events are observability signals, not an authorization interface. Applications must not place
 credentials, signatures, authorization headers, or private keys in event data.
 
 ## Errors
@@ -674,16 +501,9 @@ Non-Error preparation failures are replaced with a bounded generic error.
 ## Security model
 
 Payment challenges, protocol metadata, RPC responses, quotes, and HTTP responses are untrusted.
-Applications configure the payment clients, accounts, tokens, funders, and routes
-they trust. Importing a named adapter does not make server-supplied execution data trusted.
-
-- Set `maxPayment` for production use.
-- Keep same-currency funding enabled unless explicit price-risk handling exists.
-- Use narrowly scoped wallet accounts and token allowances.
-- Validate route contracts and chain IDs inside every route implementation.
-- Simulate transactions where the route and network support it.
-- Never sign server-provided or quote-provided opaque transactions without independent validation.
-- Never log keys, credentials, signatures, authorization headers, or unbounded upstream errors.
+Applications configure the payment clients, accounts, tokens, funders, and routes they trust.
+Importing a named adapter does not make server-supplied execution data trusted. See
+[SECURITY.md](./SECURITY.md) for the trust model and operational guidance.
 
 ## Conformance
 
@@ -702,23 +522,6 @@ An implementation conforms to this specification when:
   verification.
 - EVM and relay quote failures cannot suppress valid independent candidates.
 - Route, relay, and observer failures cannot bypass policy.
-
-## Runnable swap examples
-
-The four featured examples default to disposable local networks, not mainnet or public testnet.
-Docker Compose runs Anvil Tempo (31337) and EVM (31338) containers without forks. Shared fixtures
-in `test/e2e` seed a pathUSD/USDC Tempo order book and a USDT/USDC Uniswap V3 pool. USDC and USDT
-are local test tokens; the EVM payment token verifies EIP-3009 authorizations. Payers and recipients
-are generated in memory. Example clients contain only payment configuration and the paid request.
-
-`pnpm test:e2e` runs all four scenarios with real HTTP, signing, transactions, receipts, and
-balance assertions. The atomic scenario checks source spending and recipient delivery within
-the same transaction. The policy example verifies unchanged balances after rejection. EVM and
-cross-chain examples check settlement and funding transfers. CI runs the same Docker suite.
-
-The cross-chain example uses a local inventory relay with a fixed 1:1 exchange rate and real
-source/destination transfers. It emulates the relay boundary, not a production provider, bridge,
-or solver. Nodes and state are discarded after each run, including failures.
 
 ## Built-in operation stores
 

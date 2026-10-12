@@ -8,8 +8,11 @@
 
 ## Documentation
 
-- Keep `SPEC.md` aligned with current behavior. When public APIs, payment flows, policy, funding,
-  routing, or protocol adapters change, update `SPEC.md` in the same change.
+- Documentation is Markdown only. `SPEC.md` states required behavior, `docs/API.md` holds type
+  signatures and reference, `docs/INTEGRATIONS.md` holds guides, and `SECURITY.md` holds the trust
+  model. Do not restate type signatures outside `docs/API.md`.
+- When public APIs, payment flows, policy, funding, routing, or protocol adapters change, update
+  `SPEC.md` and `docs/API.md` in the same change.
 
 ## Code
 

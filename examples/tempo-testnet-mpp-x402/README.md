@@ -18,14 +18,14 @@ currently route Tempo testnet (42431) to Base Sepolia (84532).
 Run the complete flow:
 
 ```bash
-RELAY_PRIVATE_KEY=0x... pnpm example:tempo-testnet
+RELAY_PRIVATE_KEY=0x... pnpm testnet
 ```
 
 Or run the processes separately:
 
 ```bash
-pnpm example:tempo-testnet:server
-pnpm example:tempo-testnet:client
+pnpm testnet:server
+pnpm testnet:client
 ```
 
 The relay account needs canonical Base Sepolia USDC. Its EIP-3009 inventory release is submitted by

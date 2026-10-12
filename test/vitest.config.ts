@@ -26,7 +26,7 @@ export default defineConfig({
       provider: 'v8',
       reporter: ['text', 'json-summary'],
       include: ['src/**/*.ts', 'examples/tempo-base-relay.ts'],
-      exclude: ['src/**/*.test.ts', 'src/**/*.test-d.ts', 'src/interfaces/**'],
+      exclude: ['src/**/*.test.ts', 'src/interfaces/**'],
       thresholds: { statements: 100, branches: 100, functions: 100, lines: 100 },
     },
     projects: [
@@ -36,7 +36,6 @@ export default defineConfig({
           name: 'unit',
           include: ['src/**/*.test.ts'],
           exclude: ['src/**/*.integration.test.ts'],
-          typecheck: { include: ['src/**/*.test-d.ts'] },
         },
       },
       {
