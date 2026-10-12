@@ -1,5 +1,5 @@
 {
   "extends": "../tsconfig.json",
   "include": ["./**/*.ts", "../scripts/**/*.ts"],
-  "compilerOptions": { "skipLibCheck": true, "types": ["node", "vitest/globals"] }
+  "compilerOptions": { "skipLibCheck": true, "types": ["node"] }
 }
