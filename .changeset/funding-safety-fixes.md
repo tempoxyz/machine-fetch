@@ -6,8 +6,8 @@ Fix funding edge cases found in review.
 
 - Release cross-chain claims that expire or are cancelled before submission through a new optional
   `CrossChainOperationStore.release`, implemented by every built-in store, so their IDs can be
-  retried. Expiry or cancellation after the store shows no saved operation, and before a claim, is a
-  plain failure instead of `CrossChainRecoveryError`.
+  retried; that case is reported as a plain failure. Cancellation before funding work starts is
+  also a plain failure.
 - Encode cross-chain requirement keys as JSON so colon-containing networks and resources cannot
   collide. Breaking: the key passed to the ID resolver changes format, so applications that derived
   operation IDs from it must reconcile in-flight operations before upgrading. Operations saved with

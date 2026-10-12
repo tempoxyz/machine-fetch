@@ -43,8 +43,6 @@ type Attempt = Readonly<{
   policy: ResolvedPaymentPolicy
   deadline: number
   signal: AbortSignal
-  /** Marks the point after which failures may leave a durable operation to reconcile. */
-  onClaim(): void
 }>
 
 type Candidate = Readonly<{ quote: CrossChainQuoteBase; route: CrossChainRoute }>
@@ -81,41 +79,29 @@ export function crossChainFund(options: CrossChainFundOptions): CrossChainFunder
       throw new FundingError('Relay operation ID must be a non-empty string')
     outerSignal?.throwIfAborted()
     const deadline = nowSeconds() + policy.deadlineSeconds
-    // An earlier attempt may have saved this operation, so failures stay ambiguous until the lookup
-    // proves none exists. From then until a claim is attempted, nothing durable can exist.
-    let ambiguous = true
-    const onClaim = () => {
-      ambiguous = true
-    }
-    return beforeDeadline(
-      deadline,
-      operationId,
-      outerSignal,
-      async (signal) => {
-        const existing = await settings.store.get(operationId)
-        if (existing)
-          return Object.freeze({
-            funding: await reconcile(
-              settings,
-              existing,
-              [requirementKey, legacyRequirementKeyOf(requirement)],
-              requirement.amount,
-              signal,
-            ),
-          })
-        ambiguous = false
-        return acquire(settings, {
-          requirement,
-          requirementKey,
-          operationId,
-          policy,
-          deadline,
-          signal,
-          onClaim,
+    // Once funding work starts, another worker sharing this ID may claim and submit it at any time,
+    // so expiry and cancellation always require reconciliation.
+    return beforeDeadline(deadline, operationId, outerSignal, async (signal) => {
+      const existing = await settings.store.get(operationId)
+      if (existing)
+        return Object.freeze({
+          funding: await reconcile(
+            settings,
+            existing,
+            [requirementKey, legacyRequirementKeyOf(requirement)],
+            requirement.amount,
+            signal,
+          ),
         })
-      },
-      () => ambiguous,
-    )
+      return acquire(settings, {
+        requirement,
+        requirementKey,
+        operationId,
+        policy,
+        deadline,
+        signal,
+      })
+    })
   }
 
   return Object.freeze({
@@ -243,7 +229,6 @@ async function acquire(settings: Settings, attempt: Attempt): Promise<PaymentPre
     request: savedRequest,
     quote: selected.quote as BoundedCrossChainQuote | EstimatedCrossChainQuote,
   })
-  attempt.onClaim()
   let claimed: boolean
   try {
     claimed = await settings.store.claim(operation)
@@ -333,27 +318,23 @@ function compareQuotes(left: CrossChainQuoteBase, right: CrossChainQuoteBase): n
 }
 
 /**
- * Bounds funding work by its deadline. Once an operation may exist durably, expiry and cancellation
- * raise CrossChainRecoveryError so the caller reconciles instead of retrying blindly.
+ * Bounds funding work by its deadline. Expiry and cancellation raise CrossChainRecoveryError so the
+ * caller reconciles instead of retrying blindly.
  */
 function beforeDeadline<result>(
   deadline: number,
   operationId: string,
   signal: AbortSignal | undefined,
   run: (signal: AbortSignal) => Promise<result>,
-  ambiguous: () => boolean = () => true,
 ): Promise<result> {
   return withTimeout(run, {
     milliseconds: untilDeadline(deadline),
     signal,
     timeoutError: () =>
-      ambiguous()
-        ? new CrossChainRecoveryError(operationId, {
-            message: `Relay funding timed out; reconcile operation ${operationId} before retrying`,
-          })
-        : new FundingError('Relay funding timed out before submission'),
-    abortError: (cause) =>
-      ambiguous() ? new CrossChainRecoveryError(operationId, { cause }) : cause,
+      new CrossChainRecoveryError(operationId, {
+        message: `Relay funding timed out; reconcile operation ${operationId} before retrying`,
+      }),
+    abortError: (cause) => new CrossChainRecoveryError(operationId, { cause }),
   })
 }
 

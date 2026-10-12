@@ -471,7 +471,7 @@ describe('crossChainFund', () => {
     },
   )
 
-  test('reports cancellation while quoting as a plain abort with nothing to reconcile', async () => {
+  test('reports cancellation while quoting as requiring reconciliation', async () => {
     const controller = new AbortController()
     const state = fundingState()
     const relay = crossChainFund({
@@ -491,11 +491,12 @@ describe('crossChainFund', () => {
     const failure = await Promise.resolve(
       relay.prepare(requirement, { ...context, signal: controller.signal }),
     ).catch((error: unknown) => error)
-    expect(failure).toEqual(new Error('cancelled'))
+    // Another worker sharing the ID could have claimed it meanwhile, so the caller must reconcile.
+    expect(failure).toMatchObject({ operationId: 'test-operation', cause: new Error('cancelled') })
     expect(await state.operations.get('test-operation')).toBeUndefined()
   })
 
-  test('aborts an active route quote at the overall deadline without an ambiguous claim', async () => {
+  test('aborts an active route quote at the overall deadline', async () => {
     vi.useFakeTimers()
     const aborted = vi.fn()
     const relay = crossChainFund({
@@ -517,11 +518,10 @@ describe('crossChainFund', () => {
     const preparation = relay.prepare(requirement, {
       policy: { ...context.policy, deadlineSeconds: 1 },
     })
-    const rejection = expect(preparation).rejects.toThrow('timed out before submission')
+    const rejection = expect(preparation).rejects.toThrow('reconcile operation')
     await vi.advanceTimersByTimeAsync(1_000)
     await rejection
     expect(aborted).toHaveBeenCalledOnce()
-    await expect(preparation).rejects.not.toBeInstanceOf(CrossChainRecoveryError)
     vi.useRealTimers()
   })
 

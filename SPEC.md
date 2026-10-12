@@ -371,12 +371,11 @@ the returned provider reference even if cancellation arrived during submission. 
 existing operation is reconciled before checking balance or requesting quotes; reuse for a
 different intent or account is rejected. A lost claim never authorizes another submission.
 
-Expiry or cancellation after the store lookup proves no saved operation exists, and before a claim
-is attempted, is a plain failure: nothing durable exists. Earlier, or once a claim is attempted, it
-raises `CrossChainRecoveryError`. If
-the quote expires or the request is cancelled after the claim but before submission, the
-orchestrator releases the claim through the store's optional `release` so the ID can be retried
-with a fresh quote. A store without `release`, or a failed release, leaves the claim for
+Cancellation before funding work starts is a plain failure. Once it starts, expiry and cancellation
+raise `CrossChainRecoveryError`, because another worker sharing the operation ID may claim and
+submit it at any time. If the quote expires or the request is cancelled after this attempt's claim
+but before its submission, the orchestrator releases the claim through the store's optional
+`release`, reports a plain failure, and the ID can be retried with a fresh quote. A store without `release`, or a failed release, leaves the claim for
 reconciliation through `CrossChainRecoveryError`.
 
 `status` returns `pending`, `completed`, `refunded`, or `actionRequired`. Only `completed` followed
