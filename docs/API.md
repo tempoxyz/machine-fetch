@@ -578,8 +578,9 @@ browser retention is insufficient. localStorage is accessible to scripts on the 
 `fileStore` creates directories with mode `0700` and records with `0600`; existing directory
 permissions are not changed. IDs are hashed into filenames. Complete records are flushed before
 atomic publication, and the containing directory is synced before success. Each operation and its
-outcome (reference or release) are separate immutable files, and a release starts a new generation
-rather than deleting anything; a lost response never makes a saved claim reusable.
+reference (or release marker) are separate immutable files, and a release starts a new generation
+rather than deleting anything; a lost response never makes a saved claim reusable. The first
+generation keeps the original file names, so directories written by earlier versions remain valid.
 It targets small local stores on macOS/Linux, not network filesystems or a
 multi-host database. Use a trusted persistent directory and retain it across application restarts.
 An interrupted process may leave an ignored `.tmp` file; it does not authorize submission.

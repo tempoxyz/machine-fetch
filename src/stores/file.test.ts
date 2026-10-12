@@ -9,7 +9,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { storedOperation as operation } from '../../test/store.js'
 import { OperationStoreError } from '../core/errors.js'
 import { fileStore } from './file.js'
-import { serialize } from './serialization.js'
+import { releasedReference, serialize } from './serialization.js'
 
 vi.mock('node:fs/promises', async (original) => {
   const actual = await original<typeof promises>()
@@ -51,7 +51,7 @@ test('private files use opaque names and persist across store recreation', async
   await store.setReference(operation.id, 'tx')
   expect(fs.statSync(path).mode & 0o777).toBe(0o700)
   for (const name of fs.readdirSync(path)) {
-    expect(name).toMatch(/^[a-f0-9]{64}\.0\.(json|outcome)$/)
+    expect(name).toMatch(/^[a-f0-9]{64}\.(json|reference)$/)
     expect(fs.statSync(join(path, name)).mode & 0o777).toBe(0o600)
   }
   expect(await fileStore(path).get(operation.id)).toEqual({ ...operation, reference: 'tx' })
@@ -113,7 +113,7 @@ test('a competing reference published after the read cannot be overwritten', asy
   const store = fileStore(path)
   await store.claim(operation)
   vi.mocked(promises.link).mockImplementationOnce(async (temporary, destination) => {
-    fs.writeFileSync(destination, 'reference:other', { mode: 0o600, flag: 'wx' })
+    fs.writeFileSync(destination, 'other', { mode: 0o600, flag: 'wx' })
     await actual.link(temporary, destination)
   })
   await expect(store.setReference(operation.id, 'tx')).rejects.toThrow('Conflicting')
@@ -125,7 +125,7 @@ test('a reference published after a concurrent release is rejected', async () =>
   const store = fileStore(path)
   await store.claim(operation)
   vi.mocked(promises.link).mockImplementationOnce(async (temporary, destination) => {
-    fs.writeFileSync(destination, 'released', { mode: 0o600, flag: 'wx' })
+    fs.writeFileSync(destination, releasedReference, { mode: 0o600, flag: 'wx' })
     await actual.link(temporary, destination)
   })
   await expect(store.setReference(operation.id, 'tx')).rejects.toThrow('Unknown operation')
@@ -137,7 +137,7 @@ test('a release that loses to a concurrent reference is rejected', async () => {
   const store = fileStore(path)
   await store.claim(operation)
   vi.mocked(promises.link).mockImplementationOnce(async (temporary, destination) => {
-    fs.writeFileSync(destination, 'reference:tx', { mode: 0o600, flag: 'wx' })
+    fs.writeFileSync(destination, 'tx', { mode: 0o600, flag: 'wx' })
     await actual.link(temporary, destination)
   })
   await expect(store.release?.(operation.id)).rejects.toThrow(
@@ -206,7 +206,7 @@ test('a released claim reads as absent and the next claim starts a new generatio
   expect(fs.readdirSync(path).sort()).toEqual(
     expect.arrayContaining([
       expect.stringMatching(/\.1\.json$/),
-      expect.stringMatching(/\.1\.outcome$/),
+      expect.stringMatching(/\.1\.reference$/),
     ]),
   )
 })
@@ -234,7 +234,7 @@ test('only one claimant reuses a released ID', async () => {
   expect(claims.filter(Boolean)).toHaveLength(1)
 })
 
-test('any provider reference string round-trips, including the release outcome name', async () => {
+test('provider references round-trip, including the word released', async () => {
   const store = fileStore(directory())
   await store.claim(operation)
   await store.setReference(operation.id, 'released')
@@ -242,14 +242,33 @@ test('any provider reference string round-trips, including the release outcome n
   expect(await store.claim(operation)).toBe(false)
 })
 
-test('a malformed outcome is reported instead of treated as a reference', async () => {
+test.each([
+  { name: 'empty', reference: '' },
+  { name: 'NUL-containing', reference: 'tx\u0000' },
+])('a corrupt $name persisted reference is reported', async ({ reference }) => {
   const path = directory()
   const store = fileStore(path)
   await store.claim(operation)
-  const record = fs.readdirSync(path).find((name) => name.endsWith('.0.json'))
+  const record = fs.readdirSync(path).find((name) => name.endsWith('.json'))
   if (!record) throw new Error('Missing record')
-  fs.writeFileSync(join(path, record.replace(/json$/, 'outcome')), 'tx', { mode: 0o600 })
-  await expect(store.get(operation.id)).rejects.toThrow('Invalid operation record')
+  fs.writeFileSync(join(path, record.replace(/json$/, 'reference')), reference, { mode: 0o600 })
+  await expect(store.get(operation.id)).rejects.toThrow(OperationStoreError)
+})
+
+test('a reference containing NUL is rejected before it is stored', async () => {
+  const store = fileStore(directory())
+  await store.claim(operation)
+  await expect(store.setReference(operation.id, releasedReference)).rejects.toThrow('NUL')
+  expect(await store.get(operation.id)).toEqual(operation)
+})
+
+test('a claim snapshots the operation before reading the store', async () => {
+  const store = fileStore(directory())
+  const mutable = structuredClone(operation)
+  const claimed = store.claim(mutable)
+  Object.assign(mutable.quote, { amountIn: 999n })
+  expect(await claimed).toBe(true)
+  expect(await store.get(operation.id)).toEqual(operation)
 })
 
 test('a failed release reports a store error and keeps the claim', async () => {
@@ -266,17 +285,16 @@ test('a failed release reports a store error and keeps the claim', async () => {
   expect(await store.get(operation.id)).toEqual(operation)
 })
 
-test('records written by the previous file layout keep blocking claims', async () => {
+test('stores written by earlier versions share the same claim and reference files', async () => {
   const path = directory()
   const base = join(path, createHash('sha256').update(operation.id).digest('hex'))
-  fs.writeFileSync(`${base}.json`, serialize(operation), { mode: 0o600 })
+  // An earlier-version worker's claim.
+  fs.writeFileSync(`${base}.json`, serialize(operation), { mode: 0o600, flag: 'wx' })
   const store = fileStore(path)
   expect(await store.get(operation.id)).toEqual(operation)
   expect(await store.claim(operation)).toBe(false)
-  await expect(store.release?.(operation.id)).rejects.toThrow('earlier fileStore version')
   await store.setReference(operation.id, 'tx')
   expect(fs.readFileSync(`${base}.reference`, 'utf8')).toBe('tx')
   expect(await fileStore(path).get(operation.id)).toEqual({ ...operation, reference: 'tx' })
   await expect(store.setReference(operation.id, 'other')).rejects.toThrow('Conflicting')
-  expect(await store.claim(operation)).toBe(false)
 })

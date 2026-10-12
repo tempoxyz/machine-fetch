@@ -3,6 +3,12 @@ import type { CrossChainOperation, CrossChainOperationStore } from '../interface
 
 const prefix = '~machine-fetch:'
 
+/**
+ * Marks a released generation where one slot holds either a reference or a release. Provider
+ * references never contain NUL, and {@link checkReference} rejects any that do.
+ */
+export const releasedReference = '\u0000released'
+
 /** Versioned JSON with escaped string tags so provider data cannot collide with bigint values. */
 export function serialize(operation: CrossChainOperation): string {
   return JSON.stringify({ version: 1, operation }, (_key, value) => {
@@ -40,6 +46,8 @@ export function checkReference(
 ): asserts operation is CrossChainOperation {
   if (!operation) throw new OperationStoreError('Unknown operation')
   if (!reference.trim()) throw new OperationStoreError('Operation reference must not be empty')
+  if (reference.includes('\u0000'))
+    throw new OperationStoreError('Operation reference must not contain NUL')
   if (operation.reference !== undefined && operation.reference !== reference)
     throw new OperationStoreError('Conflicting operation reference')
 }

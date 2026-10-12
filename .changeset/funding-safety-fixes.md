@@ -19,8 +19,9 @@ Fix funding edge cases found in review.
   deadline as `FundingError` instead of `NoRouteError`.
 - Deliver `onEvent` observers asynchronously so they never delay payment.
 - Normalize x402 requirements identically in the Mppx and x402 adapters.
-- `fileStore` uses asynchronous I/O and stores numbered generations whose single outcome file is
-  either a reference or a release, so the two cannot race. Records from the previous layout remain
-  readable and block new claims, but cannot be released. Built-in stores report every failure as the new
-  `OperationStoreError`, preserving the original error as `cause`.
+- `fileStore` uses asynchronous I/O and stores numbered generations whose single reference file
+  holds either a reference or a release marker, so the two cannot race. Generation 0 keeps the
+  original file names, so existing directories and earlier-version workers share its claims.
+  Built-in stores report every failure as the new `OperationStoreError`, preserving the original
+  error as `cause`, and reject empty or NUL-containing references.
   `localStorageStore` storage overrides must implement `removeItem`.

@@ -9,39 +9,28 @@ import {
   checkRelease,
   deserialize,
   guardStore,
+  releasedReference,
   serialize,
 } from './serialization.js'
-
-const released = 'released'
-const referencePrefix = 'reference:'
-/**
- * Records written before generations existed (`<hash>.json` and a raw `<hash>.reference`). They stay
- * readable and referenceable and keep blocking new claims, but cannot be released.
- */
-const legacy = -1
 
 /**
  * Creates a persistent store in a private directory on a local POSIX filesystem supporting hard links.
  *
- * Each ID holds numbered generations of immutable files. A generation's single outcome file records
- * either its submission reference or its release, so publishing one excludes the other. Releasing
- * lets the next claim create a new generation; nothing is ever deleted, so no write can race a
- * removal. Records from earlier versions are read as a legacy generation.
+ * Each ID holds numbered generations of immutable files. A generation's single reference file holds
+ * either its submission reference or a release marker, so publishing one excludes the other.
+ * Releasing lets the next claim create a new generation; nothing is ever deleted, so no write can
+ * race a removal. Generation 0 uses the original `<hash>.json` and `<hash>.reference` names, so
+ * stores written by, and workers running, earlier versions contend for the same claims.
  */
 export function fileStore(directory: string): CrossChainOperationStore {
   const root = resolve(directory)
   mkdirSync(root, { recursive: true, mode: 0o700 })
-  const path = (id: string, generation: number, suffix: 'json' | 'outcome') => {
-    const base = join(root, createHash('sha256').update(id).digest('hex'))
-    if (generation === legacy) return `${base}.${suffix === 'json' ? 'json' : 'reference'}`
-    return `${base}.${generation}.${suffix}`
-  }
-  /** Reads a generation's outcome, translating a legacy raw reference into the current encoding. */
-  const readOutcome = async (id: string, generation: number) => {
-    const outcome = await read(path(id, generation, 'outcome'))
-    return generation === legacy && outcome !== undefined ? `${referencePrefix}${outcome}` : outcome
-  }
-  /** The newest generation for an ID, with its raw record and outcome. */
+  const path = (id: string, generation: number, suffix: 'json' | 'reference') =>
+    join(
+      root,
+      `${createHash('sha256').update(id).digest('hex')}${generation ? `.${generation}` : ''}.${suffix}`,
+    )
+  /** The newest generation for an ID, with its raw record and reference file. */
   const latest = async (id: string) => {
     let found: { generation: number; record: string } | undefined
     for (let generation = 0; ; generation++) {
@@ -49,69 +38,57 @@ export function fileStore(directory: string): CrossChainOperationStore {
       if (record === undefined) break
       found = { generation, record }
     }
-    if (!found) {
-      const record = await read(path(id, legacy, 'json'))
-      if (record === undefined) return undefined
-      found = { generation: legacy, record }
-    }
-    return { ...found, outcome: await readOutcome(id, found.generation) }
+    if (!found) return undefined
+    return { ...found, reference: await read(path(id, found.generation, 'reference')) }
   }
   /** The newest generation's operation, unless it was released. */
   const live = async (id: string) => {
     const current = await latest(id)
-    if (!current || current.outcome === released) return undefined
+    if (!current || current.reference === releasedReference) return undefined
     const operation = deserialize(current.record, id)
+    if (current.reference === undefined) return { generation: current.generation, operation }
+    // Persisted references are validated like new ones, so corrupt recovery state fails closed.
+    checkReference(operation, current.reference)
     return {
       generation: current.generation,
-      operation:
-        current.outcome === undefined
-          ? operation
-          : { ...operation, reference: parseReference(current.outcome) },
+      operation: { ...operation, reference: current.reference },
     }
   }
-  /** Publishes a generation's outcome; returns the outcome that won when another came first. */
-  const settle = async (id: string, generation: number, outcome: string) => {
-    const value = generation === legacy ? parseReference(outcome) : outcome
-    return (await publish(root, path(id, generation, 'outcome'), value))
-      ? outcome
-      : await readOutcome(id, generation)
-  }
+  /** Publishes a generation's reference file; returns the value that won when another came first. */
+  const settle = async (id: string, generation: number, value: string) =>
+    (await publish(root, path(id, generation, 'reference'), value))
+      ? value
+      : await read(path(id, generation, 'reference'))
   return guardStore({
     get: async (id) => (await live(id))?.operation,
-    async claim(operation) {
-      const current = await latest(operation.id)
-      if (current && current.outcome !== released) return false
-      const generation = current ? current.generation + 1 : 0
-      return publish(root, path(operation.id, generation, 'json'), serialize(operation))
+    claim(operation) {
+      // Snapshot before any read, so later caller mutations cannot reach the saved record.
+      const id = operation.id
+      const record = serialize(operation)
+      return (async () => {
+        const current = await latest(id)
+        if (current && current.reference !== releasedReference) return false
+        const generation = current ? current.generation + 1 : 0
+        return publish(root, path(id, generation, 'json'), record)
+      })()
     },
     async setReference(id, reference) {
       // Read the generation once, so a concurrent release and re-claim cannot redirect the write.
       const current = await live(id)
       if (!current) throw new OperationStoreError('Unknown operation')
       checkReference(current.operation, reference)
-      const expected = `${referencePrefix}${reference}`
-      const outcome = await settle(id, current.generation, expected)
-      if (outcome === released) throw new OperationStoreError('Unknown operation')
-      if (outcome !== expected) throw new OperationStoreError('Conflicting operation reference')
+      const winner = await settle(id, current.generation, reference)
+      if (winner === releasedReference) throw new OperationStoreError('Unknown operation')
+      if (winner !== reference) throw new OperationStoreError('Conflicting operation reference')
     },
     async release(id) {
       const current = await live(id)
       if (!current) throw new OperationStoreError('Unknown operation')
       checkRelease(current.operation)
-      if (current.generation === legacy)
-        throw new OperationStoreError(
-          'Records from an earlier fileStore version cannot be released',
-        )
-      if ((await settle(id, current.generation, released)) !== released)
+      if ((await settle(id, current.generation, releasedReference)) !== releasedReference)
         throw new OperationStoreError('Cannot release a submitted operation')
     },
   })
-}
-
-function parseReference(outcome: string): string {
-  if (!outcome.startsWith(referencePrefix))
-    throw new OperationStoreError('Invalid operation record')
-  return outcome.slice(referencePrefix.length)
 }
 
 async function read(path: string): Promise<string | undefined> {

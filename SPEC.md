@@ -552,15 +552,17 @@ localStorage plus required origin-scoped exclusive Web Locks for claims and refe
 `stores/file` exports `fileStore(directory)` for small Node applications on local POSIX filesystems.
 It publishes flushed immutable files with atomic hard links; filenames hash IDs, directories default
 to `0700`, and records to `0600`. Existing directory modes are retained. It syncs the directory before
-returning publication success. Each ID holds numbered generations; a generation's single outcome
-file records either its reference or its release, so a release and a reference can never both
-succeed, and releasing lets the next claim start a new generation. Nothing is deleted. Concurrent
-claim losers never submit; a reference cannot overwrite a different winner. Orphaned temporary
-files are ignored.
+returning publication success. Each ID holds numbered generations; a generation's single reference
+file records either its reference or a release marker, so a release and a reference can never both
+succeed, and releasing lets the next claim start a new generation. Nothing is deleted. Generation 0
+keeps the original file names, so stores and workers from earlier versions contend for the same
+claims. Concurrent claim losers never submit; a reference cannot overwrite a different winner.
+Orphaned temporary files are ignored.
 
 All stores implement `get`, `claim`, `setReference`, and `release`. `release` removes only an
 operation without a reference. Returned snapshots cannot mutate stored
-state. Same-reference retries are idempotent; missing operations and conflicting references fail.
+state. Same-reference retries are idempotent; missing operations, conflicting references, and
+empty or NUL-containing references fail, whether written or loaded.
 Persistent stores use versioned JSON with collision-safe bigint encoding and require otherwise
 JSON-serializable quote data. Invalid records and I/O/quota errors are never interpreted as missing
 operations. There is no automatic deletion, migration, retry submission, or memory fallback.
