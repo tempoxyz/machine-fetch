@@ -195,14 +195,15 @@ async function fundedInputs(
         (!!token.currency && token.currency.toUpperCase() === target.currency?.toUpperCase())),
   )
   if (eligible.length === 0) throw new NoRouteError('No eligible payment asset is configured')
-  const { results, failures } = await settleConcurrent(
-    eligible,
-    options.concurrency ?? defaultConcurrency,
-    async (tokenIn) => ({ balance: await balanceOf(options, client, account, tokenIn), tokenIn }),
-  )
-  // Unlike quotes, a failed balance read is not an independent candidate failure.
-  if (failures.length > 0) throw failures[0]
-  const funded = results.filter(({ balance }) => balance > 0n)
+  // Unlike quotes, a failed balance read fails the acquisition at once rather than one candidate.
+  const funded = (
+    await Promise.all(
+      eligible.map(async (tokenIn) => ({
+        balance: await balanceOf(options, client, account, tokenIn),
+        tokenIn,
+      })),
+    )
+  ).filter(({ balance }) => balance > 0n)
   if (funded.length === 0)
     throw new InsufficientFundsError('No configured payment asset has a balance')
   return funded

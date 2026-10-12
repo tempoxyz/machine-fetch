@@ -102,6 +102,29 @@ describe('tempoDex', () => {
     })
   })
 
+  test.each([
+    { sameCurrencyOnly: true, expected: { autoSwap: false } },
+    {
+      sameCurrencyOnly: false,
+      expected: { autoSwap: { tokenIn: [ousd, eurc], slippage: 1 } },
+    },
+  ])(
+    'disables swaps into a non-USD token when Mppx would add USD inputs (sameCurrencyOnly $sameCurrencyOnly)',
+    ({ sameCurrencyOnly, expected }) => {
+      const eurOutput = '0x0000000000000000000000000000000000000004' as Address
+      const funder = tempoDex({
+        inputs: [ousd, { address: eurc, currency: 'EUR' }],
+        outputs: [{ address: eurOutput, currency: 'EUR' }],
+      })
+      const context: FundContext = {
+        policy: { sameCurrencyOnly, maxSlippageBps: 100, deadlineSeconds: 30 },
+      }
+      expect(funder.prepare({ ...requirement, asset: eurOutput }, context)).toEqual({
+        context: expected,
+      })
+    },
+  )
+
   test.each([31337, 42431])('resolves only the explicitly selected chain %i', (chainId) => {
     const funder = tempoDex({ chainId, inputs: [ousd], outputs: [pathUsd] })
     expect(funder.resolve?.({ ...requirement, network: `eip155:${chainId}` })).toMatchObject({

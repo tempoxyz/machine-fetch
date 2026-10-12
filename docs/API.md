@@ -392,14 +392,16 @@ corresponding Viem token definition for `evmFund`. Import `EvmAccount` from `mac
 Returns a `Funder` for Mppx's atomic canonical Tempo stablecoin DEX. It defaults to Tempo
 mainnet MPP payments in canonical pathUSD and Tempo USDC, uses those tokens as default funding
 inputs, and converts machine-fetch `maxSlippageBps` into Mppx auto-swap context. `inputs`
-replaces default funding inputs with explicit tokens such as OUSD; `outputs` replaces the requested-token allowlist.
+puts explicit tokens such as OUSD first; Mppx 0.12 still appends pathUSD and USDC as fallbacks, so
+it is a priority order, not an exclusive allowlist. `outputs` replaces the requested-token allowlist.
 Each entry is a bare address (a USD token) or `{ address, currency }`:
 
 ```ts
 tempoDex({ inputs: [ousd, { address: eurc, currency: 'EUR' }] })
 ```
 
-With `sameCurrencyOnly`, only inputs in the requested token's currency are offered to Mppx.
+With `sameCurrencyOnly`, only inputs in the requested token's currency are offered to Mppx, and
+swaps into a non-USD token are disabled because Mppx's appended defaults are USD.
 Set `chainId` to a positive safe integer for Tempo testnet or a local Tempo node, with explicit
 `inputs` and `outputs` for its deployed tokens. Omitting `chainId` preserves the mainnet default.
 The subpath also exports `TempoDexOptions` and `TempoToken`.

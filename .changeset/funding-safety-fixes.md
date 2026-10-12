@@ -13,12 +13,14 @@ Fix funding edge cases found in review.
   operation IDs from it must reconcile in-flight operations before upgrading. Operations saved with
   the earlier colon-delimited key still reconcile under their original IDs.
 - `tempoDex` accepts `{ address, currency }` tokens, stops labeling every output as USD, honors
-  `sameCurrencyOnly` when choosing swap inputs, and disables auto-swap when none are eligible.
+  `sameCurrencyOnly` when choosing swap inputs, and disables auto-swap when none are eligible or
+  when the payment token is not USD, because Mppx always appends its USD defaults.
 - `evmFund` ranks cross-currency candidates deterministically and reports an expired funding
   deadline as `FundingError` instead of `NoRouteError`.
 - Deliver `onEvent` observers asynchronously so they never delay payment.
 - Normalize x402 requirements identically in the Mppx and x402 adapters.
 - `fileStore` uses asynchronous I/O and stores numbered generations whose single outcome file is
-  either a reference or a release, so the two cannot race. Built-in stores report every failure as the new
+  either a reference or a release, so the two cannot race. Records from the previous layout remain
+  readable and block new claims, but cannot be released. Built-in stores report every failure as the new
   `OperationStoreError`, preserving the original error as `cause`.
   `localStorageStore` storage overrides must implement `removeItem`.

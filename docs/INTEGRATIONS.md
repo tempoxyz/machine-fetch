@@ -49,7 +49,7 @@ const fetchPaid = mppxFetch({
 const response = await fetchPaid('https://api.example.com/data')
 ```
 
-`inputs` replaces the default input tokens. The funder resolves trusted USD metadata for eligible
+`inputs` puts OUSD ahead of Mppx's pathUSD and USDC fallbacks. The funder resolves trusted USD metadata for eligible
 Tempo tokens and supplies policy-derived swap context. Mppx handles the atomic swap and payment.
 A display-value ceiling fails closed when the selected payment lacks currency or decimal metadata.
 

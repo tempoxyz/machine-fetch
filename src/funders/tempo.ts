@@ -9,6 +9,9 @@ const tempoUsdc = '0x20C000000000000000000000b9537d11c60E8b50'
 /** TIP-20 tokens always use six decimals. */
 const tip20Decimals = 6
 
+/** Currency of the inputs Mppx 0.12 appends to every auto-swap list (pathUSD and USDC). */
+const mppxDefaultInputCurrency = 'USD'
+
 /** A TIP-20 token and its reference currency. */
 export type TempoToken = Readonly<{
   address: Address
@@ -71,9 +74,14 @@ export function tempoDex(options: TempoDexOptions = {}): Funder {
       const tokenIn = inputs
         .filter((token) => !policy.sameCurrencyOnly || token.currency === currency)
         .map((token) => token.address)
-      // Explicitly disable swapping: Mppx otherwise falls back to the method's own auto-swap
-      // settings. Payment then uses the existing balance, and Mppx rejects a shortfall.
-      if (tokenIn.length === 0)
+      // Mppx appends its USD default inputs to any list, so a same-currency swap into another
+      // currency cannot be enforced. Explicitly disable swapping then, and when nothing is eligible:
+      // otherwise Mppx falls back to the method's own auto-swap settings. Payment then uses the
+      // existing balance, and Mppx rejects a shortfall.
+      if (
+        tokenIn.length === 0 ||
+        (policy.sameCurrencyOnly && currency !== mppxDefaultInputCurrency)
+      )
         return Object.freeze({ context: Object.freeze({ autoSwap: false }) })
       return Object.freeze({
         context: Object.freeze({

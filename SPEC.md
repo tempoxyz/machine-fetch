@@ -258,10 +258,12 @@ Testnet and local integrations should explicitly configure their input and outpu
 The funder supplies Mppx credential context immediately before signing. `maxSlippageBps` is
 converted to Mppx's percent unit, so machine-fetch policy is authoritative even when the method has
 its own auto-swap configuration. The default input and output allowlist is canonical pathUSD and
-Tempo USDC. Supplying `inputs` replaces the default funding inputs, for example with OUSD. A bare
-address is a USD token; `{ address, currency }` declares another currency. TIP-20 tokens always use
-six decimals. With `sameCurrencyOnly`, only inputs in the requested token's currency are offered to
-the swap; when none are eligible, the funder disables auto-swap for that payment so neither Mppx
+Tempo USDC. Supplying `inputs` puts those tokens first, for example OUSD. Mppx 0.12 appends its
+pathUSD and USDC defaults to every auto-swap list, so `inputs` sets priority rather than an exclusive
+allowlist. A bare address is a USD token; `{ address, currency }` declares another currency. TIP-20
+tokens always use six decimals. With `sameCurrencyOnly`, only inputs in the requested token's
+currency are offered, and swaps into a non-USD token are disabled because the appended defaults are
+USD. When no input is eligible, the funder disables auto-swap for that payment so neither Mppx
 defaults nor method-level settings can choose other inputs.
 
 ### Viem-backed EVM funding

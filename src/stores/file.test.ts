@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as promises from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -8,6 +9,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { storedOperation as operation } from '../../test/store.js'
 import { OperationStoreError } from '../core/errors.js'
 import { fileStore } from './file.js'
+import { serialize } from './serialization.js'
 
 vi.mock('node:fs/promises', async (original) => {
   const actual = await original<typeof promises>()
@@ -248,4 +250,19 @@ test('a failed release reports a store error and keeps the claim', async () => {
   })
   vi.mocked(promises.open).mockImplementation(actual.open)
   expect(await store.get(operation.id)).toEqual(operation)
+})
+
+test('records written by the previous file layout keep blocking claims', async () => {
+  const path = directory()
+  const base = join(path, createHash('sha256').update(operation.id).digest('hex'))
+  fs.writeFileSync(`${base}.json`, serialize(operation), { mode: 0o600 })
+  const store = fileStore(path)
+  expect(await store.get(operation.id)).toEqual(operation)
+  expect(await store.claim(operation)).toBe(false)
+  await expect(store.release?.(operation.id)).rejects.toThrow('earlier fileStore version')
+  await store.setReference(operation.id, 'tx')
+  expect(fs.readFileSync(`${base}.reference`, 'utf8')).toBe('tx')
+  expect(await fileStore(path).get(operation.id)).toEqual({ ...operation, reference: 'tx' })
+  await expect(store.setReference(operation.id, 'other')).rejects.toThrow('Conflicting')
+  expect(await store.claim(operation)).toBe(false)
 })
