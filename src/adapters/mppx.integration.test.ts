@@ -3,12 +3,14 @@ import type { AddressInfo } from 'node:net'
 import { Challenge, Credential, Method, z } from 'mppx'
 import { Types as X402, Header as X402Header } from 'mppx/x402'
 import type { Address } from 'viem'
+import { zeroAddress } from 'viem'
 import { base, tempo } from 'viem/chains'
 import { usdc } from 'viem/tokens'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { tempoOusdToBaseUsdc } from '../../examples/tempo-base-relay.js'
 import { fundingState } from '../../test/cross-chain.js'
-import type { CrossChainRequest } from '../interfaces/route.js'
+import type { CrossChainRequest } from '../interfaces/evm.js'
+import { tempoOusd } from '../presets.js'
 
 import { mppxFetch } from './mppx.js'
 
@@ -116,7 +118,7 @@ describe('Mppx live HTTP integration', () => {
     let tempoOusdBalance = 101n
     const steps: string[] = []
     const payer = '0x0000000000000000000000000000000000000004' as Address
-    const ousd = '0x0000000000000000000000000000000000000003' as Address
+    const ousd = tempoOusd(zeroAddress).asset
     const baseUsdcc = usdc.addresses[base.id]
     if (!baseUsdcc) throw new Error('Base USDC is not defined')
     const { origin } = await listen((request, response) => {
@@ -184,7 +186,6 @@ describe('Mppx live HTTP integration', () => {
           status: 'confirmed',
         }),
       },
-      ousd,
       sourceAccount: payer,
       destinationAccount: payer,
       readBaseUsdcBalance: async () => {

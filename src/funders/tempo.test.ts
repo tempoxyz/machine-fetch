@@ -4,6 +4,8 @@ import type { FundContext } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
 import { tempoDex } from './tempo.js'
 
+const signal = new AbortController().signal
+
 const ousd = '0x0000000000000000000000000000000000000001' as Address
 const pathUsd = '0x20c0000000000000000000000000000000000000' as Address
 const eurc = '0x0000000000000000000000000000000000000003' as Address
@@ -42,6 +44,7 @@ describe('tempoDex', () => {
   test('wires machine-fetch slippage into Mppx auto-swap context', async () => {
     const source = tempoDex({ inputs: [ousd] })
     const context: FundContext = {
+      signal,
       policy: { sameCurrencyOnly: true, maxSlippageBps: 50, deadlineSeconds: 30 },
     }
     expect(source.prepare(requirement, context)).toEqual({
@@ -52,6 +55,7 @@ describe('tempoDex', () => {
   test('defaults to canonical Tempo stablecoins', () => {
     const source = tempoDex()
     const context: FundContext = {
+      signal,
       policy: { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineSeconds: 30 },
     }
     expect(source.prepare(requirement, context)).toEqual({
@@ -83,6 +87,7 @@ describe('tempoDex', () => {
   ])('$name', ({ sameCurrencyOnly, tokenIn }) => {
     const funder = tempoDex({ inputs: [ousd, { address: eurc, currency: 'eur' }] })
     const context: FundContext = {
+      signal,
       policy: { sameCurrencyOnly, maxSlippageBps: 100, deadlineSeconds: 30 },
     }
     expect(funder.prepare(requirement, context)).toEqual({
@@ -95,6 +100,7 @@ describe('tempoDex', () => {
     const resolved = funder.resolve?.({ ...requirement, asset: eurc })
     expect(resolved).toMatchObject({ currency: 'EUR', decimals: 6 })
     const context: FundContext = {
+      signal,
       policy: { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineSeconds: 30 },
     }
     expect(funder.prepare({ ...requirement, asset: eurc }, context)).toEqual({

@@ -2,7 +2,8 @@ import { Challenge, Credential, Method, z } from 'mppx'
 import { Mppx } from 'mppx/client'
 import { Types as X402 } from 'mppx/x402'
 import { describe, expect, test, vi } from 'vitest'
-import { CrossChainRecoveryError, PaymentPolicyError } from '../core/errors.js'
+import { PaymentPolicyError } from '../core/errors.js'
+import { CrossChainRecoveryError } from '../funders/operation.js'
 import { extension, fromMppx, mppxFetch, mppxRequirement } from './mppx.js'
 
 const paymentMethod = Method.toClient(

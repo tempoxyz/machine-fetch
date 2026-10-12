@@ -1,4 +1,4 @@
-import type { CrossChainOperation } from '../src/interfaces/operation.js'
+import type { CrossChainOperation } from '../src/interfaces/evm.js'
 import { baseUsdc, tempoOusd } from '../src/presets.js'
 
 const address = '0x0000000000000000000000000000000000000001'
@@ -8,7 +8,7 @@ export const storedOperation: CrossChainOperation = {
   requirementKey: 'requirement',
   request: {
     id: '../operation/with:unsafe-path',
-    from: tempoOusd({ account: address, asset: address }),
+    from: { ...tempoOusd(address), asset: address },
     to: baseUsdc(address),
     amountOut: 100n,
     maxSlippageBps: 50,

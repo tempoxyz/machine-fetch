@@ -5,28 +5,26 @@ export function availableReceipt(network: string, asset: string, amount: bigint)
   return Object.freeze({ status: 'available', network, assetOut: asset, amountOut: amount })
 }
 
-/** Receipt for an acquisition; provider-managed routes keep their quote as the estimate. */
+/** Receipt for an acquisition; `amountIn` appears only when actual spend was reported. */
 export function acquiredReceipt(
   acquisition: Readonly<{
-    route: Readonly<{ name: string; executionMode?: 'bounded' | 'provider-managed' | undefined }>
+    route: string
     network: string
     assetIn: string
     assetOut: string
     amountOut: bigint
     quotedAmountIn: bigint
-    /** Actual input reported by the provider after completion. */
     amountIn?: bigint | undefined
     reference?: string | undefined
   }>,
 ): FundingReceipt {
-  const { route, quotedAmountIn } = acquisition
   return Object.freeze({
-    route: route.name,
+    route: acquisition.route,
     status: 'acquired',
     network: acquisition.network,
     assetIn: acquisition.assetIn,
-    amountIn: acquisition.amountIn ?? quotedAmountIn,
-    ...(route.executionMode === 'provider-managed' ? { estimatedAmountIn: quotedAmountIn } : {}),
+    quotedAmountIn: acquisition.quotedAmountIn,
+    ...(acquisition.amountIn !== undefined ? { amountIn: acquisition.amountIn } : {}),
     assetOut: acquisition.assetOut,
     amountOut: acquisition.amountOut,
     ...(acquisition.reference ? { reference: acquisition.reference } : {}),

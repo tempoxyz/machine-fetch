@@ -1,14 +1,30 @@
+import { FundingError } from '../core/errors.js'
+import { immutableSnapshot } from '../core/immutable.js'
+import { nowSeconds, sleep } from '../core/time.js'
 import type {
-  BoundedCrossChainQuote,
   CrossChainOperation,
   CrossChainOperationStore,
   CrossChainRoute,
-  EstimatedCrossChainQuote,
-} from '../interfaces/operation.js'
-import type { CrossChainResult } from '../interfaces/route.js'
-import { CrossChainRecoveryError, FundingError } from './errors.js'
-import { immutableSnapshot } from './immutable.js'
-import { nowSeconds, sleep } from './time.js'
+} from '../interfaces/cross-chain.js'
+
+/** Relay submission may have moved funds and must be reconciled before retrying. */
+export class CrossChainRecoveryError extends FundingError {
+  override readonly name: string = 'CrossChainRecoveryError'
+  /** Identity of the ambiguous funding operation; reconcile it before submitting another. */
+  readonly operationId: string
+
+  constructor(operationId: string, options: Readonly<{ cause?: unknown; message?: string }> = {}) {
+    super(
+      options.message ??
+        `Cross-chain state is ambiguous; reconcile operation ${operationId} before retrying`,
+      { cause: options.cause },
+    )
+    this.operationId = operationId
+  }
+}
+
+/** Terminal provider completion of a settled operation. */
+export type Settlement = Readonly<{ reference: string; amountIn?: bigint; amountOut?: bigint }>
 
 /**
  * Submits only a newly claimed operation, then waits for provider completion. A claimed operation
@@ -19,12 +35,12 @@ export async function settleOperation(
   options: Readonly<{
     operation: CrossChainOperation
     route: CrossChainRoute
-    store: CrossChainOperationStore<CrossChainOperation>
+    store: CrossChainOperationStore
     signal: AbortSignal
     submit: boolean
     pollIntervalMs: number
   }>,
-): Promise<CrossChainResult> {
+): Promise<Settlement> {
   let operation = immutableSnapshot(options.operation)
   const { route, store, signal } = options
   if (options.submit) {
@@ -36,39 +52,25 @@ export async function settleOperation(
     signal.throwIfAborted()
     if (options.submit) {
       const request = Object.freeze({ ...operation.request, signal })
-      const result =
-        route.executionMode === 'provider-managed'
-          ? await route.submit({
-              quote: operation.quote as EstimatedCrossChainQuote,
-              request,
-            })
-          : await route.submit({
-              quote: operation.quote as BoundedCrossChainQuote,
-              request,
-            })
-      if (!result.reference.trim()) throw new FundingError('Relay submission has no reference')
+      const result = await route.submit({ quote: operation.quote, request })
+      if (!result.reference.trim())
+        throw new FundingError('Cross-chain submission has no reference')
       // Persist even if cancellation arrived while the provider accepted the transfer.
       await store.setReference(operation.id, result.reference)
       operation = immutableSnapshot({ ...operation, reference: result.reference })
     }
     while (true) {
       signal.throwIfAborted()
-      const result =
-        route.executionMode === 'provider-managed'
-          ? await route.status(operation as CrossChainOperation<EstimatedCrossChainQuote>, {
-              signal,
-            })
-          : await route.status(operation as CrossChainOperation<BoundedCrossChainQuote>, { signal })
+      const result = await route.status(operation, { signal })
       signal.throwIfAborted()
       if (result.status === 'completed')
         return {
-          status: 'confirmed',
           reference: operation.reference ?? operation.id,
           ...(result.amountIn !== undefined ? { amountIn: result.amountIn } : {}),
           ...(result.amountOut !== undefined ? { amountOut: result.amountOut } : {}),
         }
       if (result.status !== 'pending')
-        throw new FundingError(`Relay operation requires reconciliation: ${result.status}`)
+        throw new FundingError(`Cross-chain operation requires reconciliation: ${result.status}`)
       await sleep(options.pollIntervalMs, signal)
     }
   } catch (cause) {
@@ -83,14 +85,14 @@ function unsubmittable(
 ): Readonly<{ reason: unknown }> | undefined {
   if (signal.aborted) return { reason: signal.reason }
   if (operation.quote.expiresAt <= nowSeconds())
-    return { reason: new FundingError('Relay quote expired before submission') }
+    return { reason: new FundingError('Cross-chain quote expired before submission') }
   return undefined
 }
 
 /** Releases a claim proven unsubmitted and rethrows its reason, or keeps it for reconciliation. */
 async function releaseUnsubmitted(
   operation: CrossChainOperation,
-  store: CrossChainOperationStore<CrossChainOperation>,
+  store: CrossChainOperationStore,
   failure: Readonly<{ reason: unknown }>,
 ): Promise<never> {
   if (!store.release) throw new CrossChainRecoveryError(operation.id, { cause: failure.reason })

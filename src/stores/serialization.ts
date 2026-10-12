@@ -1,5 +1,5 @@
 import { OperationStoreError } from '../core/errors.js'
-import type { CrossChainOperation, CrossChainOperationStore } from '../interfaces/operation.js'
+import type { CrossChainOperation, CrossChainOperationStore } from '../interfaces/cross-chain.js'
 
 const prefix = '~machine-fetch:'
 

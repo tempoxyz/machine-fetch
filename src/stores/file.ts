@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs'
 import { link, open, readFile, unlink } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { OperationStoreError } from '../core/errors.js'
-import type { CrossChainOperationStore } from '../interfaces/operation.js'
+import type { CrossChainOperationStore } from '../interfaces/cross-chain.js'
 import {
   checkReference,
   checkRelease,

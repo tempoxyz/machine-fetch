@@ -1,10 +1,11 @@
 import { type Address, getAddress } from 'viem'
 import { base } from 'viem/chains'
-import { defineToken, type Token, usdc } from 'viem/tokens'
-import type { EvmAccount } from './interfaces/evm.js'
+import { defineToken, ousd, type Token, usdc } from 'viem/tokens'
+import type { EvmAccount } from './interfaces/cross-chain.js'
 
 const baseUsdcAddress = getAddress(usdc.addresses[base.id])
 const tempoChainId = 4217
+const tempoOusdAddress = getAddress(ousd.addresses[tempoChainId])
 
 /** Returns Base USDC metadata without enabling any route or provider. */
 export function baseUsdcToken(): Token {
@@ -20,11 +21,11 @@ export function baseUsdcToken(): Token {
   return token
 }
 
-/** Creates the explicit Tempo OUSD side of a relay operation. */
-export function tempoOusd(options: Readonly<{ account: Address; asset: Address }>): EvmAccount {
+/** Creates the canonical Tempo OUSD side of a relay operation. */
+export function tempoOusd(account: Address): EvmAccount {
   return Object.freeze({
-    account: getAddress(options.account),
-    asset: getAddress(options.asset),
+    account: getAddress(account),
+    asset: tempoOusdAddress,
     chainId: tempoChainId,
     currency: 'USD',
     decimals: 6,

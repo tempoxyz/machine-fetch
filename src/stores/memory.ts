@@ -1,4 +1,4 @@
-import type { CrossChainOperation, CrossChainOperationStore } from '../interfaces/operation.js'
+import type { CrossChainOperation, CrossChainOperationStore } from '../interfaces/cross-chain.js'
 import { checkReference, checkRelease, guardStore } from './serialization.js'
 
 /** Creates isolated process-local state for tests and demos; it does not survive a restart. */

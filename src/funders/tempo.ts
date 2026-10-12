@@ -67,7 +67,7 @@ export function tempoDex(options: TempoDexOptions = {}): Funder {
       })
     },
     prepare(requirement, { policy, signal }) {
-      signal?.throwIfAborted()
+      signal.throwIfAborted()
       if (policy.maxFundingSpend)
         throw new FundingError('Tempo DEX funder does not support maxFundingSpend')
       const currency = output(requirement.asset)?.currency

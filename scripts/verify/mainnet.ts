@@ -463,7 +463,7 @@ export async function verify() {
         to,
         routes: [makeRoute(useDepositAddress)],
         balance,
-        id: () => activeCase,
+        operationId: () => activeCase,
         operations,
         timeoutMs: 15_000,
         pollIntervalMs: 1_000,

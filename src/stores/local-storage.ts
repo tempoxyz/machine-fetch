@@ -1,5 +1,5 @@
 import { OperationStoreError } from '../core/errors.js'
-import type { CrossChainOperationStore } from '../interfaces/operation.js'
+import type { CrossChainOperationStore } from '../interfaces/cross-chain.js'
 import {
   checkReference,
   checkRelease,
