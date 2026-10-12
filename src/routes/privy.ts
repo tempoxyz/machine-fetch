@@ -1,13 +1,15 @@
 import { type Address, getAddress } from 'viem'
 import { FundingError } from '../core/errors.js'
+import { nowSeconds, sleep, untilDeadline } from '../core/time.js'
+import { isRecord } from '../core/validate.js'
 import { evmRoute } from '../funders/evm.js'
 import type { MaybePromise } from '../interfaces/common.js'
 import type {
-  CrossChainOperation,
+  CrossChainRequest,
+  CrossChainRoute,
   EstimatedCrossChainQuote,
-  EstimatedCrossChainRoute,
-} from '../interfaces/operation.js'
-import type { CrossChainRequest, EvmExec, EvmRoute } from '../interfaces/route.js'
+} from '../interfaces/cross-chain.js'
+import type { EvmExecuteRequest, EvmQuoteRequest, EvmRoute } from '../interfaces/evm.js'
 
 /** Narrow Privy SDK surface consumed by the adapters. */
 export type PrivyClient = Readonly<{
@@ -91,7 +93,7 @@ export type PrivyRouteOptions = Readonly<{
 export type PrivySwapOptions = PrivyRouteOptions &
   Readonly<{
     /** Return one stable ID per intended acquisition; reuse it only to recover that acquisition. */
-    id(request: EvmExec): MaybePromise<string>
+    operationId(request: EvmExecuteRequest): MaybePromise<string>
   }>
 
 /** Creates an estimate-only, exact-output EVM route executed as a Privy wallet action. */
@@ -106,40 +108,20 @@ export function privySwap(options: PrivySwapOptions): EvmRoute {
         .swaps()
         .quote(
           configured.wallet.id,
-          withAuthorization(configured.authorizationContext, {
-            base_amount: request.amountOut.toString(),
-            amount_type: 'exact_output' as const,
-            source: { asset_address: request.tokenIn.address, caip2: `eip155:${request.chainId}` },
-            destination: {
-              asset_address: request.tokenOut.address,
-              caip2: `eip155:${request.chainId}`,
-            },
-            slippage_bps: request.maxSlippageBps ?? 100,
-          }),
+          withAuthorization(configured.authorizationContext, sameChainSwapParameters(request)),
         )
-      const quote = parseQuote(response, {
-        amountOut: request.amountOut,
-        fromAsset: request.tokenIn.address,
-        fromNetwork: `eip155:${request.chainId}`,
-        toAsset: request.tokenOut.address,
-        toNetwork: `eip155:${request.chainId}`,
-      })
+      const quote = parseQuote(response, sameChainTerms(request))
       return Object.freeze({
         amountIn: quote.amountIn,
         ...(quote.expiresAt === undefined ? {} : { expiresAt: quote.expiresAt }),
-        data: Object.freeze({
-          estimatedAmountOut: quote.amountOut,
-          minimumAmountOut: quote.minAmountOut,
-        }),
       })
     },
     async execute(request) {
-      request.signal?.throwIfAborted()
+      request.signal.throwIfAborted()
       assertWallet(request.account, configured.wallet.address)
-      const operationId = await configured.id(request)
+      const operationId = await configured.operationId(request)
       if (typeof operationId !== 'string' || !operationId.trim())
         throw new FundingError('Privy operation ID must be a non-empty string')
-      const network = `eip155:${request.chainId}`
       const action = parseAction(
         await configured.client
           .wallets()
@@ -147,37 +129,27 @@ export function privySwap(options: PrivySwapOptions): EvmRoute {
           .execute(
             configured.wallet.id,
             withAuthorization(configured.authorizationContext, {
-              base_amount: request.amountOut.toString(),
-              amount_type: 'exact_output' as const,
-              source: { asset_address: request.tokenIn.address, caip2: network },
-              destination: { asset_address: request.tokenOut.address, caip2: network },
+              ...sameChainSwapParameters(request),
               idempotency_key: operationId,
-              slippage_bps: request.maxSlippageBps ?? 100,
             }),
           ),
       )
       validateActionIdentity(action, configured.wallet.id)
       const completed = await waitForAction(configured, action.id, request.deadline, request.signal)
-      const amounts = validateAction(completed, {
-        amountOut: request.amountOut,
-        fromAsset: request.tokenIn.address,
-        fromNetwork: network,
-        toAsset: request.tokenOut.address,
-        toNetwork: network,
-      })
+      const amounts = validateAction(completed, sameChainTerms(request))
       return Object.freeze({ amountIn: amounts.amountIn, reference: completed.id })
     },
   })
 }
 
 /** Creates a resumable, estimate-only Privy route for cross-network exact-output funding. */
-export function privyRoute(options: PrivyRouteOptions): EstimatedCrossChainRoute {
+export function privyRoute(options: PrivyRouteOptions): CrossChainRoute<EstimatedCrossChainQuote> {
   const configured = validateOptions(options)
   return Object.freeze({
     name: 'privy',
     executionMode: 'provider-managed' as const,
     async quote(request) {
-      assertRelayWallet(request, configured.wallet.address)
+      assertWallet(request.from.account, configured.wallet.address)
       const response = await configured.client
         .wallets()
         .swaps()
@@ -196,7 +168,7 @@ export function privyRoute(options: PrivyRouteOptions): EstimatedCrossChainRoute
     },
     async submit({ request }) {
       request.signal.throwIfAborted()
-      assertRelayWallet(request, configured.wallet.address)
+      assertWallet(request.from.account, configured.wallet.address)
       const action = parseAction(
         await configured.client
           .wallets()
@@ -214,7 +186,7 @@ export function privyRoute(options: PrivyRouteOptions): EstimatedCrossChainRoute
         throw new FundingError(`Privy swap was ${action.status}`)
       return Object.freeze({ reference: action.id })
     },
-    async status(operation: CrossChainOperation<EstimatedCrossChainQuote>, { signal }) {
+    async status(operation, { signal }) {
       signal.throwIfAborted()
       if (!operation.reference)
         throw new FundingError(
@@ -225,8 +197,7 @@ export function privyRoute(options: PrivyRouteOptions): EstimatedCrossChainRoute
           wallet_id: configured.wallet.id,
         }),
       )
-      const identity = { actionId: operation.reference, walletId: configured.wallet.id }
-      validateActionIdentity(action, identity.walletId, identity.actionId)
+      validateActionIdentity(action, configured.wallet.id, operation.reference)
       if (action.status === 'pending') return Object.freeze({ status: 'pending' as const })
       if (action.status !== 'succeeded') return Object.freeze({ status: 'actionRequired' as const })
       const amounts = validateAction(action, operationTerms(operation.request))
@@ -274,6 +245,29 @@ function withAuthorization<const value extends object>(
   return authorizationContext
     ? Object.freeze({ ...value, authorization_context: authorizationContext })
     : Object.freeze(value)
+}
+
+/** Same-chain exact-output swap with policy slippage. */
+function sameChainSwapParameters(request: EvmQuoteRequest) {
+  const network = `eip155:${request.chainId}`
+  return {
+    base_amount: request.amountOut.toString(),
+    amount_type: 'exact_output' as const,
+    source: { asset_address: request.tokenIn.address, caip2: network },
+    destination: { asset_address: request.tokenOut.address, caip2: network },
+    slippage_bps: request.maxSlippageBps,
+  }
+}
+
+function sameChainTerms(request: EvmQuoteRequest): Terms {
+  const network = `eip155:${request.chainId}`
+  return {
+    amountOut: request.amountOut,
+    fromAsset: request.tokenIn.address,
+    fromNetwork: network,
+    toAsset: request.tokenOut.address,
+    toNetwork: network,
+  }
 }
 
 function swapParameters(request: CrossChainRequest) {
@@ -364,10 +358,10 @@ async function waitForAction(
   options: PrivyRouteOptions,
   actionId: string,
   deadline: number,
-  signal?: AbortSignal,
+  signal: AbortSignal,
 ): Promise<PrivyAction> {
   while (true) {
-    signal?.throwIfAborted()
+    signal.throwIfAborted()
     if (deadline <= nowSeconds()) throw new FundingError('Privy swap confirmation timed out')
     const action = parseAction(
       await options.client.wallets().actions.get(actionId, {
@@ -379,31 +373,8 @@ async function waitForAction(
       if (action.status !== 'succeeded') throw new FundingError(`Privy swap was ${action.status}`)
       return action
     }
-    await pause(options.pollIntervalMs ?? 1_000, deadline, signal)
+    await sleep(Math.min(options.pollIntervalMs ?? 1_000, untilDeadline(deadline)), signal)
   }
-}
-
-function pause(milliseconds: number, deadline: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(signal.reason)
-      return
-    }
-    const duration = Math.max(0, Math.min(milliseconds, deadline * 1_000 - Date.now()))
-    const abort = () => {
-      clearTimeout(timer)
-      reject(signal?.reason)
-    }
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', abort)
-      resolve()
-    }, duration)
-    signal?.addEventListener('abort', abort, { once: true })
-  })
-}
-
-function assertRelayWallet(request: Omit<CrossChainRequest, 'signal'>, wallet: Address): void {
-  assertWallet(request.from.account, wallet)
 }
 
 function assertWallet(actual: Address, expected: Address): void {
@@ -432,12 +403,4 @@ function sameDestinationNetwork(actual: unknown, terms: Terms): boolean {
   return terms.fromNetwork === terms.toNetwork
     ? actual === undefined || actual === terms.toNetwork
     : actual === terms.toNetwork
-}
-
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null
-}
-
-function nowSeconds(): number {
-  return Math.floor(Date.now() / 1_000)
 }

@@ -1,45 +1,46 @@
 import { type Address, getAddress } from 'viem'
 import { base } from 'viem/chains'
-import { defineToken, type Token, usdc } from 'viem/tokens'
-import type { EvmAccount } from './interfaces/evm.js'
+import { defineToken, ousd, type Token, usdc } from 'viem/tokens'
+import type { EvmAccount } from './interfaces/cross-chain.js'
 
-const baseUsdcAddress = usdc.addresses[base.id] as Address
+const baseUsdcAddress = getAddress(usdc.addresses[base.id])
+const tempoChainId = 4217
+const tempoOusdAddress = getAddress(ousd.addresses[tempoChainId])
 
 /** Returns Base USDC metadata without enabling any route or provider. */
 export function baseUsdcToken(): Token {
   const token = defineToken({
-    addresses: Object.freeze({ [base.id]: getAddress(baseUsdcAddress) }),
+    addresses: Object.freeze({ [base.id]: baseUsdcAddress }),
     currency: 'USD',
     decimals: 6,
     name: 'USD Coin',
     symbol: 'USDC',
   })
-  return Object.freeze(token)
+  // Viem tokens are callable; freezing in place keeps the call signature in the type.
+  Object.freeze(token)
+  return token
 }
 
-/** Creates the explicit Tempo OUSD side of a relay operation. */
-export function tempoOusd(options: Readonly<{ account: Address; asset: Address }>): EvmAccount {
-  const chainId = 4217
+/** Creates the canonical Tempo OUSD side of a relay operation. */
+export function tempoOusd(account: Address): EvmAccount {
   return Object.freeze({
-    account: getAddress(options.account),
-    asset: getAddress(options.asset),
-    chainId,
+    account: getAddress(account),
+    asset: tempoOusdAddress,
+    chainId: tempoChainId,
     currency: 'USD',
     decimals: 6,
-    network: `eip155:${chainId}`,
+    network: `eip155:${tempoChainId}`,
   })
 }
 
 /** Creates the canonical Base USDC side of a relay operation. */
 export function baseUsdc(account: Address): EvmAccount {
-  const token = baseUsdcToken()
-  const asset = token.addresses[base.id] as Address
   return Object.freeze({
     account: getAddress(account),
-    asset: getAddress(asset),
+    asset: baseUsdcAddress,
     chainId: base.id,
     currency: 'USD',
-    decimals: token.decimals,
+    decimals: 6,
     network: `eip155:${base.id}`,
   })
 }

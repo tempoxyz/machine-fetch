@@ -1,25 +1,21 @@
 import { expect, test } from 'vitest'
-import { canResumeFunding, canRetryValidation } from './relay-retry.js'
+import { canResumeFunding, canRetryCase, canUseRunDirectory } from './relay-retry.js'
 
-const clean = {
-  status: 'FAIL',
-  phase: 'validate-quote',
-  hasOperation: false,
-  hasReservation: false,
-  hasTransaction: false,
-}
-test('allows a validation-only failure with no submission evidence', () => {
-  expect(canRetryValidation(clean)).toBe(true)
-})
+const clean = { hasOperation: false, hasReservation: false, hasTransaction: false }
 test.each([
-  { hasOperation: true },
-  { hasReservation: true },
-  { hasTransaction: true },
-  { status: 'RUNNING' },
-  { phase: 'submit-source-transaction' },
-  { phase: undefined },
-])('blocks an ambiguous or submitted case: %j', (change) => {
-  expect(canRetryValidation({ ...clean, ...change })).toBe(false)
+  { status: 'FAIL', evidence: {}, retry: true },
+  { status: 'RUNNING', evidence: {}, retry: true },
+  { status: 'BLOCKED', evidence: {}, retry: true },
+  { status: undefined, evidence: {}, retry: false },
+  { status: 'PASS', evidence: {}, retry: false },
+  { status: 'FAIL', evidence: { hasOperation: true }, retry: false },
+  { status: 'FAIL', evidence: { hasReservation: true }, retry: false },
+  { status: 'FAIL', evidence: { hasTransaction: true }, retry: false },
+  { status: 'RUNNING', evidence: { hasOperation: true }, retry: false },
+  { status: 'RUNNING', evidence: { hasReservation: true }, retry: false },
+  { status: 'RUNNING', evidence: { hasTransaction: true }, retry: false },
+])('retry $status with evidence $evidence: $retry', ({ status, evidence, retry }) => {
+  expect(canRetryCase({ status, ...clean, ...evidence })).toBe(retry)
 })
 
 test('resumes funding only when every reservation matches a source transaction', () => {
@@ -71,4 +67,35 @@ test.each([
   { status: 'PASS' },
 ])('blocks unsafe ambiguous recovery case %#', (change) => {
   expect(canResumeFunding({ ...ambiguous, ...change })).toBe(false)
+})
+
+const fundedCases = ['base-merchant-gas', 'mppx-relay-payment']
+test.each([
+  { name: 'no reservations', recordedCases: [], reservedCases: [], allowed: true },
+  {
+    name: 'read-only reservations',
+    recordedCases: [],
+    reservedCases: ['OUSD direct GET'],
+    allowed: true,
+  },
+  {
+    name: 'every funded reservation recorded',
+    recordedCases: ['mppx-relay-payment', 'base-merchant-gas'],
+    reservedCases: ['mppx-relay-payment', 'base-merchant-gas'],
+    allowed: true,
+  },
+  {
+    name: 'empty or fresh directory',
+    recordedCases: [],
+    reservedCases: ['OUSD direct GET', 'base-merchant-gas'],
+    allowed: false,
+  },
+  {
+    name: 'unrelated directory with other cases',
+    recordedCases: ['OUSD direct GET'],
+    reservedCases: ['mppx-relay-payment'],
+    allowed: false,
+  },
+])('run directory with $name: $allowed', ({ name: _name, allowed, ...input }) => {
+  expect(canUseRunDirectory({ ...input, fundedCases })).toBe(allowed)
 })

@@ -24,7 +24,8 @@ operation ID first.
 All cross-chain routes require durable atomic operation claims before submission. The store and route
 implementations are trusted application code: keep saved identities immutable and make provider
 status lookup work even when the submission response was lost. A local claim cannot guarantee
-exactly-once effects at an arbitrary provider. Never delete an ambiguous operation to retry it. Use `recover(operationId)` for status-only
+exactly-once effects at an arbitrary provider. Never delete an ambiguous operation to retry it;
+built-in stores release only operations proven unsubmitted. Use `recover(operationId)` for status-only
 reconciliation. Each separate purchase needs a unique persisted operation ID, even for identical terms.
 
 Funding caps are per-operation, asset-denominated maximum debits, including all gas and approval

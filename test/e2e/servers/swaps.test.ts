@@ -12,7 +12,7 @@ import { mppxFetch } from '../../../src/adapters/mppx.js'
 import { x402Fetch } from '../../../src/adapters/x402.js'
 import { PaymentPolicyError } from '../../../src/core/errors.js'
 import { tempoDex } from '../../../src/funders/tempo.js'
-import type { EvmExec } from '../../../src/interfaces/route.js'
+import type { EvmExecuteRequest } from '../../../src/interfaces/evm.js'
 import { withServer } from './runtime.js'
 import { tempoServer } from './tempo-server.js'
 import { x402Server } from './x402-server.js'
@@ -190,7 +190,7 @@ describe('runnable paid servers', () => {
   })
 })
 
-function swapInput(): EvmExec {
+function swapInput(): EvmExecuteRequest {
   return {
     client: baseWallet,
     chainId: base.id,
@@ -198,6 +198,7 @@ function swapInput(): EvmExec {
     tokenIn: { address: source, decimals: 6, currency: 'USD' },
     tokenOut: { address: usdc.addresses[base.id], decimals: 6, currency: 'USD' },
     amountOut: 100_000n,
+    maxSlippageBps: 50,
     maxAmountIn: 100_500n,
     quote: { amountIn: 100_000n },
     deadline: Math.floor(Date.now() / 1_000) + 120,
@@ -250,7 +251,7 @@ describe('Uniswap example executor', () => {
     'rejects %s before writing',
     async (invalid) => {
       const input = swapInput()
-      const modified: EvmExec = {
+      const modified: EvmExecuteRequest = {
         ...input,
         ...(invalid === 'chain' ? { chainId: 1 } : {}),
         ...(invalid === 'input' ? { tokenIn: input.tokenOut } : {}),

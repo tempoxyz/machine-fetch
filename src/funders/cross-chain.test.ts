@@ -1,17 +1,24 @@
 import type { Address } from 'viem'
 import { describe, expect, test, vi } from 'vitest'
-import { fundingState } from '../../test/cross-chain.js'
-import { CrossChainRecoveryError, FundingError, NoRouteError } from '../core/errors.js'
+import { fundingState } from '../../test/fixtures/cross-chain.js'
+import { FundingError, NoRouteError } from '../core/errors.js'
+import type {
+  BoundedCrossChainQuote,
+  CrossChainQuoteBase,
+  CrossChainRequest,
+  CrossChainRoute,
+} from '../interfaces/evm.js'
 import type { FundContext } from '../interfaces/funder.js'
-import type { BoundedCrossChainQuote, BoundedCrossChainRoute } from '../interfaces/operation.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
-import type { CrossChainQuoteBase, CrossChainRequest } from '../interfaces/route.js'
 import { baseUsdc, tempoOusd } from '../presets.js'
 import { crossChainFund } from './cross-chain.js'
+import { CrossChainRecoveryError } from './operation.js'
+
+const signal = new AbortController().signal
 
 const account = '0x0000000000000000000000000000000000000001' as Address
 const ousd = '0x0000000000000000000000000000000000000002' as Address
-const sourceAccount = tempoOusd({ account, asset: ousd })
+const sourceAccount = { ...tempoOusd(account), asset: ousd }
 const destinationAccount = baseUsdc(account)
 const requirement: PaymentRequirement = {
   protocol: 'x402',
@@ -22,13 +29,14 @@ const requirement: PaymentRequirement = {
   amount: 100n,
 }
 const context: FundContext = {
+  signal,
   policy: { sameCurrencyOnly: true, maxSlippageBps: 50, deadlineSeconds: 30 },
 }
 
 function route(
   name: string,
-  overrides: Partial<BoundedCrossChainRoute> = {},
-): BoundedCrossChainRoute {
+  overrides: Partial<CrossChainRoute<BoundedCrossChainQuote>> = {},
+): CrossChainRoute<BoundedCrossChainQuote> {
   return {
     name,
     status: () => ({ status: 'completed' }),
@@ -75,7 +83,7 @@ describe('crossChainFund', () => {
   })
 
   test('returns without quoting when the destination balance is available', async () => {
-    const quote = vi.fn<BoundedCrossChainRoute['quote']>()
+    const quote = vi.fn<CrossChainRoute<BoundedCrossChainQuote>['quote']>()
     const relay = crossChainFund({
       ...fundingState(),
       from: sourceAccount,
@@ -107,13 +115,13 @@ describe('crossChainFund', () => {
           submit,
         }),
       ],
-      id: (key) => `operation:${key}`,
+      operationId: (key) => `operation:${key}`,
       balance: () => balances.shift() ?? 100n,
     })
 
     await expect(relay.prepare(requirement, context)).resolves.toMatchObject({
       funding: {
-        amountIn: 40n,
+        quotedAmountIn: 40n,
         amountOut: 100n,
         reference: 'fill',
         route: 'cheap',
@@ -125,10 +133,26 @@ describe('crossChainFund', () => {
         request: expect.objectContaining({
           amountOut: 100n,
           maxSlippageBps: 50,
-          id: expect.stringContaining('operation:x402:exact'),
+          id: expect.stringContaining('operation:["x402","exact"'),
         }),
       }),
     )
+  })
+
+  test('keeps the operation ID resolver captured at construction', async () => {
+    const options = {
+      ...fundingState(),
+      operationId: () => 'original',
+      from: sourceAccount,
+      to: destinationAccount,
+      routes: [route('relay')],
+      balance: () => 0n,
+    }
+    const relay = crossChainFund(options)
+    options.operationId = () => 'replaced'
+    await expect(relay.prepare(requirement, context)).rejects.toMatchObject({
+      operationId: 'original',
+    })
   })
 
   test('preserves the only relay quote failure', async () => {
@@ -280,6 +304,7 @@ describe('crossChainFund', () => {
     await expect(relay.prepare(requirement, context)).rejects.toThrow('currencies do not match')
     await expect(
       relay.prepare(requirement, {
+        signal,
         policy: { ...context.policy, sameCurrencyOnly: false },
       }),
     ).rejects.toThrow('reconcile operation')
@@ -303,10 +328,11 @@ describe('crossChainFund', () => {
       from: sourceAccount,
       to: destinationAccount,
       routes: [route('relay', { submit: () => new Promise(() => undefined) })],
-      id: () => 'stable-operation',
+      operationId: () => 'stable-operation',
       balance: () => 0n,
     })
     const preparation = relay.prepare(requirement, {
+      signal,
       policy: { ...context.policy, deadlineSeconds: 1 },
     })
     const rejection = expect(preparation).rejects.toThrow('reconcile operation stable-operation')
@@ -385,7 +411,7 @@ describe('crossChainFund', () => {
       from: sourceAccount,
       to: destinationAccount,
       routes: [route('relay', { submit: () => Promise.reject(cause) })],
-      id: () => 'durable-operation',
+      operationId: () => 'durable-operation',
       balance: () => 0n,
     })
 
@@ -403,7 +429,7 @@ describe('crossChainFund', () => {
       from: sourceAccount,
       to: destinationAccount,
       routes: [route('relay')],
-      id: () => 'durable-operation',
+      operationId: () => 'durable-operation',
       balance: () => {
         if (reads++ === 0) return 0n
         throw new Error('RPC unavailable')
@@ -430,7 +456,7 @@ describe('crossChainFund', () => {
       to: destinationAccount,
       routes: [
         route('relay', {
-          submit: (() => result) as BoundedCrossChainRoute['submit'],
+          submit: (() => result) as CrossChainRoute<BoundedCrossChainQuote>['submit'],
         }),
       ],
       balance: () => 0n,
@@ -447,13 +473,38 @@ describe('crossChainFund', () => {
         from: sourceAccount,
         to: destinationAccount,
         routes: [route('relay')],
-        id: () => operationId,
+        operationId: () => operationId,
         balance: () => 0n,
       })
 
       await expect(relay.prepare(requirement, context)).rejects.toThrow('non-empty string')
     },
   )
+
+  test('reports cancellation while quoting as requiring reconciliation', async () => {
+    const controller = new AbortController()
+    const state = fundingState()
+    const relay = crossChainFund({
+      ...state,
+      from: sourceAccount,
+      to: destinationAccount,
+      routes: [
+        route('hung', {
+          quote: () => {
+            controller.abort(new Error('cancelled'))
+            return new Promise(() => undefined)
+          },
+        }),
+      ],
+      balance: () => 0n,
+    })
+    const failure = await Promise.resolve(
+      relay.prepare(requirement, { ...context, signal: controller.signal }),
+    ).catch((error: unknown) => error)
+    // Another worker sharing the ID could have claimed it meanwhile, so the caller must reconcile.
+    expect(failure).toMatchObject({ operationId: 'test-operation', cause: new Error('cancelled') })
+    expect(await state.operations.get('test-operation')).toBeUndefined()
+  })
 
   test('aborts an active route quote at the overall deadline', async () => {
     vi.useFakeTimers()
@@ -475,6 +526,7 @@ describe('crossChainFund', () => {
     })
 
     const preparation = relay.prepare(requirement, {
+      signal,
       policy: { ...context.policy, deadlineSeconds: 1 },
     })
     const rejection = expect(preparation).rejects.toThrow('reconcile operation')
@@ -506,13 +558,13 @@ describe('crossChainFund', () => {
   })
 
   test.each([
-    [{ routes: [] }, 'At least one trusted relay route'],
+    [{ routes: [] }, 'At least one trusted cross-chain route'],
     [{ concurrency: 0 }, 'concurrency must be a positive integer'],
     [{ concurrency: 1.5 }, 'concurrency must be a positive integer'],
     [{ timeoutMs: 0 }, 'timeoutMs must be a positive number'],
     [{ routes: [route('')] }, 'route name must be a non-empty string'],
     [{ routes: [route(1 as unknown as string)] }, 'route name must be a non-empty string'],
-    [{ routes: [route('same'), route('same')] }, 'Duplicate relay route'],
+    [{ routes: [route('same'), route('same')] }, 'Duplicate cross-chain route'],
     [{ from: { ...sourceAccount, chainId: 0 } }, 'chainId must be a positive safe integer'],
     [{ from: { ...sourceAccount, network: 'eip155:1' as const } }, 'network must match chainId'],
     [

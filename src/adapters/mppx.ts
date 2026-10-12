@@ -4,6 +4,7 @@ import { Types as X402 } from 'mppx/x402'
 import { immutableSnapshot } from '../core/immutable.js'
 import { machineFetch } from '../core/machine-fetch.js'
 import { createBeforePayment } from '../core/prepare.js'
+import { isRecord } from '../core/validate.js'
 import type { MaybePromise } from '../interfaces/common.js'
 import type {
   MachineFetch,
@@ -11,6 +12,7 @@ import type {
   PaymentClient,
   PaymentRequirement,
 } from '../interfaces/payment.js'
+import { requestSignal, x402PaymentRequirement } from './shared.js'
 
 /** Mppx CLI payment-extension contract. */
 export type MppxExtension = Readonly<{
@@ -69,9 +71,9 @@ export function mppxFetch<
   const { funders, onEvent, policy, ...mppx } = options
   return machineFetch({
     client: createMppxPayment(mppx),
-    ...(funders ? { funders } : {}),
-    ...(onEvent ? { onEvent } : {}),
-    ...(policy ? { policy } : {}),
+    funders,
+    onEvent,
+    policy,
   })
 }
 
@@ -100,7 +102,7 @@ export function extension(options: MppxExtensionOptions = {}): MppxExtension {
   const beforePayment = createBeforePayment(machineFetchOptions)
   return Object.freeze({
     async preparePayment({ challenge, credentialContext, signal }) {
-      const prepared = await beforePayment(mppxRequirement(challenge), signal ? { signal } : {})
+      const prepared = await beforePayment(mppxRequirement(challenge), { signal })
       if (!prepared || !Object.hasOwn(prepared, 'context')) return
       if (credentialContext === undefined)
         return Object.freeze({ credentialContext: prepared.context })
@@ -132,20 +134,14 @@ function createMppxPayment<
           polyfill: false,
           async onChallenge(challenge, { createCredential }) {
             signal?.throwIfAborted()
-            const prepared = await beforePayment(
-              mppxRequirement(challenge),
-              signal ? { signal } : {},
-            )
+            const prepared = await beforePayment(mppxRequirement(challenge), { signal })
             signal?.throwIfAborted()
             return createCredential(prepared?.context as never)
           },
         })
       const wrapped = wrap()
       const fetch: typeof globalThis.fetch = (input, init) => {
-        const signal =
-          init?.signal === null
-            ? undefined
-            : (init?.signal ?? (input instanceof Request ? input.signal : undefined))
+        const signal = requestSignal(input, init)
         signal?.throwIfAborted()
         return (signal ? wrap(signal) : wrapped).fetch(input, init)
       }
@@ -193,18 +189,9 @@ export function mppxRequirement(challenge: Challenge.Challenge): PaymentRequirem
 
 function normalizeX402Challenge(challenge: Challenge.Challenge): PaymentRequirement {
   const request = X402.PaymentRequirementsSchema.parse(challenge.request)
-  const resource = recordField(challenge.request, 'resource')
-  return immutableSnapshot({
-    protocol: 'x402',
-    method: request.scheme,
-    intent: X402.exactIntent,
-    network: request.network,
-    asset: request.asset,
-    amount: BigInt(request.amount),
-    recipient: request.payTo,
-    resource: stringField(resource ?? {}, 'url') ?? challenge.realm,
-    metadata: { challengeMeta: challenge.meta, request: challenge.request },
-  })
+  const resource = stringField(recordField(challenge.request, 'resource') ?? {}, 'url')
+  // Mppx translates only x402 v2 challenges.
+  return immutableSnapshot(x402PaymentRequirement(request, resource ?? challenge.realm, 2))
 }
 
 function stringField(value: Readonly<Record<string, unknown>>, key: string): string | undefined {
@@ -220,13 +207,7 @@ function recordField(
   key: string,
 ): Readonly<Record<string, unknown>> | undefined {
   const field = value[key]
-  return field !== null && typeof field === 'object' && !Array.isArray(field)
-    ? (field as Readonly<Record<string, unknown>>)
-    : undefined
-}
-
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
+  return isRecord(field) ? field : undefined
 }
 
 function networkFromChainId(value: unknown): string | undefined {

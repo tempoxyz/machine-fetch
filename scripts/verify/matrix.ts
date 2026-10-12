@@ -1,3 +1,5 @@
+import type { ChainId } from './chains.js'
+
 /** One executable verification case and its prerequisites. Shared resources block on ambiguity. */
 export type MatrixCase = {
   id: string
@@ -7,7 +9,7 @@ export type MatrixCase = {
   always?: boolean
   stages?: string[]
   resources?: string[]
-  quote?: { from: 4217 | 8453 | 1; to: 4217 | 8453 | 1; amount: string; depositAddress: boolean }
+  quote?: { from: ChainId; to: ChainId; amount: string; depositAddress: boolean }
 }
 /** Durable case outcome. Attempts survive retries; completed cases are not executed again. */
 export type MatrixResult = {

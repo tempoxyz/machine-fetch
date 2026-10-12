@@ -1,17 +1,37 @@
-/** Allows a validation-only retry when no durable evidence of submission or spending exists. */
-export function canRetryValidation(input: {
+/**
+ * Allows rerunning an unfinished case only when it left no durable evidence of spending. Every
+ * signature is preceded by a persisted ledger reservation and every funding submission by a
+ * claimed operation, so a case without either (or a source transaction) never signed anything.
+ * This holds for any failed phase and for a crashed RUNNING case.
+ */
+export function canRetryCase(input: {
   status: string | undefined
-  phase?: unknown
   hasOperation: boolean
   hasReservation: boolean
   hasTransaction: boolean
 }) {
   return (
-    input.status === 'FAIL' &&
-    input.phase === 'validate-quote' &&
+    input.status !== undefined &&
+    input.status !== 'PASS' &&
     !input.hasOperation &&
     !input.hasReservation &&
     !input.hasTransaction
+  )
+}
+
+/**
+ * Allows a run directory only if it records every funded Relay case that holds a ledger
+ * reservation. Cases are recorded as RUNNING before they reserve, so any other directory, including
+ * an empty or unrelated one, lacks the operations and results that guard reconciliation and could
+ * fund those cases again.
+ */
+export function canUseRunDirectory(input: {
+  recordedCases: readonly string[]
+  reservedCases: readonly string[]
+  fundedCases: readonly string[]
+}) {
+  return input.reservedCases.every(
+    (id) => !input.fundedCases.includes(id) || input.recordedCases.includes(id),
   )
 }
 

@@ -1,19 +1,21 @@
 import type { Address } from 'viem'
 import { defineToken } from 'viem/tokens'
 import { describe, expect, test, vi } from 'vitest'
-import { fundingState } from '../../test/cross-chain.js'
+import { fundingState } from '../../test/fixtures/cross-chain.js'
 import { crossChainFund } from '../funders/cross-chain.js'
 
 import { evmFund } from '../funders/evm.js'
-import type { EvmClient } from '../interfaces/evm.js'
-import type { FundContext } from '../interfaces/funder.js'
 import type {
   CrossChainOperation,
   CrossChainOperationStore,
+  CrossChainRequest,
   EstimatedCrossChainQuote,
-} from '../interfaces/operation.js'
+  EvmClient,
+  EvmExecuteRequest,
+  EvmQuoteRequest,
+} from '../interfaces/evm.js'
+import type { FundContext } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
-import type { CrossChainRequest, EvmExec, EvmQuoteRequest } from '../interfaces/route.js'
 import { baseUsdc, tempoOusd } from '../presets.js'
 import {
   type PrivyAction,
@@ -23,6 +25,8 @@ import {
   privyRoute,
   privySwap,
 } from './privy.js'
+
+const signal = new AbortController().signal
 
 const walletAddress = '0x0000000000000000000000000000000000000001' as Address
 const inputAddress = '0x0000000000000000000000000000000000000002' as Address
@@ -78,7 +82,7 @@ function mockPrivy(
 }
 
 function swap(client: PrivyClient, overrides: Partial<Omit<PrivySwapOptions, 'client'>> = {}) {
-  return privySwap({ client, wallet, id: () => 'operation-id', ...overrides })
+  return privySwap({ client, wallet, operationId: () => 'operation-id', ...overrides })
 }
 
 function quoteRequest(overrides: Partial<EvmQuoteRequest> = {}): EvmQuoteRequest {
@@ -87,6 +91,7 @@ function quoteRequest(overrides: Partial<EvmQuoteRequest> = {}): EvmQuoteRequest
     chainId: 8453,
     client: {} as EvmClient,
     deadline: Math.floor(Date.now() / 1_000) + 30,
+    maxSlippageBps: 100,
     signal: new AbortController().signal,
     tokenIn: { address: inputAddress, decimals: 6 },
     tokenOut: { address: outputAddress, decimals: 6 },
@@ -94,7 +99,7 @@ function quoteRequest(overrides: Partial<EvmQuoteRequest> = {}): EvmQuoteRequest
   }
 }
 
-function execRequest(overrides: Partial<EvmExec> = {}): EvmExec {
+function execRequest(overrides: Partial<EvmExecuteRequest> = {}): EvmExecuteRequest {
   const request = quoteRequest()
   const { deadline: _deadline, signal: _signal, ...quoted } = request
   return {
@@ -109,7 +114,7 @@ function execRequest(overrides: Partial<EvmExec> = {}): EvmExec {
 }
 
 function relayRequest(overrides: Partial<CrossChainRequest> = {}): CrossChainRequest {
-  const from = tempoOusd({ account: walletAddress, asset: inputAddress })
+  const from = { ...tempoOusd(walletAddress), asset: inputAddress }
   const to = baseUsdc(walletAddress)
   return {
     amountOut: 100n,
@@ -157,8 +162,8 @@ describe('privySwap', () => {
       amount: 100n,
     }
 
-    await expect(funder.prepare(requirement, { policy })).resolves.toMatchObject({
-      funding: { amountIn: 52n, estimatedAmountIn: 50n, reference: 'action-id' },
+    await expect(funder.prepare(requirement, { signal, policy })).resolves.toMatchObject({
+      funding: { amountIn: 52n, quotedAmountIn: 50n, reference: 'action-id' },
     })
     expect(privy.quote).toHaveBeenCalledWith(
       wallet.id,
@@ -222,7 +227,7 @@ describe('privySwap', () => {
       privySwap({
         client: privy.client,
         wallet: invalidWallet,
-        id: () => 'operation-id',
+        operationId: () => 'operation-id',
         ...(pollIntervalMs === undefined ? {} : { pollIntervalMs }),
       }),
     ).toThrow()
@@ -241,7 +246,7 @@ describe('privySwap', () => {
     'rejects an invalid operation ID: %s',
     async (operationId) => {
       const privy = mockPrivy()
-      const route = swap(privy.client, { id: () => operationId })
+      const route = swap(privy.client, { operationId: () => operationId })
       await expect(route.execute(execRequest())).rejects.toThrow(
         'operation ID must be a non-empty string',
       )
@@ -328,7 +333,7 @@ describe('privySwap', () => {
 
 describe('privyRoute', () => {
   test('persists the action ID and reports estimated and actual cross-chain spend', async () => {
-    const from = tempoOusd({ account: walletAddress, asset: inputAddress })
+    const from = { ...tempoOusd(walletAddress), asset: inputAddress }
     const to = baseUsdc(walletAddress)
     const privy = mockPrivy({
       quote: quote({
@@ -353,7 +358,7 @@ describe('privyRoute', () => {
       })
     })
     const entries = new Map<string, CrossChainOperation>()
-    const operations: CrossChainOperationStore<CrossChainOperation> = {
+    const operations: CrossChainOperationStore = {
       get: (id) => entries.get(id),
       claim: (operation) => {
         if (entries.has(operation.id)) return false
@@ -371,7 +376,7 @@ describe('privyRoute', () => {
       to,
       routes: [route],
       balance: () => balance,
-      id: () => 'operation-id',
+      operationId: () => 'operation-id',
       operations,
       pollIntervalMs: 1,
     })
@@ -384,8 +389,8 @@ describe('privyRoute', () => {
       amount: 100n,
     }
 
-    await expect(funder.prepare(requirement, { policy })).resolves.toMatchObject({
-      funding: { amountIn: 52n, estimatedAmountIn: 50n, reference: 'action-id' },
+    await expect(funder.prepare(requirement, { signal, policy })).resolves.toMatchObject({
+      funding: { amountIn: 52n, quotedAmountIn: 50n, reference: 'action-id' },
     })
     expect(entries.get('operation-id')?.reference).toBe('action-id')
     expect(privy.execute).toHaveBeenCalledWith(
@@ -403,18 +408,19 @@ describe('privyRoute', () => {
         to,
         routes: [route],
         balance: () => 0n,
-        id: () => 'strict-operation',
+        operationId: () => 'strict-operation',
         operations,
       }).prepare(requirement, {
+        signal,
         policy: {
           ...policy,
           maxFundingSpend: [{ network: from.network, asset: from.asset, amount: 1_000n }],
         },
       }),
-    ).rejects.toThrow('No trusted relay')
+    ).rejects.toThrow('No trusted cross-chain route')
 
-    await expect(funder.prepare(requirement, { policy })).resolves.toMatchObject({
-      funding: { estimatedAmountIn: 50n },
+    await expect(funder.prepare(requirement, { signal, policy })).resolves.toMatchObject({
+      funding: { quotedAmountIn: 50n },
     })
   })
 

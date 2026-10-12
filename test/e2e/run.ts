@@ -4,9 +4,8 @@ import type { Address } from 'viem'
 import { Actions, Addresses } from 'viem/tempo'
 import { run as crossChain } from '../../examples/cross-chain-swap/client.js'
 import { run as swap } from '../../examples/swap-and-pay/client.js'
-import { run as limits } from '../../examples/swap-with-limits/client.js'
 import { run as x402 } from '../../examples/swap-x402/client.js'
-import { fundingState } from '../cross-chain.js'
+import { fundingState } from '../fixtures/cross-chain.js'
 import { inventoryRelay } from './relay.js'
 import { failed, printResponse, withServer } from './servers/runtime.js'
 import { tempoServer } from './servers/tempo-server.js'
@@ -22,7 +21,7 @@ await runLocal(async (local) => {
       await payTempo(swap)
     },
     async 'swap-with-limits'() {
-      await payTempo(limits, true)
+      await payTempo(swap, true)
     },
     async 'swap-x402'() {
       const before = await local.balance(local.source, local.payer.address)

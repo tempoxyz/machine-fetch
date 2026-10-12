@@ -3,11 +3,12 @@ import { readContract } from 'viem/actions'
 import { defineToken, type Token } from 'viem/tokens'
 import { describe, expect, test, vi } from 'vitest'
 import { FundingError, InsufficientFundsError, NoRouteError } from '../core/errors.js'
-import type { EvmClient } from '../interfaces/evm.js'
+import type { EvmClient, EvmRoute } from '../interfaces/evm.js'
 import type { FundContext } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
-import type { EvmRoute } from '../interfaces/route.js'
 import { evmFund, evmRoute } from './evm.js'
+
+const signal = new AbortController().signal
 
 const targetAddress = '0x0000000000000000000000000000000000000001' as Address
 const usdcAddress = '0x0000000000000000000000000000000000000002' as Address
@@ -59,9 +60,11 @@ const requirement: PaymentRequirement = {
   amount: 100n,
 }
 const context: FundContext = {
+  signal,
   policy: { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineSeconds: 30 },
 }
 const crossCurrencyContext: FundContext = {
+  signal,
   policy: { ...context.policy, sameCurrencyOnly: false },
 }
 
@@ -113,7 +116,7 @@ test('cancels EVM quotes before submission and rejects unsupported funding budge
   ).rejects.toThrow('cancelled')
   expect(execute).not.toHaveBeenCalled()
   await expect(
-    funder.prepare(requirement, { policy: { ...context.policy, maxFundingSpend: [] } }),
+    funder.prepare(requirement, { signal, policy: { ...context.policy, maxFundingSpend: [] } }),
   ).rejects.toThrow('does not support')
 })
 
@@ -127,6 +130,76 @@ function route(overrides: Partial<EvmRoute> = {}): EvmRoute {
 }
 
 describe('evmFund', () => {
+  test.each([
+    [eurc, usdc, tokenWithoutCurrency],
+    [tokenWithoutCurrency, eurc, usdc],
+    [usdc, tokenWithoutCurrency, eurc],
+  ])('ranks cross-currency candidates independently of input order', async (...inputs) => {
+    let funded = false
+    const execute = () => {
+      funded = true
+      return undefined
+    }
+    const amounts = new Map([
+      [usdcAddress, 50n],
+      [eurcAddress, 10n],
+      [tokenWithoutCurrencyAddress, 5n],
+    ])
+    const funder = evmFund({
+      outputs: [target],
+      inputs,
+      client: () => client,
+      balance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1000n),
+      routes: [
+        route({
+          quote: ({ tokenIn }) => ({ amountIn: amounts.get(tokenIn.address) ?? 0n }),
+          execute,
+        }),
+      ],
+    })
+    await expect(funder.prepare(requirement, crossCurrencyContext)).resolves.toMatchObject({
+      funding: { assetIn: usdcAddress, quotedAmountIn: 50n },
+    })
+  })
+
+  test('fails when a source balance cannot be read', async () => {
+    const error = new Error('rpc down')
+    const quote = vi.fn()
+    const funder = evmFund({
+      outputs: [target],
+      inputs: [usdc, dai],
+      client: () => client,
+      balance: ({ token }) => {
+        if (token.address === daiAddress) throw error
+        return token.address === targetAddress ? 0n : 1000n
+      },
+      routes: [route({ quote })],
+    })
+    await expect(funder.prepare(requirement, context)).rejects.toBe(error)
+    expect(quote).not.toHaveBeenCalled()
+  })
+
+  test('orders non-target currencies deterministically by code', async () => {
+    let funded = false
+    const funder = evmFund({
+      outputs: [target],
+      inputs: [eurc, tokenWithoutCurrency],
+      client: () => client,
+      balance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1000n),
+      routes: [
+        route({
+          quote: ({ tokenIn }) => ({ amountIn: tokenIn.address === eurcAddress ? 5n : 10n }),
+          execute: () => {
+            funded = true
+          },
+        }),
+      ],
+    })
+    await expect(funder.prepare(requirement, crossCurrencyContext)).resolves.toMatchObject({
+      funding: { assetIn: tokenWithoutCurrencyAddress },
+    })
+  })
+
   test('enriches payment metadata from Viem tokens', async () => {
     const source = evmFund({
       outputs: [target],
@@ -352,9 +425,10 @@ describe('evmFund', () => {
     })
 
     const preparation = source.prepare(requirement, {
+      signal,
       policy: { ...context.policy, deadlineSeconds: 1 },
     })
-    const rejection = expect(preparation).rejects.toThrow(NoRouteError)
+    const rejection = expect(preparation).rejects.toThrow('deadline expired before route execution')
     await vi.advanceTimersByTimeAsync(1_000)
 
     await rejection
@@ -696,6 +770,7 @@ describe('evmFund', () => {
     })
 
     await source.prepare(requirement, {
+      signal,
       policy: { ...context.policy, deadlineSeconds: 60, maxSlippageBps: 500 },
     })
 

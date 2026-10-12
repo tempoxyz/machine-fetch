@@ -14,7 +14,7 @@ export const baseUsdc = '0x036CbD53842c5426634e7929541eC2318f3dCF7e'
 
 /** Test accounts used by the inventory relay. */
 export type RelayOptions = Readonly<{
-  id: CrossChainFundOptions['id']
+  operationId: CrossChainFundOptions['operationId']
   operations: CrossChainFundOptions['operations']
   facilitator?: string | undefined
   payerPrivateKey: Hex
@@ -141,7 +141,7 @@ export function relay(options: RelayOptions) {
   })
 
   return crossChainFund({
-    id: options.id,
+    operationId: options.operationId,
     operations: options.operations,
     from: Object.freeze({
       account: payer.address,

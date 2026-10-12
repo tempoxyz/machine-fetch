@@ -2,7 +2,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { storedOperation as operation } from '../../test/store.js'
+import { storedOperation as operation } from '../../test/fixtures/store.js'
+import { OperationStoreError } from '../core/errors.js'
 import { fileStore } from './file.js'
 import { localStorageStore } from './local-storage.js'
 import { memoryStore } from './memory.js'
@@ -20,6 +21,9 @@ function browser() {
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => {
       values.set(key, value)
+    },
+    removeItem: (key: string) => {
+      values.delete(key)
     },
   }
   const tails = new Map<string, Promise<unknown>>()
@@ -102,6 +106,22 @@ describe.each([
       Promise.resolve().then(() => store.setReference(operation.id, ' ')),
     ).rejects.toThrow('empty')
   })
+  test('releases only unsubmitted operations so their IDs can be claimed again', async () => {
+    const open = create()
+    const store = open()
+    await store.claim(operation)
+    await open().release?.(operation.id)
+    expect(await store.get(operation.id)).toBeUndefined()
+    expect(await store.claim(operation)).toBe(true)
+    await store.setReference(operation.id, 'transaction')
+    await expect(Promise.resolve().then(() => open().release?.(operation.id))).rejects.toThrow(
+      OperationStoreError,
+    )
+    expect(await store.get(operation.id)).toEqual({ ...operation, reference: 'transaction' })
+    await expect(Promise.resolve().then(() => store.release?.('missing'))).rejects.toThrow(
+      'Unknown',
+    )
+  })
   test('conflicting concurrent references never overwrite the winner', async () => {
     const open = create()
     await open().claim(operation)
@@ -150,13 +170,16 @@ test('browser storage failures stop claims and preserve existing state on refere
   write.mockImplementationOnce(() => {
     throw new Error('Quota exceeded')
   })
-  await expect(store.claim(operation)).rejects.toThrow('Quota')
+  await expect(store.claim(operation)).rejects.toMatchObject({
+    name: 'OperationStoreError',
+    cause: new Error('Quota exceeded'),
+  })
   expect(await store.get(operation.id)).toBeUndefined()
   await store.claim(operation)
   write.mockImplementationOnce(() => {
     throw new Error('Quota exceeded')
   })
-  await expect(store.setReference(operation.id, 'tx')).rejects.toThrow('Quota')
+  await expect(store.setReference(operation.id, 'tx')).rejects.toThrow(OperationStoreError)
   expect(await store.get(operation.id)).toEqual(operation)
 })
 
@@ -164,7 +187,10 @@ test('browser corruption is never interpreted as a missing record', async () => 
   const options = browser()
   options.values.set(JSON.stringify(['machine-fetch:operations', operation.id]), '{broken')
   const store = localStorageStore(options)
-  expect(() => store.get(operation.id)).toThrow()
+  await expect(store.get(operation.id)).rejects.toMatchObject({
+    name: 'OperationStoreError',
+    cause: expect.any(SyntaxError),
+  })
   expect(await store.claim(operation)).toBe(false)
   await expect(store.setReference(operation.id, 'tx')).rejects.toThrow()
 })

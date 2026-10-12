@@ -1,10 +1,10 @@
-import type { CrossChainOperation, CrossChainOperationStore } from '../interfaces/operation.js'
-import { checkReference } from './serialization.js'
+import type { CrossChainOperation, CrossChainOperationStore } from '../interfaces/cross-chain.js'
+import { checkReference, checkRelease, guardStore } from './serialization.js'
 
 /** Creates isolated process-local state for tests and demos; it does not survive a restart. */
 export function memoryStore(): CrossChainOperationStore {
   const operations = new Map<string, CrossChainOperation>()
-  return {
+  return guardStore({
     get(id) {
       return structuredClone(operations.get(id))
     },
@@ -18,5 +18,9 @@ export function memoryStore(): CrossChainOperationStore {
       checkReference(operation, reference)
       operations.set(id, { ...operation, reference })
     },
-  }
+    release(id) {
+      checkRelease(operations.get(id))
+      operations.delete(id)
+    },
+  })
 }

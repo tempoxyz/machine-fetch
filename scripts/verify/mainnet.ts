@@ -1,15 +1,6 @@
 import assert from 'node:assert/strict'
-import {
-  appendFileSync,
-  closeSync,
-  existsSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs'
-import { dirname, join } from 'node:path'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { x402Client } from '@x402/core/client'
 import { ExactEvmScheme } from '@x402/evm/exact/client'
@@ -27,6 +18,7 @@ import {
   decodeFunctionData,
   erc20Abi,
   fallback,
+  formatUnits,
   type Hex,
   http,
   type PrivateKeyAccount,
@@ -34,9 +26,17 @@ import {
   zeroAddress,
 } from 'viem'
 import { prepareTransactionRequest, sendTransaction, waitForTransactionReceipt } from 'viem/actions'
-import { base, mainnet, tempo } from 'viem/chains'
 import { withServer } from '../../test/e2e/servers/runtime.js'
 import { x402Server } from '../../test/e2e/servers/x402-server.js'
+import { type ChainId, chainIds, chains, isChainId } from './chains.js'
+import {
+  assertCapacity,
+  ledgerFileName,
+  loadLedger,
+  nativeFeeMicroUsd,
+  reserveDebit,
+  tempoFeeMicroUsd,
+} from './ledger.js'
 import {
   type MatrixCase,
   type MatrixReport,
@@ -45,22 +45,88 @@ import {
   selectCases,
 } from './matrix.js'
 import { errorSummary } from './relay-diagnostics.js'
-import { canResumeFunding, canRetryValidation } from './relay-retry.js'
+import { canResumeFunding, canRetryCase, canUseRunDirectory } from './relay-retry.js'
 import { quoteRejection, readSettledBalance } from './relay-rpc.js'
 import { authorizationEvents, verifySettlement } from './relay-settlement.js'
 import { relayCalls } from './relay-validation.js'
+import { runLockFileName, withRunLock } from './run-state.js'
 import { read, save, stringify } from './store.js'
 import { loadAccount, type WalletRecord } from './wallets.js'
+
+const baseUsdc = chains[8453].usdc
+
+// Real-money amounts and caps, in micro-USD unless noted.
+const paymentAmount = 10_000n // Base USDC per paid request ($0.01).
+const roundtripOutbound = 50_000n // OUSD bridged Tempo to Base.
+const roundtripReturn = 10_000n // OUSD bridged back Base to Tempo.
+const baseGasTopup = 1_000_000_000_000n // Wei of Base gas per gas top-up.
+const maxSourceDebit = 250_000n // Source token per Relay route.
+const maxTempoGasPerCall = 2_000n
+const maxEvmGasPerCall = 250_000n // Payer's whole native balance at the fixed ETH valuation.
+const maxMerchantGas = 20_000n // Merchant's whole native balance at the fixed ETH valuation.
+const tempoFeeAllowance = 4_000n // Fee declared to the funder for a Tempo-origin quote.
+const quoteValiditySeconds = 25 // Tempo source-transaction and accepted-quote expiry.
+const receiptTimeoutMs = 60_000
+const logPageBlocks = 500n // Base's public RPC limits eth_getLogs to 500 blocks per request.
+const quoteAmounts = ['10000', '50000'] // Exact outputs allowed for read-only quote cases.
+const policy = { maxPayment: paymentAmount, maxSlippageBps: 50, deadlineSeconds: 120 }
+
+const bytes32 = /^0x[0-9a-fA-F]{64}$/
+const defaultRunDir = 'relay'
+
+function loadMatrix() {
+  const matrix = JSON.parse(
+    readFileSync(fileURLToPath(new URL('./relay-matrix.json', import.meta.url)), 'utf8'),
+  ) as { version: number; cases: MatrixCase[] }
+  assert.equal(matrix.version, 1)
+  return matrix
+}
+
+/** Runner phase recorded with every event and failed case. */
+type Phase =
+  | 'initializing'
+  | 'check-existing-case'
+  | 'recover-settled-payment'
+  | 'start'
+  | 'validate-quote'
+  | 'prepare-source-transaction'
+  | 'submit-source-transaction'
+  | 'wait-source-receipt'
+  | 'poll-relay-status'
+  | 'verify-destination-receipt'
+  | 'verify-topup-balance'
+  | 'paid-fetch'
+  | 'authorize-payment'
+  | 'verify-paid-http-response'
+  | 'verify-merchant-balance'
+  | 'verify-payment-events'
+  | 'load-chain-metadata'
+  | `verify-chain-${ChainId}`
+  | 'read-only-quote'
+  | 'matrix-scheduling'
+  | 'matrix-case-start'
 
 /** Runs the opt-in funded verification suite; importing this module has no side effects. */
 export async function verify() {
   const registryFile = process.env.WALLET_REGISTRY
   assert(registryFile, 'WALLET_REGISTRY required')
   const root = dirname(registryFile)
-  const lockPath = join(root, 'mainnet-run.lock')
-  const lock = openSync(lockPath, 'wx', 0o600)
-  try {
-    const runDir = join(root, 'relay-2026-10-07')
+  await withRunLock(join(root, runLockFileName), async () => {
+    const runDir = resolve(root, process.env.RELAY_RUN_DIR || defaultRunDir)
+    const ledgerFile = join(root, ledgerFileName)
+    const ledger = loadLedger(ledgerFile, process.env.MAX_TOTAL_MICROUSD)
+    const matrix = loadMatrix()
+    const stateFile = join(runDir, 'results.json')
+    assert(
+      canUseRunDirectory({
+        recordedCases: existsSync(stateFile)
+          ? Object.keys(read<Record<string, unknown>>(stateFile))
+          : [],
+        reservedCases: ledger.reservations.map((entry) => entry.case),
+        fundedCases: matrix.cases.filter((entry) => !entry.readOnly).map(({ id }) => id),
+      }),
+      'Relay reservations exist; set RELAY_RUN_DIR to their run directory',
+    )
     mkdirSync(runDir, { recursive: true, mode: 0o700 })
     const registry = read<{ wallets: WalletRecord[] }>(registryFile)
     const record = (role: string) => {
@@ -72,37 +138,26 @@ export async function verify() {
     const merchant = record('merchant')
     const payerKey = loadAccount(payer)
     const merchantKey = loadAccount(merchant)
-    const ousd = {
-      4217: '0x20c0000000000000000000006a37da5c996874be',
-      8453: '0xb2000000000000000000002feb517dfec7415344',
-      1: '0x9f6f3991d525015a6f8caf062c83b62fd3ac4436',
-    } as const
-    const baseUsdc = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913' as const
-    const networks = { 4217: tempo.extend({ feeToken: ousd[4217] }), 8453: base, 1: mainnet }
-    type ChainId = keyof typeof networks
-    const rpc = {
-      4217: 'https://rpc.tempo.xyz',
-      8453: 'https://mainnet.base.org',
-      1: 'https://ethereum.publicnode.com',
-    }
-    const publicClient = (id: ChainId) =>
-      createPublicClient({
-        chain: networks[id],
+    const publicClient = (id: number) => {
+      assert(isChainId(id), 'Unregistered chain')
+      return createPublicClient({
+        chain: chains[id].chain,
         transport:
           id === 8453
             ? fallback(
                 [
-                  http(process.env.BASE_READ_RPC_URL ?? rpc[id], { retryCount: 1 }),
-                  http('https://base-rpc.publicnode.com', { retryCount: 1 }),
+                  http(process.env.BASE_READ_RPC_URL ?? chains[id].rpc, { retryCount: 1 }),
+                  http(chains[id].fallbackRpc, { retryCount: 1 }),
                 ],
                 { shouldThrow: () => false },
               )
-            : http(rpc[id]),
+            : http(chains[id].rpc),
         pollingInterval: 1_000,
       })
+    }
     const asset = (
       chainId: ChainId,
-      token: Address = ousd[chainId],
+      token: Address = chains[chainId].ousd,
       address: Address = payer.address,
     ): EvmAccount => ({
       account: address,
@@ -116,7 +171,7 @@ export async function verify() {
     const balanceKey = (account: EvmAccount) =>
       `${account.chainId}:${account.asset.toLowerCase()}:${account.account.toLowerCase()}`
     async function balance(account: EvmAccount) {
-      const client = publicClient(account.chainId as ChainId)
+      const client = publicClient(account.chainId)
       const readBalance = (blockNumber?: bigint) =>
         account.asset === zeroAddress
           ? client.getBalance({
@@ -141,19 +196,9 @@ export async function verify() {
           })
     }
 
-    type Ledger = {
-      limit: string
-      reservations: { id: number; case: string; maximumDebit: string }[]
-    }
-    const ledgerFile = join(root, 'mainnet-ledger.json')
-    const ledger = read<Ledger>(ledgerFile)
-    const totalLimit = BigInt(process.env.MAX_TOTAL_MICROUSD ?? ledger.limit)
-    assert(totalLimit > 0n && totalLimit <= 4_990_000n, 'Total limit must be at most $4.99')
-    ledger.limit = totalLimit.toString()
-    let phase = 'initializing'
+    let phase: Phase = 'initializing'
     let activeCase = ''
     let trackingWork = false
-    const stateFile = join(runDir, 'results.json')
     type CaseResult = { status: string; [key: string]: unknown }
     const state = existsSync(stateFile) ? read<Record<string, CaseResult>>(stateFile) : {}
     const matrixReportFile = join(runDir, 'matrix-results.json')
@@ -183,40 +228,21 @@ export async function verify() {
     const statuses = new Map<string, string>()
     const resumeOnlyCases = new Set<string>()
 
-    function checkBudget(amount: bigint) {
-      assert(amount >= 0n)
-      const total = ledger.reservations.reduce((sum, entry) => sum + BigInt(entry.maximumDebit), 0n)
-      assert(total + amount <= totalLimit, 'BUDGET_EXHAUSTED')
-    }
     function reserve(amount: bigint) {
-      checkBudget(amount)
-      ledger.reservations.push({
-        id: ledger.reservations.length + 1,
-        case: activeCase,
-        maximumDebit: amount.toString(),
-      })
-      save(ledgerFile, ledger)
-      const reserved = ledger.reservations.reduce(
-        (sum, entry) => sum + BigInt(entry.maximumDebit),
-        0n,
-      )
+      const reserved = reserveDebit(ledgerFile, ledger, activeCase, amount)
       log('budget.reserved', {
         debitMicroUsd: amount.toString(),
         reservedMicroUsd: reserved.toString(),
-        remainingMicroUsd: (totalLimit - reserved).toString(),
+        remainingMicroUsd: (BigInt(ledger.limit) - reserved).toString(),
       })
     }
-    const ceil = (value: bigint, divisor: bigint) => (value + divisor - 1n) / divisor
-    // A deliberately conservative native-gas valuation: $10,000/ETH. Full native balance
-    // bounds Base execution and L1 data fees together; no concurrent funding is permitted.
-    async function feeBound(chain: ChainId, address: Address) {
-      if (chain === 4217) return 4_000n
-      const native = await publicClient(chain).getBalance({ address })
-      return ceil(native * 10_000_000_000n, 10n ** 18n)
+    async function feeBound(chain: number, address: Address) {
+      if (chain === 4217) return tempoFeeAllowance
+      return nativeFeeMicroUsd(await publicClient(chain).getBalance({ address }))
     }
-    let chains: { id: number; protocol?: { v2?: { depository?: Address } } }[] = []
+    let relayChains: { id: number; protocol?: { v2?: { depository?: Address } } }[] = []
     function depository(chainId: number) {
-      const value = chains.find((chain) => chain.id === chainId)?.protocol?.v2?.depository
+      const value = relayChains.find((chain) => chain.id === chainId)?.protocol?.v2?.depository
       assert(value)
       return value
     }
@@ -229,8 +255,8 @@ export async function verify() {
       log('transaction.preparing', { chainId, inputDebit: inputDebit.toString() })
       const wallet = createWalletClient({
         account: payerKey,
-        chain: networks[chainId],
-        transport: http(rpc[chainId]),
+        chain: chains[chainId].chain,
+        transport: http(chains[chainId].rpc),
       })
       const prepared = await prepareTransactionRequest(
         wallet,
@@ -239,7 +265,7 @@ export async function verify() {
               account: payerKey,
               calls: [call],
               nonceKey: 'expiring',
-              validBefore: Math.floor(Date.now() / 1000) + 25,
+              validBefore: Math.floor(Date.now() / 1000) + quoteValiditySeconds,
             } as never)
           : { account: payerKey, ...call },
       )
@@ -247,8 +273,8 @@ export async function verify() {
       const maxFee = prepared.maxFeePerGas ?? 0n
       assert(gas > 0n && maxFee > 0n)
       const gasUsd =
-        chainId === 4217 ? ceil(gas * maxFee, 10n ** 12n) : await feeBound(chainId, payer.address)
-      assert(gasUsd <= (chainId === 4217 ? 2_000n : 250_000n))
+        chainId === 4217 ? tempoFeeMicroUsd(gas, maxFee) : await feeBound(chainId, payer.address)
+      assert(gasUsd <= (chainId === 4217 ? maxTempoGasPerCall : maxEvmGasPerCall))
       reserve(inputDebit + gasUsd)
       phase = 'submit-source-transaction'
       const hash = await sendTransaction(wallet, { ...prepared, account: payerKey } as never)
@@ -258,7 +284,7 @@ export async function verify() {
       save(path, transactions)
       log('transaction.submitted', { chainId, hash })
       phase = 'wait-source-receipt'
-      const receipt = await waitForTransactionReceipt(wallet, { hash, timeout: 60_000 })
+      const receipt = await waitForTransactionReceipt(wallet, { hash, timeout: receiptTimeoutMs })
       log('transaction.receipt', {
         chainId,
         hash,
@@ -284,18 +310,21 @@ export async function verify() {
           log('stage.passed')
           const gas =
             request.from.chainId === 4217
-              ? 4_000n
-              : await publicClient(request.from.chainId as ChainId).getBalance({
+              ? tempoFeeAllowance
+              : await publicClient(request.from.chainId).getBalance({
                   address: request.from.account,
                 })
           return {
             maxAmountIn: BigInt(quote.details?.currencyIn?.amount ?? '0'),
-            expiresAt: Math.min(request.deadline, Math.floor(Date.now() / 1000) + 25),
+            expiresAt: Math.min(
+              request.deadline,
+              Math.floor(Date.now() / 1000) + quoteValiditySeconds,
+            ),
             fees: [
               {
                 kind: 'gas' as const,
                 network: request.from.network,
-                asset: request.from.chainId === 4217 ? ousd[4217] : zeroAddress,
+                asset: request.from.chainId === 4217 ? chains[4217].ousd : zeroAddress,
                 amount: gas,
                 includedInAmountIn: false,
               },
@@ -314,16 +343,16 @@ export async function verify() {
             useDepositAddress,
           )
           const input = BigInt(quote.details?.currencyIn?.amount ?? '0')
-          assert(input <= 250_000n, 'SOURCE_DEBIT_LIMIT')
+          assert(input <= maxSourceDebit, 'SOURCE_DEBIT_LIMIT')
+          const source = request.from.chainId
+          assert(isChainId(source), 'Unregistered chain')
           const gasPerCall =
-            request.from.chainId === 4217
-              ? 2_000n
-              : await feeBound(request.from.chainId as ChainId, request.from.account)
-          checkBudget(input + gasPerCall * BigInt(calls.length))
+            source === 4217 ? maxTempoGasPerCall : await feeBound(source, request.from.account)
+          assertCapacity(ledger, input + gasPerCall * BigInt(calls.length))
           for (const [index, call] of calls.entries()) {
             request.signal.throwIfAborted()
             await sendCall(
-              request.from.chainId as ChainId,
+              source,
               call,
               index === calls.length - 1 ? BigInt(quote.details?.currencyIn?.amount ?? '0') : 0n,
             )
@@ -366,9 +395,7 @@ export async function verify() {
           }
           save(join(runDir, `${operation.id}-status.json`), {
             status: providerStatus,
-            txHashes: (result.txHashes ?? [])
-              .filter((hash) => /^0x[0-9a-fA-F]{64}$/.test(hash))
-              .slice(0, 20),
+            txHashes: (result.txHashes ?? []).filter((hash) => bytes32.test(hash)).slice(0, 20),
             originChainId: operation.request.from.chainId,
             destinationChainId: operation.request.to.chainId,
           })
@@ -376,11 +403,11 @@ export async function verify() {
             assert(result.txHashes?.length, 'Relay success requires a destination receipt')
             phase = 'verify-destination-receipt'
             for (const hash of result.txHashes ?? []) {
-              assert(/^0x[0-9a-fA-F]{64}$/.test(hash))
+              assert(bytes32.test(hash))
               log('destination.receipt-check', { chainId: operation.request.to.chainId, hash })
               const receipt = await publicClient(
-                operation.request.to.chainId as ChainId,
-              ).waitForTransactionReceipt({ hash, timeout: 60_000 })
+                operation.request.to.chainId,
+              ).waitForTransactionReceipt({ hash, timeout: receiptTimeoutMs })
               log('destination.receipt', {
                 hash,
                 status: receipt.status,
@@ -436,13 +463,12 @@ export async function verify() {
         to,
         routes: [makeRoute(useDepositAddress)],
         balance,
-        id: () => activeCase,
+        operationId: () => activeCase,
         operations,
         timeoutMs: 15_000,
         pollIntervalMs: 1_000,
       })
     }
-    const policy = { maxPayment: 10_000n, maxSlippageBps: 50, deadlineSeconds: 120 }
     type RecordedAuthorization = { case: string; nonce: Hex }
     async function recoverSettlement(name: string, knownHash?: Hex) {
       const authorizations = read<RecordedAuthorization[]>(
@@ -465,8 +491,9 @@ export async function verify() {
         assert(bridgeHash)
         const bridgeReceipt = await client.getTransactionReceipt({ hash: bridgeHash })
         const head = await client.getBlockNumber()
-        for (let from = bridgeReceipt.blockNumber; from <= head; from += 500n) {
-          const to = from + 499n < head ? from + 499n : head
+        for (let from = bridgeReceipt.blockNumber; from <= head; from += logPageBlocks) {
+          const last = from + logPageBlocks - 1n
+          const to = last < head ? last : head
           log('payment.authorization-search', {
             fromBlock: from.toString(),
             toBlock: to.toString(),
@@ -486,7 +513,7 @@ export async function verify() {
           }
         }
       }
-      assert(hash && /^0x[0-9a-fA-F]{64}$/.test(hash), 'Invalid settlement transaction hash')
+      assert(hash && bytes32.test(hash), 'Invalid settlement transaction hash')
       const settlementHash = hash as Hex
       log('payment.settlement-receipt-check', { hash: settlementHash })
       const receipt = await client.getTransactionReceipt({ hash: settlementHash })
@@ -495,10 +522,14 @@ export async function verify() {
         payer: payer.address,
         merchant: merchant.address,
         nonce: authorization.nonce,
-        amount: 10_000n,
+        amount: paymentAmount,
       })
       save(savedFile, { hash: settlementHash, blockNumber: receipt.blockNumber })
-      return { hash: settlementHash, blockNumber: receipt.blockNumber, amount: '10000' }
+      return {
+        hash: settlementHash,
+        blockNumber: receipt.blockNumber,
+        amount: paymentAmount.toString(),
+      }
     }
     async function run(name: string, work: () => Promise<unknown>) {
       if (state[name]?.status === 'PASS') {
@@ -538,36 +569,30 @@ export async function verify() {
       const transactions = existsSync(transactionsFile)
         ? read<{ case: string; inputDebit: bigint; maximumGasUsd: bigint }[]>(transactionsFile)
         : []
-      const retryable =
-        canRetryValidation({
-          status: previous?.status,
-          phase: previous?.phase,
-          hasOperation: existsSync(operationFile(name)),
-          hasReservation: ledger.reservations.some((entry) => entry.case === name),
-          hasTransaction: transactions.some((entry) => entry.case === name),
-        }) ||
-        (Boolean(previous) &&
-          !existsSync(operationFile(name)) &&
-          !ledger.reservations.some((entry) => entry.case === name) &&
-          !transactions.some((entry) => entry.case === name))
+      const hasOperation = existsSync(operationFile(name))
+      const caseReservations = ledger.reservations.filter((entry) => entry.case === name)
+      const caseTransactions = transactions.filter((entry) => entry.case === name)
+      const retryable = canRetryCase({
+        status: previous?.status,
+        hasOperation,
+        hasReservation: caseReservations.length > 0,
+        hasTransaction: caseTransactions.length > 0,
+      })
       let resumed = false
       if (previous && !retryable) {
+        const authorizationsFile = join(runDir, 'payment-authorizations.json')
         const recovery = {
           name,
           status: previous.status,
           phase: previous.phase,
-          hasOperation: existsSync(operationFile(name)),
-          authorizationCount: existsSync(join(runDir, 'payment-authorizations.json'))
-            ? read<RecordedAuthorization[]>(join(runDir, 'payment-authorizations.json')).filter(
+          hasOperation,
+          authorizationCount: existsSync(authorizationsFile)
+            ? read<RecordedAuthorization[]>(authorizationsFile).filter(
                 (entry) => entry.case === name,
               ).length
             : 0,
-          reservationDebits: ledger.reservations
-            .filter((entry) => entry.case === name)
-            .map((entry) => BigInt(entry.maximumDebit)),
-          sourceDebits: transactions
-            .filter((entry) => entry.case === name)
-            .map((entry) => entry.inputDebit + entry.maximumGasUsd),
+          reservationDebits: caseReservations.map((entry) => BigInt(entry.maximumDebit)),
+          sourceDebits: caseTransactions.map((entry) => entry.inputDebit + entry.maximumGasUsd),
         }
         const isTopup = [
           'base-merchant-gas',
@@ -589,11 +614,12 @@ export async function verify() {
         assert('maxAmountIn' in operation.quote && 'fees' in operation.quote)
         const result = await makeRoute().status(
           { ...operation, quote: operation.quote },
-          { signal: AbortSignal.timeout(60_000) },
+          { signal: AbortSignal.timeout(receiptTimeoutMs) },
         )
         assert.equal(result.status, 'completed', 'Existing bridge is not completed')
         const available = await balance(operation.request.to)
-        if (!isTopup) assert(available >= 10_000n, 'Recovered payment balance is insufficient')
+        if (!isTopup)
+          assert(available >= paymentAmount, 'Recovered payment balance is insufficient')
         resumeOnlyCases.add(name)
         resumed = true
         log('case.reconciled', {
@@ -601,10 +627,7 @@ export async function verify() {
           reference: operation.reference ?? operation.quote.reference,
         })
       }
-      assert(
-        !previous || previous.status === 'BLOCKED' || retryable || resumed,
-        'Reconcile a failed live case before retrying it',
-      )
+      assert(!previous || retryable || resumed, 'Reconcile a failed live case before retrying it')
       if (retryable || resumed) {
         const historyFile = join(runDir, 'validation-retry-history.json')
         const history = existsSync(historyFile) ? read<unknown[]>(historyFile) : []
@@ -677,9 +700,9 @@ export async function verify() {
         const decoded = decodeFunctionData({ abi: authorizationAbi, data: tx.data })
         assert.equal(decoded.args[0].toLowerCase(), payer.address.toLowerCase())
         assert.equal(decoded.args[1].toLowerCase(), merchant.address.toLowerCase())
-        assert.equal(decoded.args[2], 10_000n)
+        assert.equal(decoded.args[2], paymentAmount)
         const gas = await feeBound(8453, merchant.address)
-        assert(gas <= 20_000n)
+        assert(gas <= maxMerchantGas)
         reserve(gas)
         return merchantKey.signTransaction(tx, options)
       },
@@ -693,16 +716,16 @@ export async function verify() {
         const message = data.message as { from: string; to: string; value: bigint }
         assert.equal(message.from.toLowerCase(), payer.address.toLowerCase())
         assert.equal(message.to.toLowerCase(), merchant.address.toLowerCase())
-        assert.equal(BigInt(message.value), 10_000n)
+        assert.equal(BigInt(message.value), paymentAmount)
         phase = 'authorize-payment'
-        log('payment.authorizing', { amount: '10000', chainId: 8453 })
-        reserve(10_000n)
+        log('payment.authorizing', { amount: paymentAmount.toString(), chainId: 8453 })
+        reserve(paymentAmount)
         const authorization = data.message as {
           nonce: Hex
           validAfter: bigint
           validBefore: bigint
         }
-        assert(/^0x[0-9a-fA-F]{64}$/.test(authorization.nonce))
+        assert(bytes32.test(authorization.nonce))
         const authorizationsFile = join(runDir, 'payment-authorizations.json')
         const authorizations = existsSync(authorizationsFile)
           ? read<unknown[]>(authorizationsFile)
@@ -713,7 +736,7 @@ export async function verify() {
           token: baseUsdc,
           payer: payer.address,
           recipient: merchant.address,
-          amount: '10000',
+          amount: paymentAmount.toString(),
           nonce: authorization.nonce,
           validAfter: BigInt(authorization.validAfter).toString(),
           validBefore: BigInt(authorization.validBefore).toString(),
@@ -759,8 +782,8 @@ export async function verify() {
           await withServer(
             x402Server({
               account: guardedMerchant,
-              amount: '0.01',
-              rpcUrl: rpc[8453],
+              amount: formatUnits(paymentAmount, 6),
+              rpcUrl: chains[8453].rpc,
               authorization: { name: 'USD Coin', version: '2' },
               onSubmitted: (hash) => save(join(runDir, `${activeCase}-settlement.json`), { hash }),
               onSettlement: (receipt) => {
@@ -797,7 +820,7 @@ export async function verify() {
           initialBlock: initialBlock.toString(),
           settlementBlock: settlement.blockNumber.toString(),
         })
-        assert.equal(after - initial, 10_000n)
+        assert.equal(after - initial, paymentAmount)
         log('stage.passed')
         phase = 'verify-payment-events'
         log('payment.events', { events })
@@ -806,10 +829,6 @@ export async function verify() {
       })
     }
     async function main() {
-      const matrix = JSON.parse(
-        readFileSync(fileURLToPath(new URL('./relay-matrix.json', import.meta.url)), 'utf8'),
-      ) as { version: number; cases: MatrixCase[] }
-      assert.equal(matrix.version, 1)
       const mode = process.argv[2] ?? 'all'
       const requested = process.env.MATRIX_CASES?.split(',')
         .map((id) => id.trim())
@@ -860,17 +879,11 @@ export async function verify() {
             signal: AbortSignal.timeout(20_000),
           })
           assert(response.ok)
-          chains = ((await response.json()) as { chains: typeof chains }).chains
+          relayChains = ((await response.json()) as { chains: typeof relayChains }).chains
         },
         ...Object.fromEntries(
-          (
-            [
-              ['tempo', 4217],
-              ['base', 8453],
-              ['ethereum', 1],
-            ] as const
-          ).map(([name, id]) => [
-            `${name}-rpc`,
+          chainIds.map((id) => [
+            `${chains[id].name}-rpc`,
             async () => {
               phase = `verify-chain-${id}`
               assert.equal(await publicClient(id).getChainId(), id)
@@ -878,25 +891,20 @@ export async function verify() {
           ]),
         ),
         'base-merchant-gas': () =>
-          topup(
-            'base-merchant-gas',
-            asset(8453, zeroAddress, merchant.address),
-            1_000_000_000_000n,
-          ),
+          topup('base-merchant-gas', asset(8453, zeroAddress, merchant.address), baseGasTopup),
         'mppx-relay-payment': () => payment('mppx'),
         'x402-relay-payment': () => payment('x402'),
-        'base-payer-gas': () =>
-          topup('base-payer-gas', asset(8453, zeroAddress), 1_000_000_000_000n),
-        'tempo-to-base-ousd': () => topup('tempo-to-base-ousd', asset(8453), 50_000n),
+        'base-payer-gas': () => topup('base-payer-gas', asset(8453, zeroAddress), baseGasTopup),
+        'tempo-to-base-ousd': () => topup('tempo-to-base-ousd', asset(8453), roundtripOutbound),
         'base-deposit-to-tempo': () =>
-          topup('base-deposit-to-tempo', asset(4217), 10_000n, asset(8453), true),
+          topup('base-deposit-to-tempo', asset(4217), roundtripReturn, asset(8453), true),
       }
       for (const entry of matrix.cases) {
         const quote = entry.quote
         if (!quote) continue
         assert(entry.readOnly && entry.group === 'quotes')
-        assert([4217, 8453, 1].includes(quote.from) && [4217, 8453, 1].includes(quote.to))
-        assert(['10000', '50000'].includes(quote.amount))
+        assert(isChainId(quote.from) && isChainId(quote.to))
+        assert(quoteAmounts.includes(quote.amount))
         handlers[entry.id] = async () => {
           phase = 'read-only-quote'
           let rejection: string | undefined
@@ -934,8 +942,8 @@ export async function verify() {
               from: asset(quote.from),
               to: asset(quote.to),
               amountOut: BigInt(quote.amount),
-              deadline: Math.floor(Date.now() / 1000) + 120,
-              maxSlippageBps: 50,
+              deadline: Math.floor(Date.now() / 1000) + policy.deadlineSeconds,
+              maxSlippageBps: policy.maxSlippageBps,
               signal: AbortSignal.timeout(20_000),
             })
           } catch (error) {
@@ -1012,8 +1020,5 @@ export async function verify() {
       )
       process.exitCode = 1
     })
-  } finally {
-    closeSync(lock)
-    unlinkSync(lockPath)
-  }
+  })
 }

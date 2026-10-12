@@ -1,5 +1,8 @@
 import { closeSync, openSync, unlinkSync } from 'node:fs'
 
+/** Lock file beside the wallet registry; every funded runner shares it with the ledger. */
+export const runLockFileName = 'mainnet-run.lock'
+
 /** Holds the exclusive run lock through initialization and execution. */
 export async function withRunLock<T>(path: string, run: () => Promise<T>): Promise<T> {
   const lock = openSync(path, 'wx', 0o600)

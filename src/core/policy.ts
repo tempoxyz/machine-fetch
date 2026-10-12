@@ -1,16 +1,14 @@
 import type { PaymentRequirement } from '../interfaces/payment.js'
-import type { PaymentPolicy, ResolvedPaymentPolicy } from '../interfaces/policy.js'
+import type { FundingSpend, PaymentPolicy, ResolvedPaymentPolicy } from '../interfaces/policy.js'
 import { PaymentPolicyError } from './errors.js'
 import { immutableSnapshot } from './immutable.js'
+import { isTokenDecimals } from './validate.js'
 
 const defaults = {
   sameCurrencyOnly: true,
   maxSlippageBps: 100,
   deadlineSeconds: 30,
 } as const
-
-/** Largest ERC-20/TIP-20 decimal value representable by the uint8 convention. */
-const maxTokenDecimals = 255
 
 /** Bounds human-readable policy input before decimal expansion. */
 const maxDecimalAmountLength = 1_024
@@ -38,7 +36,7 @@ export function resolvePolicy(policy: PaymentPolicy = {}): ResolvedPaymentPolicy
         limit.amount < 0n
       )
         throw new PaymentPolicyError('Invalid maxFundingSpend limit')
-      const key = `${limit.network}:${limit.asset.toLowerCase()}`
+      const key = spendKey(limit)
       if (keys.has(key)) throw new PaymentPolicyError('Duplicate maxFundingSpend limit')
       keys.add(key)
     }
@@ -68,8 +66,7 @@ export function assertRequirement(
 
 /** Parses a non-negative base-10 decimal without floating-point arithmetic. */
 export function parseUnits(value: string, decimals: number): bigint {
-  if (!Number.isInteger(decimals) || decimals < 0 || decimals > maxTokenDecimals)
-    throw new PaymentPolicyError('Invalid token decimals')
+  if (!isTokenDecimals(decimals)) throw new PaymentPolicyError('Invalid token decimals')
   if (typeof value !== 'string') throw new PaymentPolicyError('Invalid decimal amount')
   if (value.length > maxDecimalAmountLength)
     throw new PaymentPolicyError('Decimal amount is too long')
@@ -78,4 +75,14 @@ export function parseUnits(value: string, decimals: number): bigint {
   const fraction = match[2] ?? ''
   if (fraction.length > decimals) throw new PaymentPolicyError('Amount has too many decimal places')
   return BigInt(`${match[1]}${fraction.padEnd(decimals, '0')}`)
+}
+
+/** Maximum input for a quoted amount under a slippage bound, rounded up. */
+export function addSlippage(amount: bigint, basisPoints: number): bigint {
+  return (amount * BigInt(10_000 + basisPoints) + 9_999n) / 10_000n
+}
+
+/** Identifies the debited asset of a funding spend limit or fee. */
+export function spendKey(spend: Pick<FundingSpend, 'network' | 'asset'>): string {
+  return `${spend.network}:${spend.asset.toLowerCase()}`
 }
