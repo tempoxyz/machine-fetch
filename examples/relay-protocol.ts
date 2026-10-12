@@ -8,18 +8,17 @@ import { type Address, getAddress } from 'viem'
 export function relayProtocolFunder(
   options: Readonly<{
     account: Address
-    ousd: Address
     route: RelayProtocolOptions
-    id: CrossChainFundOptions['id']
+    operationId: CrossChainFundOptions['operationId']
     operations: CrossChainFundOptions['operations']
     readBaseUsdcBalance(): Promise<bigint>
   }>,
 ) {
   const account = getAddress(options.account)
   return crossChainFund({
-    id: options.id,
+    operationId: options.operationId,
     operations: options.operations,
-    from: tempoOusd({ account, asset: getAddress(options.ousd) }),
+    from: tempoOusd(account),
     to: baseUsdc(account),
     routes: [relayProtocol(options.route)],
     balance: options.readBaseUsdcBalance,

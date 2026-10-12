@@ -31,7 +31,7 @@ export type PaymentRequirement = Readonly<{
 /** Hook called immediately before a protocol client creates a credential. */
 export type BeforePayment = (
   requirement: PaymentRequirement,
-  context?: Readonly<{ signal?: AbortSignal }>,
+  context?: Readonly<{ signal?: AbortSignal | undefined }>,
 ) => MaybePromise<PaymentPreparation | undefined>
 
 /** A payment client bound to machine-fetch's pre-payment hook. */
@@ -67,11 +67,11 @@ export type MachineFetchOptions = Readonly<{
   /** Protocol adapter responsible for negotiation, signing, and paid retries. */
   client: PaymentClient
   /** Ordered funders; only the first match prepares funds. Defaults to none. */
-  funders?: readonly Funder[]
+  funders?: readonly Funder[] | undefined
   /** Local limits applied before funding and signing; maxPayment is unset by default. */
-  policy?: PaymentPolicy
-  /** Awaited observer; thrown errors are ignored. Do not log sensitive event metadata. */
-  onEvent?(event: MachineFetchEvent): MaybePromise<void>
+  policy?: PaymentPolicy | undefined
+  /** Observer called without blocking payment; failures are ignored. Do not log sensitive metadata. */
+  onEvent?: ((event: MachineFetchEvent) => MaybePromise<void>) | undefined
 }>
 
 /** A Fetch-compatible function with an unwrapped escape hatch. */
@@ -79,9 +79,6 @@ export type MachineFetch = {
   (input: RequestInfo | URL, init?: RequestInit): Promise<Response>
   /** Unwrapped Fetch transport; explicitly bypasses payment handling and policy. */
   readonly raw: typeof globalThis.fetch
-  /**
-   * Release adapter state after all requests finish. Do not call this wrapper again.
-   * The official x402 client can then be bound to another wrapper.
-   */
+  /** Release adapter state after all requests finish. Do not call this wrapper again. */
   dispose(): void
 }

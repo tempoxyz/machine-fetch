@@ -1,10 +1,6 @@
 import type { Account, Address, Chain, Client, Transport } from 'viem'
 import type { Token } from 'viem/tokens'
 import type { MaybePromise } from './common.js'
-import type { Funder, FundingReceipt } from './funder.js'
-import type { CrossChainOperation, CrossChainOperationStore, CrossChainRoute } from './operation.js'
-import type { PaymentPolicy } from './policy.js'
-import type { EvmRoute } from './route.js'
 
 /** Viem client shape accepted by EVM funders and routes. */
 export type EvmClient = Client<Transport, Chain | undefined, Account | undefined>
@@ -18,14 +14,51 @@ export type EvmToken = Readonly<{
   symbol?: string | undefined
 }>
 
-/** Canonical metadata for one account-held EVM asset used by a relay route. */
-export type EvmAccount = Readonly<{
-  account: Address
-  asset: Address
+/** A trusted exact-output route quote. */
+export type EvmQuote = Readonly<{
+  /** Quoted input in atomic units of tokenIn. */
+  amountIn: bigint
+  /** Unix timestamp in seconds after which the quote is invalid. */
+  expiresAt?: number
+  /** Opaque route-owned quote data; execution must independently validate it. */
+  data?: unknown
+}>
+
+/** Parameters used to quote an exact target amount. */
+export type EvmQuoteRequest = Readonly<{
+  /** Exact shortfall to acquire in atomic units of tokenOut. */
+  amountOut: bigint
   chainId: number
-  currency: string
-  decimals: number
-  network: `eip155:${number}`
+  client: EvmClient
+  /** Unix timestamp in seconds; execution must enforce this bound. */
+  deadline: number
+  /** Maximum execution slippage from local policy, in basis points. */
+  maxSlippageBps: number
+  signal: AbortSignal
+  tokenIn: EvmToken
+  tokenOut: EvmToken
+}>
+
+/** Parameters used to execute a previously returned quote. */
+export type EvmExecuteRequest = EvmQuoteRequest &
+  Readonly<{
+    /** Payer whose funds the route may spend. */
+    account: Address
+    quote: EvmQuote
+    /** Maximum atomic input including slippage; bounded execution must enforce it. */
+    maxAmountIn: bigint
+  }>
+
+/** Trusted swap or acquisition integration configured entirely by the caller. */
+export type EvmRoute = Readonly<{
+  name: string
+  /** Omission requires execution to enforce maxAmountIn; provider-managed is estimate-only. */
+  executionMode?: 'bounded' | 'provider-managed'
+  quote(request: EvmQuoteRequest): MaybePromise<EvmQuote | undefined>
+  /** Report `amountIn` when actual spend is known; receipts otherwise carry only the quote. */
+  execute(
+    request: EvmExecuteRequest,
+  ): MaybePromise<Readonly<{ amountIn?: bigint; reference?: string }> | undefined>
 }>
 
 /** Options for the Viem-backed EVM funder. */
@@ -54,62 +87,19 @@ export type EvmFundOptions = Readonly<{
   ): MaybePromise<bigint>
 }>
 
-/** Options for exact-output cross-network payment funding. */
-export type CrossChainFundOptions = Readonly<{
-  /** Read the destination balance independently of the relay; return atomic units. */
-  balance(account: EvmAccount): MaybePromise<bigint>
-  from: EvmAccount
-  routes: readonly CrossChainRoute[]
-  to: EvmAccount
-  /** Stable identity for this payment attempt; reuse only to recover that same attempt. */
-  id(requirementKey: string): string
-  /** Maximum simultaneous route quote calls. @default 4 */
-  concurrency?: number
-  /** Maximum time allowed for one route quote. @default 10000 */
-  timeoutMs?: number
-  /** Durable storage; atomic claims must survive process restarts. */
-  operations: CrossChainOperationStore<CrossChainOperation>
-  /** Status polling interval; defaults to 1000 milliseconds. */
-  pollIntervalMs?: number
-}>
-
-/** Explicit replenishment settings for the funder's configured destination account. */
-export type EnsureBalanceOptions = Readonly<{
-  minimum: bigint
-  target: bigint
-  /** Identity shared by quoting and execution; persist it to reconcile ambiguous submission. */
-  operationId: string
-  policy?: PaymentPolicy
-  signal?: AbortSignal
-}>
-
-/** Payment funding plus explicit, independently budgeted balance replenishment. */
-export type CrossChainFunder = Funder &
-  Readonly<{
-    ensureBalance(options: EnsureBalanceOptions): Promise<FundingReceipt | undefined>
-    /** Reconciles an existing operation without quoting or submitting again. */
-    recover(
-      operationId: string,
-      options?: Readonly<{ signal?: AbortSignal; deadlineSeconds?: number }>,
-    ): Promise<FundingReceipt>
-  }>
-
 export type {
   BoundedCrossChainQuote,
   CrossChainFee,
+  CrossChainFunder,
+  CrossChainFundOptions,
   CrossChainOperation,
   CrossChainOperationStore,
   CrossChainQuote,
+  CrossChainQuoteBase,
+  CrossChainRequest,
   CrossChainRoute,
   CrossChainStatus,
+  EnsureBalanceOptions,
   EstimatedCrossChainQuote,
-} from './operation.js'
-export type {
-  CrossChainRequest,
-  CrossChainResult,
-  CrossChainSubmission,
-  EvmExec,
-  EvmQuote,
-  EvmQuoteRequest,
-  EvmRoute,
-} from './route.js'
+  EvmAccount,
+} from './cross-chain.js'

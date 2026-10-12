@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest'
-import { machineFetch, plan, runPlan } from '../index.js'
+import { fundPayment, machineFetch, planPayment } from '../index.js'
 import type { PaymentClient, PaymentRequirement } from '../interfaces/payment.js'
 import { PaymentPolicyError } from './errors.js'
 import { resolvePolicy } from './policy.js'
@@ -185,20 +185,20 @@ describe('payment plans', () => {
   test.each([undefined, {}, { policy: {} }, { policy: { maxPayment: requirement.amount } }])(
     'accepts omitted or partial policy options %#',
     async (options) => {
-      const paymentPlan = await plan(requirement, options)
+      const paymentPlan = await planPayment(requirement, options)
       expect(paymentPlan.policy).toMatchObject({
         sameCurrencyOnly: true,
         maxSlippageBps: 100,
         deadlineSeconds: 30,
       })
-      expect(paymentPlan.kind).toBe('direct')
+      expect(paymentPlan.funder).toBeUndefined()
     },
   )
 
   test('rejects an unresolved policy limit before preparing funds', async () => {
     const prepare = vi.fn()
     await expect(
-      plan(requirement, {
+      planPayment(requirement, {
         policy: { maxPayment: 0n },
         funders: [{ name: 'blocked', prepare }],
       }),
@@ -208,29 +208,27 @@ describe('payment plans', () => {
 
   test('makes direct and funding control flow explicit before execution', async () => {
     const policy = resolvePolicy({ maxPayment: 100_000n })
-    const direct = await plan(requirement, { policy })
-    expect(direct).toEqual({ kind: 'direct', requirement, policy })
-    await expect(runPlan(direct)).resolves.toBeUndefined()
+    const direct = await planPayment(requirement, { policy })
+    expect(direct).toEqual({ requirement, policy })
+    await expect(fundPayment(direct)).resolves.toBeUndefined()
 
     const prepare = vi.fn(() => undefined)
     const funder = { name: 'wallet', prepare }
-    const planned = await plan(requirement, {
+    const planned = await planPayment(requirement, {
       policy,
       funders: [funder],
     })
     expect(planned).toMatchObject({
-      kind: 'fund',
       funder: { name: 'wallet' },
       requirement,
       policy,
     })
-    if (planned.kind !== 'fund') throw new Error('Expected funding plan')
     expect(planned.funder).not.toBe(funder)
     expect(Object.isFrozen(planned.funder)).toBe(true)
     expect(prepare).not.toHaveBeenCalled()
 
-    await runPlan(planned)
-    expect(prepare).toHaveBeenCalledWith(requirement, { policy })
+    await fundPayment(planned)
+    expect(prepare).toHaveBeenCalledWith(requirement, { policy, signal: expect.any(AbortSignal) })
     expect(Object.isFrozen(planned)).toBe(true)
     expect(Object.isFrozen(planned.requirement)).toBe(true)
     expect(Object.isFrozen(planned.policy)).toBe(true)
@@ -240,13 +238,13 @@ describe('payment plans', () => {
     const original = vi.fn(() => undefined)
     const replacement = vi.fn(() => undefined)
     const source = { name: 'wallet', prepare: original }
-    const paymentPlan = await plan(requirement, {
+    const paymentPlan = await planPayment(requirement, {
       policy: resolvePolicy(),
       funders: [source],
     })
 
     source.prepare = replacement
-    await runPlan(paymentPlan)
+    await fundPayment(paymentPlan)
 
     expect(original).toHaveBeenCalledOnce()
     expect(replacement).not.toHaveBeenCalled()
@@ -267,13 +265,13 @@ describe('payment plans', () => {
       resolve: () => ({ ...requirement, ...change }),
       prepare: () => undefined,
     }
-    await expect(plan(requirement, { policy: resolvePolicy(), funders: [source] })).rejects.toThrow(
-      PaymentPolicyError,
-    )
+    await expect(
+      planPayment(requirement, { policy: resolvePolicy(), funders: [source] }),
+    ).rejects.toThrow(PaymentPolicyError)
   })
 
   test('allows EVM checksum normalization and metadata enrichment', async () => {
-    const enriched = await plan(
+    const enriched = await planPayment(
       {
         ...requirement,
         asset: requirement.asset.toUpperCase().replace('0X', '0x'),
@@ -312,9 +310,9 @@ describe('payment plans', () => {
       prepare: () => undefined,
     }
 
-    await expect(plan(requirement, { policy: resolvePolicy(), funders: [source] })).rejects.toThrow(
-      'changed the selected payment',
-    )
+    await expect(
+      planPayment(requirement, { policy: resolvePolicy(), funders: [source] }),
+    ).rejects.toThrow('changed the selected payment')
   })
 
   test.each([
@@ -330,9 +328,9 @@ describe('payment plans', () => {
       prepare: () => undefined,
     }
 
-    await expect(plan(selected, { policy: resolvePolicy(), funders: [source] })).rejects.toThrow(
-      'changed the selected payment',
-    )
+    await expect(
+      planPayment(selected, { policy: resolvePolicy(), funders: [source] }),
+    ).rejects.toThrow('changed the selected payment')
   })
 
   test('preserves non-EVM identifiers and rejects adding a recipient', async () => {
@@ -349,10 +347,10 @@ describe('payment plans', () => {
     }
 
     await expect(
-      plan(selected, { policy: resolvePolicy(), funders: [source] }),
+      planPayment(selected, { policy: resolvePolicy(), funders: [source] }),
     ).resolves.toMatchObject({ requirement: { asset: 'mint' } })
     await expect(
-      plan(selected, {
+      planPayment(selected, {
         policy: resolvePolicy(),
         funders: [
           {

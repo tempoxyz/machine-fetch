@@ -146,10 +146,10 @@ with its normal credential flow.
 
 ### `PaymentPlan`
 
-`plan` resolves funders, selects exactly one, validates the normalized requirement,
-and applies policy without moving funds. `runPlan` performs the selected plan's funding
-work. Partial policy values receive the standard defaults. A direct plan carries no executable
-funder.
+`planPayment` resolves funders, selects at most one, validates the normalized requirement,
+and applies policy without moving funds. `fundPayment` performs the selected plan's funding
+work. Partial policy values receive the standard defaults. A plan without `funder` proceeds
+directly.
 
 ### `FundingReceipt`
 
@@ -158,7 +158,8 @@ selected `Funder.name` to `funding.complete` events.
 
 A receipt describes preparation, not final payment settlement. `available` means the requested
 asset was already present. `acquired` means the funder obtained the reported output amount.
-Provider-managed routes include `estimatedAmountIn` when `amountIn` is terminal actual spend.
+Acquired receipts carry `quotedAmountIn`, the quote that selected the route; `amountIn` appears
+only when the route or provider reported actual spend.
 
 ## Request lifecycle
 
@@ -167,8 +168,8 @@ For each selected payment, `machineFetch` performs these steps:
 ```text
 protocol challenge selection
   -> immutable PaymentRequirement
-  -> plan               no funds move: funder resolution and policy validation
-  -> runPlan            funds may move: the selected funder's prepare
+  -> planPayment        no funds move: funder resolution and policy validation
+  -> fundPayment        funds may move: the selected funder's prepare
   -> credential creation (owned by Mppx or x402)
   -> authenticated retry
 ```
@@ -185,7 +186,8 @@ protocol challenge selection
 If resolution, policy, or preparation fails, `machine-fetch` emits `payment.failed` and rejects the
 payment hook. It does not create a fallback credential or silently skip policy.
 
-Observer failures are ignored. An `onEvent` callback cannot change payment control flow.
+Observer failures are ignored. Events are delivered asynchronously, so an `onEvent` callback can
+neither delay nor change payment control flow.
 
 ## Policy
 
@@ -257,7 +259,13 @@ Testnet and local integrations should explicitly configure their input and outpu
 The funder supplies Mppx credential context immediately before signing. `maxSlippageBps` is
 converted to Mppx's percent unit, so machine-fetch policy is authoritative even when the method has
 its own auto-swap configuration. The default input and output allowlist is canonical pathUSD and
-Tempo USDC. Supplying `inputs` replaces the default funding inputs, for example with OUSD.
+Tempo USDC. Supplying `inputs` puts those tokens first, for example OUSD. Mppx 0.12 appends its
+pathUSD and USDC defaults to every auto-swap list, so `inputs` sets priority rather than an exclusive
+allowlist. A bare address is a USD token; `{ address, currency }` declares another currency. TIP-20
+tokens always use six decimals. With `sameCurrencyOnly`, only inputs in the requested token's
+currency are offered, and swaps into a non-USD token are disabled because the appended defaults are
+USD. When no input is eligible, the funder disables auto-swap for that payment so neither Mppx
+defaults nor method-level settings can choose other inputs.
 
 ### Viem-backed EVM funding
 
@@ -288,8 +296,10 @@ The funder performs this algorithm:
    the funding deadline, so a hung route cannot occupy a worker indefinitely.
 7. Reject non-positive or expired quotes and quotes whose slippage-adjusted maximum exceeds the
    available input balance. A failed or declined quote invalidates only that candidate.
-8. Choose the lowest decimal-normalized input amount among comparable same-currency candidates.
-9. Execute the selected route with bounded input and deadline.
+8. Order candidates by the requested token's currency first, then by currency code, then by the
+   lowest decimal-normalized input. Amounts are compared only within one currency.
+9. Fail without executing when the funding deadline has passed; otherwise execute the selected
+   route with bounded input and deadline.
 10. Verify that the post-route requested-token balance covers the payment.
 
 Acquisitions are serialized per chain and payer address to reduce concurrent balance races. Funding
@@ -308,9 +318,8 @@ Base USDC x402 challenge
     -> create x402 credential
 ```
 
-`tempoOusd({ account, asset })` and `baseUsdc(account)` construct the `from` and `to` accounts.
-OUSD's deployed Tempo address remains explicit; Base USDC is taken from Viem's canonical
-token registry. Relay routes receive exact output, slippage, deadline, `from`, `to`,
+`tempoOusd(account)` and `baseUsdc(account)` construct the `from` and `to` accounts from Viem's
+canonical token registry. Relay routes receive exact output, slippage, deadline, `from`, `to`,
 abort signal, and stable operation ID in `CrossChainRequest`.
 
 All routes are quoted independently with at most `concurrency` active calls (default four)
@@ -334,7 +343,7 @@ include protocol data so contract-deposit executors can recompute and validate o
 ### Resumable relay funding
 
 Every `CrossChainRoute` uses `quote`, `submit`, and `status`. All cross-chain funders require an
-application-owned durable `CrossChainOperationStore` and stable `id` callback. Each payment attempt
+application-owned durable `CrossChainOperationStore` and stable `operationId` callback. Each payment attempt
 needs its own persisted ID; identical requirement keys across separate purchases must not share
 one. Reuse an ID only for recovery of the original attempt.
 
@@ -352,7 +361,7 @@ without `maxFundingSpend`. Terminal status may report actual input and output am
 maximum and all additional fees are summed per network/asset; included fees are not added twice.
 Every debited asset needs a ceiling. No exchange rate or gas price is inferred. Quotes missing
 accounting are ineligible when a cap is configured. The core rejects capped funding through a
-funder that does not declare `supportsFundingSpend: true`; custom funders making that declaration
+funder that does not declare `enforcesFundingSpend: true`; custom funders making that declaration
 must enforce the limits. The existing EVM and Tempo DEX funders reject this policy because their
 contracts cannot currently bound all gas fees. Payment-only `maxPayment` remains independent.
 
@@ -361,6 +370,13 @@ funding intent, request, and validated quote. Only the successful claimant may s
 the returned provider reference even if cancellation arrived during submission. On retry, an
 existing operation is reconciled before checking balance or requesting quotes; reuse for a
 different intent or account is rejected. A lost claim never authorizes another submission.
+
+Cancellation before funding work starts is a plain failure. Once it starts, expiry and cancellation
+raise `CrossChainRecoveryError`, because another worker sharing the operation ID may claim and
+submit it at any time. If the quote expires or the request is cancelled after this attempt's claim
+but before its submission, the orchestrator releases the claim through the store's optional
+`release`, reports a plain failure, and the ID can be retried with a fresh quote. A store without `release`, or a failed release, leaves the claim for
+reconciliation through `CrossChainRecoveryError`.
 
 `status` returns `pending`, `completed`, `refunded`, or `actionRequired`. Only `completed` followed
 by an independent destination balance check allows payment. Pending operations are polled until
@@ -391,8 +407,8 @@ recovery preserve the operation ID and original cause in `CrossChainRecoveryErro
 
 ### Cancellation
 
-`BeforePayment` accepts an optional request context containing `signal`, passed into `runPlan`
-and `FundContext`. Mppx uses request-local challenge hooks. The x402 adapter serializes credential
+`BeforePayment` accepts an optional request context containing `signal`, passed into `fundPayment`
+and `FundContext`, which always carries a signal. Mppx uses request-local challenge hooks. The x402 adapter serializes credential
 creation for its shared client to associate hooks with the correct request; HTTP requests remain
 concurrent. Avoid independently invoking credential creation on that client while it is bound.
 CLI extensions forward a signal when supplied by their host.
@@ -418,10 +434,10 @@ hard budget.
 
 ### Privy wallet actions
 
-`privySwap({ client, wallet, id })` implements provider-managed same-chain EVM funding. It requests
+`privySwap({ client, wallet, operationId })` implements provider-managed same-chain EVM funding. It requests
 and executes exact output with policy slippage, validates chain and token identity, waits for
 terminal wallet-action success, reports estimated and actual input, and relies on independent
-post-balance verification. `id` returns a stable identifier per intended acquisition and becomes
+post-balance verification. `operationId` returns a stable identifier per intended acquisition and becomes
 Privy's idempotency key; retries reuse it, while later acquisitions require a new identifier.
 
 `privyRoute({ client, wallet })` implements a provider-managed resumable relay route. It uses the
@@ -442,10 +458,11 @@ credentials, signatures, authorization headers, or private keys in event data.
 ```text
 MachineFetchError
 ├── PaymentPolicyError
-└── FundingError
-    ├── NoRouteError
-    ├── InsufficientFundsError
-    └── CrossChainRecoveryError
+├── FundingError
+│   ├── NoRouteError
+│   ├── InsufficientFundsError
+│   └── CrossChainRecoveryError
+└── OperationStoreError
 ```
 
 - `PaymentPolicyError`: invalid policy or a selected payment rejected by policy.
@@ -453,8 +470,11 @@ MachineFetchError
 - `NoRouteError`: no configured trusted route can acquire the required asset; preserves one quote
   failure as `cause`, or multiple failures in an `AggregateError`.
 - `InsufficientFundsError`: no configured source asset has spendable balance.
-- `CrossChainRecoveryError`: relay work may have moved funds and must be reconciled before retry;
+- `CrossChainRecoveryError` (exported from `machine-fetch/funders/cross-chain`): relay work may
+  have moved funds and must be reconciled before retry;
   exposes the stable operation ID and preserves the underlying cause for diagnostics.
+- `OperationStoreError`: a built-in operation store rejected a read or write, such as a corrupt
+  record, conflicting reference, or I/O or quota failure; the original error is its `cause`.
 
 Protocol-client and route errors may propagate unchanged when they are already `Error` values.
 Both Mppx and official x402 preserve preparation Error identity, including typed reconciliation
@@ -530,13 +550,19 @@ Operation persistence is explicitly selected; `crossChainFund` never defaults to
 `stores/local-storage` exports `localStorageStore({ prefix?, storage?, locks? })`, using browser
 localStorage plus required origin-scoped exclusive Web Locks for claims and reference attachment.
 `stores/file` exports `fileStore(directory)` for small Node applications on local POSIX filesystems.
-It publishes flushed immutable operation and reference files with atomic hard links; filenames
-hash IDs, directories default to `0700`, and records to `0600`. Existing directory modes are retained.
-It syncs the directory before returning publication success. Concurrent claim losers never submit;
-a reference cannot overwrite a different winner. Orphaned temporary files are ignored.
+It publishes flushed immutable files with atomic hard links; filenames hash IDs, directories default
+to `0700`, and records to `0600`. Existing directory modes are retained. It syncs the directory before
+returning publication success. Each ID holds numbered generations; a generation's single reference
+file records either its reference or a release marker, so a release and a reference can never both
+succeed, and releasing lets the next claim start a new generation. Nothing is deleted. Generation 0
+keeps the original file names, so stores and workers from earlier versions contend for the same
+claims. Concurrent claim losers never submit; a reference cannot overwrite a different winner.
+Orphaned temporary files are ignored.
 
-All stores implement `get`, `claim`, and `setReference`. Returned snapshots cannot mutate stored
-state. Same-reference retries are idempotent; missing operations and conflicting references fail.
+All stores implement `get`, `claim`, `setReference`, and `release`. `release` removes only an
+operation without a reference. Returned snapshots cannot mutate stored
+state. Same-reference retries are idempotent; missing operations, conflicting references, and
+empty or NUL-containing references fail, whether written or loaded.
 Persistent stores use versioned JSON with collision-safe bigint encoding and require otherwise
 JSON-serializable quote data. Invalid records and I/O/quota errors are never interpreted as missing
 operations. There is no automatic deletion, migration, retry submission, or memory fallback.

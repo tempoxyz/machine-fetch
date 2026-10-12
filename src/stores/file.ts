@@ -1,87 +1,135 @@
 import { createHash, randomUUID } from 'node:crypto'
-import {
-  closeSync,
-  fsyncSync,
-  linkSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs'
+import { mkdirSync } from 'node:fs'
+import { link, open, readFile, unlink } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import type { CrossChainOperationStore } from '../interfaces/operation.js'
-import { checkReference, deserialize, serialize } from './serialization.js'
+import { OperationStoreError } from '../core/errors.js'
+import type { CrossChainOperationStore } from '../interfaces/cross-chain.js'
+import {
+  checkReference,
+  checkRelease,
+  deserialize,
+  guardStore,
+  releasedReference,
+  serialize,
+} from './serialization.js'
 
-/** Creates a persistent store in a private directory on a local POSIX filesystem supporting hard links. */
+/**
+ * Creates a persistent store in a private directory on a local POSIX filesystem supporting hard links.
+ *
+ * Each ID holds numbered generations of immutable files. A generation's single reference file holds
+ * either its submission reference or a release marker, so publishing one excludes the other.
+ * Releasing lets the next claim create a new generation; nothing is ever deleted, so no write can
+ * race a removal. Generation 0 uses the original `<hash>.json` and `<hash>.reference` names, so
+ * stores written by, and workers running, earlier versions contend for the same claims.
+ */
 export function fileStore(directory: string): CrossChainOperationStore {
   const root = resolve(directory)
   mkdirSync(root, { recursive: true, mode: 0o700 })
-  const path = (id: string, suffix: string) =>
-    join(root, `${createHash('sha256').update(id).digest('hex')}.${suffix}`)
-  const get = (id: string) => {
-    const value = read(path(id, 'json'))
-    if (value === undefined) return undefined
-    const operation = deserialize(value, id)
-    const reference = read(path(id, 'reference'))
-    if (reference === undefined) return operation
-    checkReference(operation, reference)
-    return { ...operation, reference }
+  const path = (id: string, generation: number, suffix: 'json' | 'reference') =>
+    join(
+      root,
+      `${createHash('sha256').update(id).digest('hex')}${generation ? `.${generation}` : ''}.${suffix}`,
+    )
+  /** The newest generation for an ID, with its raw record and reference file. */
+  const latest = async (id: string) => {
+    let found: { generation: number; record: string } | undefined
+    for (let generation = 0; ; generation++) {
+      const record = await read(path(id, generation, 'json'))
+      if (record === undefined) break
+      found = { generation, record }
+    }
+    if (!found) return undefined
+    return { ...found, reference: await read(path(id, found.generation, 'reference')) }
   }
-  return {
-    get,
+  /** The newest generation's operation, unless it was released. */
+  const live = async (id: string) => {
+    const current = await latest(id)
+    if (!current || current.reference === releasedReference) return undefined
+    const operation = deserialize(current.record, id)
+    if (current.reference === undefined) return { generation: current.generation, operation }
+    // Persisted references are validated like new ones, so corrupt recovery state fails closed.
+    checkReference(operation, current.reference)
+    return {
+      generation: current.generation,
+      operation: { ...operation, reference: current.reference },
+    }
+  }
+  /** Publishes a generation's reference file; returns the value that won when another came first. */
+  const settle = async (id: string, generation: number, value: string) =>
+    (await publish(root, path(id, generation, 'reference'), value))
+      ? value
+      : await read(path(id, generation, 'reference'))
+  return guardStore({
+    get: async (id) => (await live(id))?.operation,
     claim(operation) {
-      return publish(root, path(operation.id, 'json'), serialize(operation))
+      // Snapshot before any read, so later caller mutations cannot reach the saved record.
+      const id = operation.id
+      const record = serialize(operation)
+      return (async () => {
+        const current = await latest(id)
+        if (current && current.reference !== releasedReference) return false
+        const generation = current ? current.generation + 1 : 0
+        return publish(root, path(id, generation, 'json'), record)
+      })()
     },
-    setReference(id, reference) {
-      checkReference(get(id), reference)
-      if (!publish(root, path(id, 'reference'), reference)) {
-        // Another process may have won publication since the initial read.
-        checkReference(get(id), reference)
-      }
+    async setReference(id, reference) {
+      // Read the generation once, so a concurrent release and re-claim cannot redirect the write.
+      const current = await live(id)
+      if (!current) throw new OperationStoreError('Unknown operation')
+      checkReference(current.operation, reference)
+      const winner = await settle(id, current.generation, reference)
+      if (winner === releasedReference) throw new OperationStoreError('Unknown operation')
+      if (winner !== reference) throw new OperationStoreError('Conflicting operation reference')
     },
-  }
+    async release(id) {
+      const current = await live(id)
+      if (!current) throw new OperationStoreError('Unknown operation')
+      checkRelease(current.operation)
+      if ((await settle(id, current.generation, releasedReference)) !== releasedReference)
+        throw new OperationStoreError('Cannot release a submitted operation')
+    },
+  })
 }
 
-function read(path: string): string | undefined {
+async function read(path: string): Promise<string | undefined> {
   try {
-    return readFileSync(path, 'utf8')
+    return await readFile(path, 'utf8')
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
     throw error
   }
 }
 
-function syncDirectory(directory: string): void {
-  const descriptor = openSync(directory, 'r')
+async function syncDirectory(directory: string): Promise<void> {
+  const handle = await open(directory, 'r')
   try {
-    fsyncSync(descriptor)
+    await handle.sync()
   } finally {
-    closeSync(descriptor)
+    await handle.close()
   }
 }
 
-function publish(directory: string, destination: string, value: string): boolean {
+async function publish(directory: string, destination: string, value: string): Promise<boolean> {
   const temporary = join(directory, `${randomUUID()}.tmp`)
-  const descriptor = openSync(temporary, 'wx', 0o600)
+  const handle = await open(temporary, 'wx', 0o600)
   try {
     try {
-      writeFileSync(descriptor, value, 'utf8')
-      fsyncSync(descriptor)
+      await handle.writeFile(value, 'utf8')
+      await handle.sync()
     } finally {
-      closeSync(descriptor)
+      await handle.close()
     }
     try {
       // A complete immutable record becomes visible atomically, without overwriting a winner.
-      linkSync(temporary, destination)
+      await link(temporary, destination)
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-      syncDirectory(directory)
+      await syncDirectory(directory)
       return false
     }
-    syncDirectory(directory)
+    await syncDirectory(directory)
     return true
   } finally {
-    unlinkSync(temporary)
+    await unlink(temporary)
   }
 }
