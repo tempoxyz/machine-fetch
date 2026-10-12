@@ -141,10 +141,8 @@ this differs from the Tempo-only runner above.
 
 Records are written beneath `relay-2026-10-07` in the wallet registry directory.
 Successful cases skip; ambiguous or submitted cases block retries pending reconciliation.
-A failed quote-validation case retries only when no operation, reservation, or source
-transaction exists for that case; its original failure is appended to retry history.
-The existing `base-merchant-gas` result stopped at quote validation and remains failed;
-the runner now permits its validation-only retry after checking those three records.
+A failed or interrupted case reruns, at any phase, only when no operation, reservation, or
+source transaction exists for that case; its original failure is appended to retry history.
 Submitted or ambiguous failures remain blocked. Inspect the local matrix report for current results and gaps.
 
 The Relay runner accepts `MAX_TOTAL_MICROUSD=4990000` for a $4.99 aggregate

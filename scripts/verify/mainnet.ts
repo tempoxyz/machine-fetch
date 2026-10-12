@@ -37,7 +37,7 @@ import {
   selectCases,
 } from './matrix.js'
 import { errorSummary } from './relay-diagnostics.js'
-import { canResumeFunding, canRetryValidation } from './relay-retry.js'
+import { canResumeFunding, canRetryCase } from './relay-retry.js'
 import { quoteRejection, readSettledBalance } from './relay-rpc.js'
 import { authorizationEvents, verifySettlement } from './relay-settlement.js'
 import { relayCalls } from './relay-validation.js'
@@ -497,36 +497,30 @@ export async function verify() {
       const transactions = existsSync(transactionsFile)
         ? read<{ case: string; inputDebit: bigint; maximumGasUsd: bigint }[]>(transactionsFile)
         : []
-      const retryable =
-        canRetryValidation({
-          status: previous?.status,
-          phase: previous?.phase,
-          hasOperation: existsSync(operationFile(name)),
-          hasReservation: ledger.reservations.some((entry) => entry.case === name),
-          hasTransaction: transactions.some((entry) => entry.case === name),
-        }) ||
-        (Boolean(previous) &&
-          !existsSync(operationFile(name)) &&
-          !ledger.reservations.some((entry) => entry.case === name) &&
-          !transactions.some((entry) => entry.case === name))
+      const hasOperation = existsSync(operationFile(name))
+      const caseReservations = ledger.reservations.filter((entry) => entry.case === name)
+      const caseTransactions = transactions.filter((entry) => entry.case === name)
+      const retryable = canRetryCase({
+        status: previous?.status,
+        hasOperation,
+        hasReservation: caseReservations.length > 0,
+        hasTransaction: caseTransactions.length > 0,
+      })
       let resumed = false
       if (previous && !retryable) {
+        const authorizationsFile = join(runDir, 'payment-authorizations.json')
         const recovery = {
           name,
           status: previous.status,
           phase: previous.phase,
-          hasOperation: existsSync(operationFile(name)),
-          authorizationCount: existsSync(join(runDir, 'payment-authorizations.json'))
-            ? read<RecordedAuthorization[]>(join(runDir, 'payment-authorizations.json')).filter(
+          hasOperation,
+          authorizationCount: existsSync(authorizationsFile)
+            ? read<RecordedAuthorization[]>(authorizationsFile).filter(
                 (entry) => entry.case === name,
               ).length
             : 0,
-          reservationDebits: ledger.reservations
-            .filter((entry) => entry.case === name)
-            .map((entry) => BigInt(entry.maximumDebit)),
-          sourceDebits: transactions
-            .filter((entry) => entry.case === name)
-            .map((entry) => entry.inputDebit + entry.maximumGasUsd),
+          reservationDebits: caseReservations.map((entry) => BigInt(entry.maximumDebit)),
+          sourceDebits: caseTransactions.map((entry) => entry.inputDebit + entry.maximumGasUsd),
         }
         const isTopup = [
           'base-merchant-gas',
@@ -560,10 +554,7 @@ export async function verify() {
           reference: operation.reference ?? operation.quote.reference,
         })
       }
-      assert(
-        !previous || previous.status === 'BLOCKED' || retryable || resumed,
-        'Reconcile a failed live case before retrying it',
-      )
+      assert(!previous || retryable || resumed, 'Reconcile a failed live case before retrying it')
       if (retryable || resumed) {
         const historyFile = join(runDir, 'validation-retry-history.json')
         const history = existsSync(historyFile) ? read<unknown[]>(historyFile) : []
