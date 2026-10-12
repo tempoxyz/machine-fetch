@@ -168,7 +168,7 @@ control-flow boundary.
 ### Events
 
 `payment.challenge`, `funding.complete`, `payment.ready`, and `payment.failed`. Observers are
-best-effort: thrown observer errors never alter payment control flow.
+best-effort and asynchronous: they never delay payment, and thrown observer errors are ignored.
 
 ```ts
 type MachineFetchEvent =
@@ -186,7 +186,7 @@ type MachineFetchEvent =
 ### Errors
 
 `MachineFetchError`, `PaymentPolicyError`, `FundingError`, `NoRouteError`,
-`InsufficientFundsError`, and `CrossChainRecoveryError`.
+`InsufficientFundsError`, `CrossChainRecoveryError`, and `OperationStoreError`.
 
 Mppx and official x402 Fetch wrappers preserve preparation `Error` instances, including the
 `operationId` on `CrossChainRecoveryError`. Non-Error failures become a generic `Error`.
@@ -393,9 +393,16 @@ Returns a `Funder` for Mppx's atomic canonical Tempo stablecoin DEX. It defaults
 mainnet MPP payments in canonical pathUSD and Tempo USDC, uses those tokens as default funding
 inputs, and converts machine-fetch `maxSlippageBps` into Mppx auto-swap context. `inputs`
 replaces default funding inputs with explicit tokens such as OUSD; `outputs` replaces the requested-token allowlist.
+Each entry is a bare address (a USD token) or `{ address, currency }`:
+
+```ts
+tempoDex({ inputs: [ousd, { address: eurc, currency: 'EUR' }] })
+```
+
+With `sameCurrencyOnly`, only inputs in the requested token's currency are offered to Mppx.
 Set `chainId` to a positive safe integer for Tempo testnet or a local Tempo node, with explicit
-`inputs` and `outputs` for its deployed six-decimal USD tokens. Omitting `chainId` preserves the
-mainnet default. The subpath also exports `TempoDexOptions`.
+`inputs` and `outputs` for its deployed tokens. Omitting `chainId` preserves the mainnet default.
+The subpath also exports `TempoDexOptions` and `TempoToken`.
 
 ## `machine-fetch/funders/cross-chain`
 
@@ -450,11 +457,14 @@ type CrossChainOperationStore = {
   get(id: string): MaybePromise<CrossChainOperation | undefined>
   claim(operation: CrossChainOperation): MaybePromise<boolean>
   setReference(id: string, reference: string): MaybePromise<void>
+  release?(id: string): MaybePromise<void>
 }
 ```
 
 `claim` must durably and atomically insert only when the ID is absent. `setReference` must reject
-replacement of a different reference. Serialize bigint amounts explicitly and restore them on
+replacement of a different reference. Optional `release` removes a claimed operation that was
+never submitted and must reject when a reference is attached; without it, a claim interrupted
+before submission stays for reconciliation. Serialize bigint amounts explicitly and restore them on
 read. Store validated public quote/transaction data, never credentials or keys. Storage and
 retention belong to the application.
 
@@ -523,7 +533,8 @@ The subpath exports `relayProtocol`, `RelayApiQuote`, and `RelayProtocolOptions`
 ## Operation stores
 
 Choose a store explicitly when constructing `crossChainFund`. Each implements
-`CrossChainOperationStore`: `get`, atomic `claim`, and immutable `setReference`.
+`CrossChainOperationStore`: `get`, atomic `claim`, immutable `setReference`, and `release` for
+operations that were never submitted. Store failures throw `OperationStoreError`.
 Repeated writes of the same reference are allowed; a different reference is rejected.
 Operations are copied on write/read, and persistent stores preserve bigint amounts.
 No store creates operation IDs, clears records, or silently falls back to memory.
@@ -552,7 +563,8 @@ import { fileStore } from 'machine-fetch/stores/file'
 const operations = fileStore('./private/funding-operations')
 ```
 
-`localStorageStore` also accepts `storage` (`getItem`/`setItem`) and `locks` (`request`) overrides.
+`localStorageStore` also accepts `storage` (`getItem`/`setItem`/`removeItem`) and `locks` (`request`)
+overrides.
 Use the same storage, lock manager, and prefix in every cooperating context. Web Locks are required;
 unsupported contexts, quota errors, blocked storage, and corrupt records fail rather than permitting
 an untracked submission. Site-data clearing, private browsing, and browser eviction can erase
@@ -563,7 +575,7 @@ browser retention is insufficient. localStorage is accessible to scripts on the 
 permissions are not changed. IDs are hashed into filenames. Complete records are flushed before
 atomic publication, and the containing directory is synced before success. Operations and
 references are separate immutable files; a lost response never makes a saved claim reusable.
-The synchronous API targets small local stores on macOS/Linux, not network filesystems or a
+It targets small local stores on macOS/Linux, not network filesystems or a
 multi-host database. Use a trusted persistent directory and retain it across application restarts.
 An interrupted process may leave an ignored `.tmp` file; it does not authorize submission.
 

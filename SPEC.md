@@ -185,7 +185,8 @@ protocol challenge selection
 If resolution, policy, or preparation fails, `machine-fetch` emits `payment.failed` and rejects the
 payment hook. It does not create a fallback credential or silently skip policy.
 
-Observer failures are ignored. An `onEvent` callback cannot change payment control flow.
+Observer failures are ignored. Events are delivered asynchronously, so an `onEvent` callback can
+neither delay nor change payment control flow.
 
 ## Policy
 
@@ -257,7 +258,10 @@ Testnet and local integrations should explicitly configure their input and outpu
 The funder supplies Mppx credential context immediately before signing. `maxSlippageBps` is
 converted to Mppx's percent unit, so machine-fetch policy is authoritative even when the method has
 its own auto-swap configuration. The default input and output allowlist is canonical pathUSD and
-Tempo USDC. Supplying `inputs` replaces the default funding inputs, for example with OUSD.
+Tempo USDC. Supplying `inputs` replaces the default funding inputs, for example with OUSD. A bare
+address is a USD token; `{ address, currency }` declares another currency. TIP-20 tokens always use
+six decimals. With `sameCurrencyOnly`, only inputs in the requested token's currency are offered to
+the swap; when none are eligible, the funder supplies no swap context.
 
 ### Viem-backed EVM funding
 
@@ -288,8 +292,10 @@ The funder performs this algorithm:
    the funding deadline, so a hung route cannot occupy a worker indefinitely.
 7. Reject non-positive or expired quotes and quotes whose slippage-adjusted maximum exceeds the
    available input balance. A failed or declined quote invalidates only that candidate.
-8. Choose the lowest decimal-normalized input amount among comparable same-currency candidates.
-9. Execute the selected route with bounded input and deadline.
+8. Order candidates by the requested token's currency first, then by currency code, then by the
+   lowest decimal-normalized input. Amounts are compared only within one currency.
+9. Fail without executing when the funding deadline has passed; otherwise execute the selected
+   route with bounded input and deadline.
 10. Verify that the post-route requested-token balance covers the payment.
 
 Acquisitions are serialized per chain and payer address to reduce concurrent balance races. Funding
@@ -361,6 +367,12 @@ funding intent, request, and validated quote. Only the successful claimant may s
 the returned provider reference even if cancellation arrived during submission. On retry, an
 existing operation is reconciled before checking balance or requesting quotes; reuse for a
 different intent or account is rejected. A lost claim never authorizes another submission.
+
+Expiry or cancellation before a claim is attempted is a plain failure: nothing durable exists. If
+the quote expires or the request is cancelled after the claim but before submission, the
+orchestrator releases the claim through the store's optional `release` so the ID can be retried
+with a fresh quote. A store without `release`, or a failed release, leaves the claim for
+reconciliation through `CrossChainRecoveryError`.
 
 `status` returns `pending`, `completed`, `refunded`, or `actionRequired`. Only `completed` followed
 by an independent destination balance check allows payment. Pending operations are polled until
@@ -442,10 +454,11 @@ credentials, signatures, authorization headers, or private keys in event data.
 ```text
 MachineFetchError
 ├── PaymentPolicyError
-└── FundingError
-    ├── NoRouteError
-    ├── InsufficientFundsError
-    └── CrossChainRecoveryError
+├── FundingError
+│   ├── NoRouteError
+│   ├── InsufficientFundsError
+│   └── CrossChainRecoveryError
+└── OperationStoreError
 ```
 
 - `PaymentPolicyError`: invalid policy or a selected payment rejected by policy.
@@ -455,6 +468,8 @@ MachineFetchError
 - `InsufficientFundsError`: no configured source asset has spendable balance.
 - `CrossChainRecoveryError`: relay work may have moved funds and must be reconciled before retry;
   exposes the stable operation ID and preserves the underlying cause for diagnostics.
+- `OperationStoreError`: a built-in operation store rejected a read or write, such as a corrupt
+  record or conflicting reference.
 
 Protocol-client and route errors may propagate unchanged when they are already `Error` values.
 Both Mppx and official x402 preserve preparation Error identity, including typed reconciliation
@@ -535,7 +550,8 @@ hash IDs, directories default to `0700`, and records to `0600`. Existing directo
 It syncs the directory before returning publication success. Concurrent claim losers never submit;
 a reference cannot overwrite a different winner. Orphaned temporary files are ignored.
 
-All stores implement `get`, `claim`, and `setReference`. Returned snapshots cannot mutate stored
+All stores implement `get`, `claim`, `setReference`, and `release`. `release` removes only an
+operation without a reference. Returned snapshots cannot mutate stored
 state. Same-reference retries are idempotent; missing operations and conflicting references fail.
 Persistent stores use versioned JSON with collision-safe bigint encoding and require otherwise
 JSON-serializable quote data. Invalid records and I/O/quota errors are never interpreted as missing
