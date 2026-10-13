@@ -7,6 +7,7 @@ export async function settleConcurrent<input, output>(
   concurrency: number,
   map: (value: input) => Promise<output | undefined>,
 ): Promise<Readonly<{ results: output[]; failures: unknown[] }>> {
+  // Stryker disable next-line ArrayDeclaration: preallocation only avoids growth; filter drops holes either way
   const settled = new Array<output | undefined>(values.length)
   const failures: unknown[] = []
   let next = 0
