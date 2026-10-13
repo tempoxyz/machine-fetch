@@ -1,7 +1,7 @@
 import { Challenge, Credential, Method, z } from 'mppx'
 import { Mppx } from 'mppx/client'
 import { Types as X402 } from 'mppx/x402'
-import { describe, expect, test, vi } from 'vitest'
+import { describe, expect, onTestFinished, test, vi } from 'vitest'
 import { PaymentPolicyError } from '../core/errors.js'
 import { CrossChainRecoveryError } from '../funders/operation.js'
 import { extension, fromMppx, mppxFetch, mppxRequirement } from './mppx.js'
@@ -114,6 +114,20 @@ describe('fromMppx', () => {
         onEvent: () => undefined,
       }).raw,
     ).toBe(raw)
+  })
+
+  test('never replaces the global Fetch function', async () => {
+    const original = globalThis.fetch
+    onTestFinished(() => {
+      globalThis.fetch = original
+    })
+    const raw = vi.fn(async () => new Response('ok'))
+    const fetch = mppxFetch({ methods: [paymentMethod], fetch: raw })
+
+    await fetch('https://api.example.com')
+    await fetch('https://api.example.com', { signal: new AbortController().signal })
+
+    expect(globalThis.fetch).toBe(original)
   })
 
   test('reuses the public Mppx methods, transport, and raw fetch', async () => {
@@ -287,17 +301,21 @@ describe('extension', () => {
     expect(compose).toHaveBeenCalledWith('method', 'relay')
   })
 
-  test('rejects ambiguous non-object context composition', async () => {
+  test.each([
+    { name: 'two strings', current: 'method', prepared: 'relay' },
+    { name: 'an object and a string', current: { channelId: '0x1234' }, prepared: 'relay' },
+    { name: 'a string and an object', current: 'method', prepared: { source: 'relay' } },
+    { name: 'an array and an object', current: ['method'], prepared: { source: 'relay' } },
+  ])('rejects ambiguous context composition of $name', async ({ current, prepared }) => {
     const cliExtension = extension({
-      funders: [{ name: 'source', prepare: () => ({ context: 'relay' }) }],
+      funders: [{ name: 'source', prepare: () => ({ context: prepared }) }],
     })
 
     await expect(
-      cliExtension.preparePayment?.({
-        challenge: paymentChallenge,
-        credentialContext: 'method',
-      }),
-    ).rejects.toThrow('Provide compose')
+      cliExtension.preparePayment({ challenge: paymentChallenge, credentialContext: current }),
+    ).rejects.toStrictEqual(
+      new TypeError('Cannot combine non-object Mppx credential contexts. Provide compose.'),
+    )
   })
 
   test('rejects policy violations before a source runs', async () => {
@@ -316,11 +334,14 @@ describe('extension', () => {
 
 describe('mppxRequirement', () => {
   test.each([
-    [42431, 'eip155:42431'],
-    [42431n, 'eip155:42431'],
-    ['42431', 'eip155:42431'],
-    ['invalid', 'mpp:tempo'],
-  ])('normalizes a native chain identifier %s', (chainId, network) => {
+    { name: 'number', chainId: 42431, network: 'eip155:42431' },
+    { name: 'bigint', chainId: 42431n, network: 'eip155:42431' },
+    { name: 'decimal string', chainId: '42431', network: 'eip155:42431' },
+    { name: 'non-numeric string', chainId: 'invalid', network: 'mpp:tempo' },
+    { name: 'prefixed decimal string', chainId: 'x42431', network: 'mpp:tempo' },
+    { name: 'suffixed decimal string', chainId: '42431x', network: 'mpp:tempo' },
+    { name: 'array', chainId: [42431], network: 'mpp:tempo' },
+  ])('normalizes a native $name chain identifier', ({ chainId, network }) => {
     expect(
       mppxRequirement(
         challenge({
@@ -353,19 +374,83 @@ describe('mppxRequirement', () => {
     ).toMatchObject({ network: 'custom:1', currency: 'dollar', decimals: 2 })
   })
 
-  test('normalizes non-chain MPP methods', () => {
-    expect(
-      mppxRequirement(
-        challenge({
-          method: 'stripe',
-          request: {
-            amount: '25',
-            currency: 'usd',
-            methodDetails: { networkId: 'profile_123' },
-          },
-        }),
-      ),
-    ).toMatchObject({ network: 'stripe:profile_123', asset: 'usd', currency: 'USD' })
+  test.each([
+    {
+      name: 'primary fields',
+      request: { amount: '1', currency: 'USD', recipient: '0x1' },
+      expected: { asset: 'USD', amount: 1n, recipient: '0x1' },
+    },
+    {
+      name: 'asset, maxAmountRequired, and payTo aliases',
+      request: { maxAmountRequired: '2', asset: '0x2', payTo: '0x3' },
+      expected: { asset: '0x2', amount: 2n, recipient: '0x3' },
+    },
+    {
+      name: 'primary fields over aliases',
+      request: {
+        amount: '1',
+        maxAmountRequired: '2',
+        currency: 'USD',
+        asset: '0x2',
+        recipient: '0x1',
+        payTo: '0x3',
+      },
+      expected: { asset: 'USD', amount: 1n, recipient: '0x1' },
+    },
+    {
+      name: 'mistyped fields as absent',
+      request: {
+        amount: '3',
+        currency: 'USD',
+        network: 8453,
+        recipient: 7,
+        payTo: '0x3',
+        currencyCode: 5,
+        decimals: '6',
+        methodDetails: { decimals: 2 },
+      },
+      expected: { asset: 'USD', amount: 3n, recipient: '0x3', decimals: 2 },
+    },
+    {
+      name: 'requests without optional fields',
+      request: { amount: '4', currency: 'USD' },
+      expected: { asset: 'USD', amount: 4n },
+    },
+  ])('normalizes native $name', ({ request, expected }) => {
+    expect(mppxRequirement(challenge({ request, meta: { plan: 'pro' } }))).toStrictEqual({
+      protocol: 'mpp',
+      method: 'test',
+      intent: 'charge',
+      network: 'mpp:test',
+      resource: 'api.example.com',
+      ...expected,
+      metadata: { challengeMeta: { plan: 'pro' }, request },
+    })
+  })
+
+  test.each([
+    {
+      name: 'a method network ID and uppercase currency',
+      request: { amount: '25', currency: 'usd', methodDetails: { networkId: 'profile_123' } },
+      network: 'stripe:profile_123',
+      currency: 'USD',
+    },
+    {
+      name: 'an empty method network ID',
+      request: { amount: '25', currency: 'usd', methodDetails: { networkId: '' } },
+      network: 'mpp:stripe',
+      currency: 'USD',
+    },
+    {
+      name: 'an asset without a currency',
+      request: { amount: '25', asset: 'usd' },
+      network: 'mpp:stripe',
+      currency: undefined,
+    },
+  ])('normalizes non-chain MPP methods with $name', ({ request, network, currency }) => {
+    const requirement = mppxRequirement(challenge({ method: 'stripe', request }))
+    expect(requirement).toMatchObject({ network, asset: 'usd' })
+    expect(requirement.currency).toBe(currency)
   })
 
   test('uses Mppx x402 constants and schema', () => {
