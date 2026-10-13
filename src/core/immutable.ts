@@ -25,10 +25,8 @@ function snapshot<value>(input: value, seen: WeakMap<object, unknown>): value {
     const descriptor = descriptors[key] as PropertyDescriptor
     if (descriptor.enumerable && 'value' in descriptor)
       Object.defineProperty(copy, key, {
-        configurable: true,
         enumerable: true,
         value: snapshot(descriptor.value, seen),
-        writable: true,
       })
   }
   return Object.freeze(copy) as value
