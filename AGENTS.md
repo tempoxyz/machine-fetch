@@ -26,5 +26,8 @@
 ## Verification
 
 - Add table-driven tests or fixtures for behavior changes.
+- `pnpm test` enforces 100% coverage of `src/`. `pnpm test:mutation` runs Stryker over `src/`, and CI
+  fails below the configured mutation score. Kill new survivors with tests; mark a mutant equivalent
+  inline (`// Stryker disable next-line <Mutator>: <reason>`) only when no test can observe it.
 - Run `pnpm check`, `pnpm test`, `pnpm build`, and `pnpm audit` before release.
 - All commits must be signed and use Conventional Commits.

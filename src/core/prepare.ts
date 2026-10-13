@@ -68,6 +68,7 @@ function sameOptionalIdentifier(
   right: string | undefined,
   network: string,
 ): boolean {
+  // Stryker disable next-line ConditionalExpression,LogicalOperator: isEvmAddress rejects undefined, so sameIdentifier already compares it strictly; this guard only narrows types
   return left === undefined || right === undefined
     ? left === right
     : sameIdentifier(left, right, network)
@@ -102,6 +103,7 @@ export function createBeforePayment(options: PrepareOptions): BeforePayment {
   const onEvent = options.onEvent
   // Observers run beside the payment, never in front of it, and cannot alter its control flow.
   const emit = (event: MachineFetchEvent) => {
+    // Stryker disable next-line ConditionalExpression: then(undefined) passes the event through unobserved; the guard only skips allocating promises
     if (onEvent)
       void Promise.resolve(event)
         .then(onEvent)

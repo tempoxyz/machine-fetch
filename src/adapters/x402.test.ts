@@ -23,6 +23,33 @@ const context = {
   },
 } as PaymentCreationContext
 
+function paymentRequired(url: string) {
+  return {
+    x402Version: 2,
+    resource: { url },
+    accepts: [
+      { ...context.selectedRequirements, asset: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913' },
+    ],
+  }
+}
+
+/** Challenges unpaid requests and accepts any signed retry. */
+const paywall: typeof fetch = async (input) => {
+  const request = input as Request
+  if (request.headers.has('payment-signature')) return new Response('paid')
+  return new Response(null, {
+    status: 402,
+    headers: { 'payment-required': encodePaymentRequiredHeader(paymentRequired(request.url)) },
+  })
+}
+
+const exactScheme: SchemeNetworkClient = {
+  scheme: 'exact',
+  async createPaymentPayload(x402Version) {
+    return { x402Version, payload: {} }
+  },
+}
+
 function fakeClient() {
   let hook: ((context: PaymentCreationContext) => Promise<unknown>) | undefined
   const client = {
@@ -198,6 +225,52 @@ describe('fromX402', () => {
     expect(entered).toHaveBeenCalledOnce()
     bound.dispose?.()
   })
+
+  test('clears the request signal once its credential is created', async () => {
+    const controller = new AbortController()
+    const client = x402Client.fromConfig({
+      spendControls: false,
+      schemes: [{ network: 'eip155:8453', client: exactScheme }],
+    })
+    const seen: (AbortSignal | undefined)[] = []
+    const bound = fromX402(client, { fetch: paywall }).bind({
+      beforePayment: (_requirement, context) => {
+        seen.push(context?.signal)
+      },
+    })
+
+    await bound.fetch('https://api.example.com/paid', { signal: controller.signal })
+    controller.abort(new Error('finished'))
+    await client.createPaymentPayload(paymentRequired('https://api.example.com/direct'))
+
+    expect(seen).toEqual([controller.signal, undefined])
+    bound.dispose?.()
+  })
+
+  test('calls client methods on the original instance', async () => {
+    class AuditedClient extends x402Client {
+      readonly #responses: unknown[] = []
+
+      override handlePaymentResponse(response: Parameters<x402Client['handlePaymentResponse']>[0]) {
+        this.#responses.push(response)
+        return super.handlePaymentResponse(response)
+      }
+
+      get responses() {
+        return this.#responses.length
+      }
+    }
+    const client = new AuditedClient()
+    client.register('eip155:8453', exactScheme).setSpendControls(false)
+    const bound = fromX402(client, { fetch: paywall }).bind({ beforePayment: () => undefined })
+
+    const response = await bound.fetch('https://api.example.com/paid')
+
+    expect(await response.text()).toBe('paid')
+    expect(client.responses).toBe(1)
+    bound.dispose?.()
+  })
+
   test('creates a paid Fetch wrapper directly from an x402 client', async () => {
     const fake = fakeClient()
 
@@ -230,20 +303,28 @@ describe('fromX402', () => {
     )
   })
 
-  test('binds once, disposes, and reuses one client hook', async () => {
+  test('binds once per client, disposes, and reuses one client hook', async () => {
     const fake = fakeClient()
+    const register = vi.spyOn(fake.client, 'onBeforePaymentCreation')
     const adapter = fromX402(fake.client, { fetch: async () => new Response('ok') })
     const bound = adapter.bind({ beforePayment: () => undefined })
+    const alreadyBound = new TypeError('This x402 client is already bound to machine-fetch')
 
-    expect(() => adapter.bind({ beforePayment: () => undefined })).toThrow('already bound')
+    expect(() => adapter.bind({ beforePayment: () => undefined })).toThrow(alreadyBound)
+    expect(() => fromX402(fake.client).bind({ beforePayment: () => undefined })).toThrow(
+      alreadyBound,
+    )
     await expect(fake.hook()?.(context)).resolves.toBeUndefined()
     bound.dispose?.()
     await expect(fake.hook()?.(context)).resolves.toBeUndefined()
 
-    const rebound = fromX402(fake.client).bind({
-      beforePayment: () => undefined,
-    })
+    const beforePayment = vi.fn()
+    const rebound = fromX402(fake.client).bind({ beforePayment })
     bound.dispose?.()
+    expect(() => adapter.bind({ beforePayment: () => undefined })).toThrow(alreadyBound)
+    await expect(fake.hook()?.(context)).resolves.toBeUndefined()
+    expect(beforePayment).toHaveBeenCalledOnce()
+    expect(register).toHaveBeenCalledOnce()
     rebound.dispose?.()
   })
 

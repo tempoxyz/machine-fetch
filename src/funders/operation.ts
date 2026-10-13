@@ -49,7 +49,6 @@ export async function settleOperation(
     if (failure) await releaseUnsubmitted(operation, store, failure)
   }
   try {
-    signal.throwIfAborted()
     if (options.submit) {
       const request = Object.freeze({ ...operation.request, signal })
       const result = await route.submit({ quote: operation.quote, request })

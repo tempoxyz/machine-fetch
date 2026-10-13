@@ -84,6 +84,7 @@ export function tempoDex(options: TempoDexOptions = {}): Funder {
       // the existing balance, and Mppx rejects a shortfall.
       if (
         tokenIn.length === 0 ||
+        // Stryker disable next-line OptionalChaining: same-currency inputs imply a requested token
         (policy.sameCurrencyOnly && requested?.currency !== mppxDefaultInputCurrency)
       )
         return Object.freeze({ context: Object.freeze({ autoSwap: false }) })

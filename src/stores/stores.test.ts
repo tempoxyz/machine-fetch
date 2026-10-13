@@ -1,9 +1,11 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import fc from 'fast-check'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { storedOperation as operation } from '../../test/fixtures/store.js'
+import { browserStorage, storedOperation as operation } from '../../test/fixtures/store.js'
 import { OperationStoreError } from '../core/errors.js'
+import type { CrossChainOperation } from '../interfaces/cross-chain.js'
 import { fileStore } from './file.js'
 import { localStorageStore } from './local-storage.js'
 import { memoryStore } from './memory.js'
@@ -14,31 +16,6 @@ function directory() {
   const path = mkdtempSync(join(tmpdir(), 'machine-fetch-store-'))
   directories.push(path)
   return path
-}
-function browser() {
-  const values = new Map<string, string>()
-  const storage = {
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => {
-      values.set(key, value)
-    },
-    removeItem: (key: string) => {
-      values.delete(key)
-    },
-  }
-  const tails = new Map<string, Promise<unknown>>()
-  // Model origin-scoped exclusive lock queues; two store instances share this manager.
-  const locks = {
-    request(name: string, callback: () => unknown) {
-      const next = (tails.get(name) ?? Promise.resolve()).then(callback)
-      tails.set(
-        name,
-        next.catch(() => undefined),
-      )
-      return next
-    },
-  } as Pick<LockManager, 'request'>
-  return { values, storage, locks }
 }
 
 afterEach(() => {
@@ -57,7 +34,7 @@ describe.each([
   {
     name: 'localStorage',
     create: () => {
-      const options = browser()
+      const options = browserStorage()
       return () => localStorageStore(options)
     },
   },
@@ -142,7 +119,7 @@ test('memory stores are explicitly isolated', async () => {
 })
 
 test('browser defaults work and namespaces isolate records', async () => {
-  const options = browser()
+  const options = browserStorage()
   vi.stubGlobal('localStorage', options.storage)
   vi.stubGlobal('navigator', { locks: options.locks })
   const store = localStorageStore()
@@ -152,7 +129,7 @@ test('browser defaults work and namespaces isolate records', async () => {
 })
 
 test.each(['storage', 'locks', 'navigator'])('browser rejects unavailable %s', (missing) => {
-  const options = browser()
+  const options = browserStorage()
   vi.stubGlobal('localStorage', missing === 'storage' ? undefined : options.storage)
   vi.stubGlobal(
     'navigator',
@@ -164,7 +141,7 @@ test.each(['storage', 'locks', 'navigator'])('browser rejects unavailable %s', (
 })
 
 test('browser storage failures stop claims and preserve existing state on reference failure', async () => {
-  const options = browser()
+  const options = browserStorage()
   const store = localStorageStore(options)
   const write = vi.spyOn(options.storage, 'setItem')
   write.mockImplementationOnce(() => {
@@ -184,7 +161,7 @@ test('browser storage failures stop claims and preserve existing state on refere
 })
 
 test('browser corruption is never interpreted as a missing record', async () => {
-  const options = browser()
+  const options = browserStorage()
   options.values.set(JSON.stringify(['machine-fetch:operations', operation.id]), '{broken')
   const store = localStorageStore(options)
   await expect(store.get(operation.id)).rejects.toMatchObject({
@@ -195,12 +172,102 @@ test('browser corruption is never interpreted as a missing record', async () => 
   await expect(store.setReference(operation.id, 'tx')).rejects.toThrow()
 })
 
-test.each(['null', '{}', '{"version":2}', '{"version":1,"operation":{"id":"other"}}'])(
-  'rejects incompatible persisted records: %s',
-  (value) => {
-    expect(() => deserialize(value, operation.id)).toThrow('Invalid operation record')
-  },
+test.each([
+  'null',
+  '{}',
+  '{"version":2}',
+  '{"version":1}',
+  '{"version":1,"operation":null}',
+  '{"version":1,"operation":{"id":"other"}}',
+])('rejects incompatible persisted records: %s', (value) => {
+  expect(() => deserialize(value, operation.id)).toThrow(
+    new OperationStoreError('Invalid operation record'),
+  )
+})
+
+test('reads and writes the versioned, tagged record format', () => {
+  const tagged = {
+    id: 'operation',
+    amount: -5n,
+    tag: '~machine-fetch:bigint:5',
+    text: 'bigint:5',
+  } as unknown as CrossChainOperation
+  const record =
+    '{"version":1,"operation":{"id":"operation","amount":"~machine-fetch:bigint:-5",' +
+    '"tag":"~machine-fetch:string:~machine-fetch:bigint:5","text":"bigint:5"}}'
+  expect(serialize(tagged)).toBe(record)
+  expect(deserialize(record, 'operation')).toStrictEqual(tagged)
+})
+
+const prefix = '~machine-fetch:'
+const tags = [prefix, `${prefix}bigint:`, `${prefix}string:`]
+/** Strings including Unicode, `__proto__`, and values that look like serialization tags. */
+const text = fc.oneof(
+  fc.string({ unit: 'grapheme' }),
+  fc.string({ unit: 'binary' }),
+  fc.constantFrom('', '__proto__', ...tags),
+  fc.tuple(fc.constantFrom(...tags), fc.string()).map(([tag, value]) => `${tag}${value}`),
+  fc.bigInt().map((value) => `${prefix}bigint:${value}`),
 )
+/** JSON-compatible provider data with nested bigints, including zero and negatives. */
+const { data } = fc.letrec<{ data: unknown }>((tie) => ({
+  data: fc.oneof(
+    { depthSize: 'small' },
+    fc.constant(null),
+    fc.boolean(),
+    fc.integer(),
+    fc.bigInt(),
+    fc.constantFrom(0n, -1n),
+    text,
+    fc.array(tie('data'), { maxLength: 4 }),
+    fc.dictionary(text, tie('data'), { maxKeys: 4, noNullPrototype: true }),
+  ),
+}))
+const operations = fc
+  .record({ id: text, reference: fc.option(text, { nil: undefined }), amountIn: fc.bigInt(), data })
+  .map(
+    ({ id, reference, amountIn, data }): CrossChainOperation => ({
+      ...operation,
+      id,
+      request: { ...operation.request, id },
+      quote: { ...operation.quote, amountIn, data },
+      ...(reference === undefined ? {} : { reference }),
+    }),
+  )
+
+test('round-trips every JSON-compatible operation', () => {
+  fc.assert(
+    fc.property(operations, (generated) => {
+      expect(deserialize(serialize(generated), generated.id)).toStrictEqual(generated)
+    }),
+    { numRuns: 200 },
+  )
+})
+
+test('either returns or throws OperationStoreError for arbitrary records', () => {
+  const records = fc.oneof(
+    fc.string(),
+    fc.jsonValue().map((value) => JSON.stringify(value)),
+    fc
+      .record({ version: fc.oneof(fc.constant(1), fc.jsonValue()), operation: fc.jsonValue() })
+      .map((value) => JSON.stringify(value)),
+    text.map((value) => JSON.stringify({ version: 1, operation: { id: operation.id, value } })),
+    fc.tuple(operations.map(serialize), fc.nat(), fc.string()).map(([record, index, inserted]) => {
+      const at = index % (record.length + 1)
+      return `${record.slice(0, at)}${inserted}${record.slice(at + 1)}`
+    }),
+  )
+  fc.assert(
+    fc.property(records, (record) => {
+      try {
+        deserialize(record, operation.id)
+      } catch (error) {
+        expect(error).toBeInstanceOf(OperationStoreError)
+      }
+    }),
+    { numRuns: 200 },
+  )
+})
 
 test.each([() => undefined, Symbol('opaque')])('rejects nonserializable provider data', (data) => {
   expect(() => serialize({ ...operation, quote: { ...operation.quote, data } })).toThrow(

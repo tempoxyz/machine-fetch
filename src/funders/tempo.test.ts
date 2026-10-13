@@ -32,8 +32,30 @@ describe('tempoDex', () => {
       }),
     ).toThrow('does not support maxFundingSpend')
   })
+
+  test('checks cancellation before building auto-swap context', () => {
+    const reason = new Error('cancelled')
+    expect(() =>
+      tempoDex().prepare(requirement, {
+        policy: { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineSeconds: 30 },
+        signal: AbortSignal.abort(reason),
+      }),
+    ).toThrow(reason)
+  })
+
+  test('disables auto-swap for a requested token outside its outputs', () => {
+    const context: FundContext = {
+      signal,
+      policy: { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineSeconds: 30 },
+    }
+    expect(tempoDex().prepare({ ...requirement, asset: ousd }, context)).toEqual({
+      context: { autoSwap: false },
+    })
+  })
+
   test('resolves canonical Tempo USD metadata', async () => {
     const source = tempoDex({ inputs: [ousd] })
+    expect(source.name).toBe('tempo-dex')
     expect(source.resolve?.(requirement)).toMatchObject({
       asset: getAddress(pathUsd),
       currency: 'USD',
@@ -73,6 +95,7 @@ describe('tempoDex', () => {
 
   test.each([
     [{ ...requirement, protocol: 'x402' }, 'protocol'],
+    [{ ...requirement, method: 'stripe' }, 'method'],
     [{ ...requirement, network: 'eip155:42431' }, 'network'],
     [{ ...requirement, asset: ousd }, 'token'],
     [{ ...requirement, asset: 'USD' }, 'non-address asset'],

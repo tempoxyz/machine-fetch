@@ -215,7 +215,6 @@ async function acquire(settings: Settings, attempt: Attempt): Promise<PaymentPre
   const { from, to } = settings
   const { requirement, operationId, policy, signal } = attempt
   const balance = await readBalance(settings.balance, to)
-  signal.throwIfAborted()
   if (balance >= requirement.amount)
     return Object.freeze({ funding: availableReceipt(to.network, to.asset, requirement.amount) })
   const amountOut = requirement.amount - balance
@@ -282,16 +281,20 @@ async function selectQuote(
     settings.routes,
     settings.concurrency,
     async (route): Promise<Candidate | undefined> => {
-      request.signal.throwIfAborted()
       const quote = immutableSnapshot(await quoteRoute(route, request, settings.timeoutMs))
       return validQuote(quote, request) && validGuarantees(quote, request, route, limits)
         ? { quote, route }
         : undefined
     },
   )
+  // The first configured route wins ties.
   const selected = results
     .filter(({ quote }) => validQuote(quote, request))
-    .sort((left, right) => compareQuotes(left.quote, right.quote))[0]
+    .reduce<Candidate | undefined>(
+      (best, candidate) =>
+        !best || candidate.quote.amountIn < best.quote.amountIn ? candidate : best,
+      undefined,
+    )
   if (!selected)
     throw new NoRouteError('No trusted cross-chain route can fund the payment', {
       cause: failureCause(failures, 'Cross-chain quote failures'),
@@ -299,14 +302,14 @@ async function selectQuote(
   return selected
 }
 
-function validQuote(quote: CrossChainQuoteBase, request: CrossChainRequest): boolean {
+function validQuote(quote: CrossChainQuote, request: CrossChainRequest): boolean {
   return (
     typeof quote.amountIn === 'bigint' &&
     typeof quote.reference === 'string' &&
     quote.amountIn > 0n &&
     quote.reference.length > 0 &&
-    (quote.expiresAt === undefined || Number.isSafeInteger(quote.expiresAt)) &&
-    Math.min(quote.expiresAt ?? request.deadline, request.deadline) > nowSeconds()
+    Number.isSafeInteger(quote.expiresAt) &&
+    Math.min(quote.expiresAt, request.deadline) > nowSeconds()
   )
 }
 
@@ -320,10 +323,6 @@ function quoteRoute(
     signal: request.signal,
     timeoutError: () => new FundingError(`Cross-chain route ${route.name} quote timed out`),
   })
-}
-
-function compareQuotes(left: CrossChainQuoteBase, right: CrossChainQuoteBase): number {
-  return left.amountIn < right.amountIn ? -1 : left.amountIn > right.amountIn ? 1 : 0
 }
 
 /**

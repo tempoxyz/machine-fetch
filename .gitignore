@@ -7,3 +7,7 @@ node_modules
 # Local verification evidence
 test/mainnet/results/
 scripts/verify/results/
+
+# Mutation testing
+.stryker-tmp/
+reports/

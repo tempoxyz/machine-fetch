@@ -1,5 +1,20 @@
-import { describe, expect, test } from 'vitest'
+import fc from 'fast-check'
+import { describe, expect, test, vi } from 'vitest'
 import { immutableSnapshot } from './immutable.js'
+
+const plainData = fc.anything({ maxDepth: 4, withBigInt: true, withNullPrototype: true })
+const properties = { numRuns: 100 } as const
+
+/** Collects every object node reachable through own data properties, without invoking getters. */
+function nodes(value: unknown, found: object[] = []): object[] {
+  if (value === null || typeof value !== 'object') return found
+  found.push(value)
+  for (const key of Reflect.ownKeys(value)) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)
+    if (descriptor && 'value' in descriptor) nodes(descriptor.value, found)
+  }
+  return found
+}
 
 describe('immutableSnapshot', () => {
   test('leaves opaque values intact and deeply copies plain data', () => {
@@ -37,6 +52,69 @@ describe('immutableSnapshot', () => {
     expect(Object.hasOwn(snapshot, 'hidden')).toBe(false)
     expect(Object.hasOwn(snapshot, 'accessor')).toBe(false)
     expect(Object.isFrozen(snapshot)).toBe(true)
+  })
+
+  test.each([
+    { name: 'null', value: null },
+    { name: 'undefined', value: undefined },
+    { name: 'a number', value: 0 },
+    { name: 'a string', value: 'text' },
+    { name: 'a bigint', value: 1n },
+    { name: 'a symbol', value: Symbol('opaque') },
+    { name: 'a function', value: () => undefined },
+    { name: 'a date', value: new Date(0) },
+    { name: 'a map', value: new Map([['key', { value: 1 }]]) },
+    { name: 'a typed array', value: new Uint8Array([1]) },
+    { name: 'a class instance', value: new (class Opaque {})() },
+  ])('returns $name unchanged', ({ value }) => {
+    expect(immutableSnapshot(value)).toBe(value)
+    if (typeof value === 'object' && value !== null) expect(Object.isFrozen(value)).toBe(false)
+  })
+
+  test('preserves shared and cyclic arrays', () => {
+    const shared = [{ value: 1 }]
+    const cycle: unknown[] = []
+    cycle.push(cycle)
+
+    const snapshot = immutableSnapshot({ left: shared, right: shared, cycle })
+
+    expect(snapshot.left).toBe(snapshot.right)
+    expect(snapshot.left).not.toBe(shared)
+    expect(snapshot.cycle[0]).toBe(snapshot.cycle)
+    expect(Object.isFrozen(snapshot.cycle)).toBe(true)
+  })
+
+  test('copies generated plain data into frozen nodes that never alias the input', () => {
+    fc.assert(
+      fc.property(plainData, (input) => {
+        const snapshot = immutableSnapshot(input)
+        const originals = new Set(nodes(input))
+
+        expect(snapshot).toStrictEqual(input)
+        for (const node of nodes(snapshot)) {
+          expect(Object.isFrozen(node)).toBe(true)
+          expect(originals.has(node)).toBe(false)
+        }
+      }),
+      properties,
+    )
+  })
+
+  test('omits generated record accessors without invoking them', () => {
+    const accessor = Symbol('accessor')
+    fc.assert(
+      fc.property(plainData, (input) => {
+        const get = vi.fn()
+        for (const node of nodes(input))
+          if (!Array.isArray(node)) Object.defineProperty(node, accessor, { enumerable: true, get })
+
+        const snapshot = immutableSnapshot(input)
+
+        expect(get).not.toHaveBeenCalled()
+        for (const node of nodes(snapshot)) expect(Object.hasOwn(node, accessor)).toBe(false)
+      }),
+      properties,
+    )
   })
 
   test.each([

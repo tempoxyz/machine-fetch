@@ -22,14 +22,17 @@ vi.mock('node:fs/promises', async (original) => {
 })
 const actual = await vi.importActual<typeof promises>('node:fs/promises')
 
-/** Opens real handles, failing one method on the nth open call. */
+/** Opens real handles, failing one method on the nth open call (none for 0); returns them all. */
 function failOnOpen(nth: number, method: 'writeFile' | 'sync', error: Error) {
   let calls = 0
+  const handles: promises.FileHandle[] = []
   vi.mocked(promises.open).mockImplementation(async (...args) => {
     const handle = await actual.open(...args)
+    handles.push(handle)
     if (++calls === nth) Object.assign(handle, { [method]: () => Promise.reject(error) })
     return handle
   })
+  return handles
 }
 const directories: string[] = []
 function directory() {
@@ -66,6 +69,7 @@ test('corruption and filesystem errors are not treated as absent state', async (
   fs.writeFileSync(join(path, record), '{broken')
   await expect(store.get(operation.id)).rejects.toMatchObject({
     name: 'OperationStoreError',
+    message: 'Invalid operation record',
     cause: expect.any(SyntaxError),
   })
   expect(await store.claim(operation)).toBe(false)
@@ -88,12 +92,25 @@ test.each(['write', 'sync', 'link'] as const)(
     if (stage === 'link') vi.mocked(promises.link).mockImplementationOnce(fail)
     await expect(store.claim(operation)).rejects.toMatchObject({
       name: 'OperationStoreError',
+      message: 'Operation store failed',
       cause: error,
     })
     expect(await store.get(operation.id)).toBeUndefined()
     expect(fs.readdirSync(path)).toEqual([])
   },
 )
+
+test.each([
+  { name: 'a successful claim', nth: 0, method: 'sync', status: 'fulfilled', opened: 2 },
+  { name: 'a failed record write', nth: 1, method: 'writeFile', status: 'rejected', opened: 1 },
+  { name: 'a failed record sync', nth: 1, method: 'sync', status: 'rejected', opened: 1 },
+  { name: 'a failed directory sync', nth: 2, method: 'sync', status: 'rejected', opened: 2 },
+] as const)('closes every file handle after $name', async ({ nth, method, status, opened }) => {
+  const handles = failOnOpen(nth, method, new Error('Injected I/O failure'))
+  const [result] = await Promise.allSettled([fileStore(directory()).claim(operation)])
+  expect(result.status).toBe(status)
+  expect(handles.map((handle) => handle.fd)).toEqual(Array(opened).fill(-1))
+})
 
 test('an error after publication leaves the claim available for recovery and blocks resubmission', async () => {
   const path = directory()
@@ -144,6 +161,19 @@ test('a release that loses to a concurrent reference is rejected', async () => {
     'Cannot release a submitted operation',
   )
   expect(await store.get(operation.id)).toEqual({ ...operation, reference: 'tx' })
+})
+
+test('releasing a submitted operation fails before writing a release marker', async () => {
+  const store = fileStore(directory())
+  await store.claim(operation)
+  await store.setReference(operation.id, 'tx')
+  vi.mocked(promises.open).mockClear()
+  vi.mocked(promises.link).mockClear()
+  await expect(store.release?.(operation.id)).rejects.toStrictEqual(
+    new OperationStoreError('Cannot release a submitted operation'),
+  )
+  expect(promises.open).not.toHaveBeenCalled()
+  expect(promises.link).not.toHaveBeenCalled()
 })
 
 test('orphaned temporary files never count as claimed operations', async () => {

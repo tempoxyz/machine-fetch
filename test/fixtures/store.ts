@@ -25,3 +25,29 @@ export const storedOperation: CrossChainOperation = {
     data: { nested: [1n, '~machine-fetch:bigint:42', { bigint: '12' }, null] },
   },
 }
+
+/** In-memory localStorage and an origin-scoped exclusive lock queue shared by store instances. */
+export function browserStorage() {
+  const values = new Map<string, string>()
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      values.set(key, value)
+    },
+    removeItem: (key: string) => {
+      values.delete(key)
+    },
+  }
+  const tails = new Map<string, Promise<unknown>>()
+  const locks = {
+    request(name: string, callback: () => unknown) {
+      const next = (tails.get(name) ?? Promise.resolve()).then(callback)
+      tails.set(
+        name,
+        next.catch(() => undefined),
+      )
+      return next
+    },
+  } as Pick<LockManager, 'request'>
+  return { values, storage, locks }
+}

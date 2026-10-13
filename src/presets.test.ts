@@ -12,6 +12,7 @@ describe('funding presets', () => {
     expect(token.addresses[base.id]).toBe(usdc.addresses[base.id])
     expect(token.currency).toBe('USD')
     expect(token.decimals).toBe(6)
+    expect(token.name).toBe('USD Coin')
     expect(token.symbol).toBe('USDC')
     expect(Object.isFrozen(token)).toBe(true)
     expect(Object.isFrozen(token.addresses)).toBe(true)
