@@ -222,7 +222,7 @@ type QuoteValues = Readonly<{
   amountIn: bigint
   amountOut: bigint
   minAmountOut: bigint
-  expiresAt?: number
+  expiresAt: number | undefined
 }>
 
 function validateOptions<const options extends PrivyRouteOptions>(value: options): options {
@@ -318,7 +318,7 @@ function parseQuote(response: unknown, terms: Terms): QuoteValues {
       throw new FundingError('Privy quote expiry is invalid')
     expiresAt = response.expires_at
   }
-  return { amountIn, amountOut, minAmountOut, ...(expiresAt === undefined ? {} : { expiresAt }) }
+  return { amountIn, amountOut, minAmountOut, expiresAt }
 }
 
 function validateAction(
@@ -330,6 +330,7 @@ function validateAction(
 }> {
   if (
     action.type !== 'swap' ||
+    // Stryker disable next-line ConditionalExpression: both callers pass only succeeded actions
     action.status !== 'succeeded' ||
     action.caip2 !== terms.fromNetwork ||
     !sameDestinationNetwork(action.destination_caip2, terms) ||
