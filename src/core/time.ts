@@ -14,6 +14,7 @@ export function sleep(milliseconds: number, signal?: AbortSignal): Promise<void>
     if (signal?.aborted) return reject(signal.reason)
     const abort = () => {
       clearTimeout(timer)
+      // Stryker disable next-line OptionalChaining: abort only runs as a listener on signal, so signal is defined
       reject(signal?.reason)
     }
     const timer = setTimeout(() => {
@@ -47,10 +48,12 @@ export async function withTimeout<value>(
     rejectEarly = reject
   })
   // Reject before aborting so work that rejects on abort cannot win the race.
+  // Stryker disable OptionalChaining: abort only runs as a listener on signal, so signal is defined
   const abort = () => {
     rejectEarly(abortError(signal?.reason))
     controller.abort(signal?.reason)
   }
+  // Stryker restore OptionalChaining
   signal?.addEventListener('abort', abort, { once: true })
   const timer = setTimeout(() => {
     const error = options.timeoutError()
