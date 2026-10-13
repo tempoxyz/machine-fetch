@@ -8,20 +8,22 @@ export function untilDeadline(deadline: number): number {
   return Math.max(0, deadline * 1_000 - Date.now())
 }
 
+/** Stands in for an omitted signal, so cancellation paths need no undefined checks. */
+const neverAborted = new AbortController().signal
+
 /** Resolves after a delay, or rejects with the signal's reason when it aborts first. */
-export function sleep(milliseconds: number, signal?: AbortSignal): Promise<void> {
+export function sleep(milliseconds: number, signal = neverAborted): Promise<void> {
   return new Promise((resolve, reject) => {
-    if (signal?.aborted) return reject(signal.reason)
+    if (signal.aborted) return reject(signal.reason)
     const abort = () => {
       clearTimeout(timer)
-      // Stryker disable next-line OptionalChaining: abort only runs as a listener on signal, so signal is defined
-      reject(signal?.reason)
+      reject(signal.reason)
     }
     const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', abort)
+      signal.removeEventListener('abort', abort)
       resolve()
     }, milliseconds)
-    signal?.addEventListener('abort', abort, { once: true })
+    signal.addEventListener('abort', abort, { once: true })
   })
 }
 
@@ -39,22 +41,20 @@ export async function withTimeout<value>(
     abortError?(reason: unknown): unknown
   }>,
 ): Promise<value> {
-  const { signal } = options
+  const signal = options.signal ?? neverAborted
   const abortError = options.abortError ?? ((reason: unknown) => reason)
-  if (signal?.aborted) throw abortError(signal.reason)
+  if (signal.aborted) throw abortError(signal.reason)
   const controller = new AbortController()
   let rejectEarly!: (error: unknown) => void
   const early = new Promise<never>((_resolve, reject) => {
     rejectEarly = reject
   })
   // Reject before aborting so work that rejects on abort cannot win the race.
-  // Stryker disable OptionalChaining: abort only runs as a listener on signal, so signal is defined
   const abort = () => {
-    rejectEarly(abortError(signal?.reason))
-    controller.abort(signal?.reason)
+    rejectEarly(abortError(signal.reason))
+    controller.abort(signal.reason)
   }
-  // Stryker restore OptionalChaining
-  signal?.addEventListener('abort', abort, { once: true })
+  signal.addEventListener('abort', abort, { once: true })
   const timer = setTimeout(() => {
     const error = options.timeoutError()
     rejectEarly(error)
@@ -64,6 +64,6 @@ export async function withTimeout<value>(
     return await Promise.race([run(controller.signal), early])
   } finally {
     clearTimeout(timer)
-    signal?.removeEventListener('abort', abort)
+    signal.removeEventListener('abort', abort)
   }
 }

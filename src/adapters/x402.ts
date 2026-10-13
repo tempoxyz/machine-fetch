@@ -73,6 +73,7 @@ export function fromX402(client: x402Client, options: FromX402Options = {}): Pay
                   })
                 }
               const value = Reflect.get(target, key)
+              // Stryker disable next-line ConditionalExpression: upstream reads only methods through this proxy
               return typeof value === 'function' ? value.bind(target) : value
             },
           })

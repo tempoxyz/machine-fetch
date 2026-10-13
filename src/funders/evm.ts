@@ -59,6 +59,7 @@ export function evmRoute<const route extends EvmRoute>(route: route): route {
 export function evmFund(options: EvmFundOptions): Funder {
   validateOptions(options)
   const configured = optionsSnapshot(options)
+  // One settled tail per chain and account; the set of keys is bounded by the configured accounts.
   const locks = new Map<string, Promise<void>>()
   return Object.freeze({
     name: 'evm',
@@ -172,9 +173,14 @@ async function selectCandidate(
     },
   )
   context.signal.throwIfAborted()
+  const preferred = isPreferred(currencyOf(resolved.token))
+  // The first configured candidate wins ties.
   const selected = results
     .filter(({ quote }) => isLive(quote))
-    .sort(compareCandidates(currencyOf(resolved.token)))[0]
+    .reduce<Candidate | undefined>(
+      (best, candidate) => (!best || preferred(candidate, best) ? candidate : best),
+      undefined,
+    )
   if (!selected)
     throw new NoRouteError('No trusted route can acquire the required payment asset', {
       cause: failureCause(failures, 'Route quote failures'),
@@ -278,22 +284,24 @@ function resolveTokens(tokens: readonly Token[], chainId: number): EvmToken[] {
 }
 
 /**
- * Orders candidates totally: inputs in the target currency first, then other currencies by code,
- * then the lowest decimal-normalized input. Amounts are compared only within one currency because
- * no exchange rate is known.
+ * Whether `left` strictly precedes `right`: inputs in the target currency first, then other
+ * currencies by code, then the lowest decimal-normalized input. Amounts are compared only within one
+ * currency because no exchange rate is known.
  */
-function compareCandidates(targetCurrency: string) {
-  return (left: Candidate, right: Candidate): number => {
+function isPreferred(targetCurrency: string) {
+  return (left: Candidate, right: Candidate): boolean => {
     const leftCurrency = currencyOf(left.tokenIn)
     const rightCurrency = currencyOf(right.tokenIn)
     if (leftCurrency !== rightCurrency) {
-      if (leftCurrency === targetCurrency) return -1
-      if (rightCurrency === targetCurrency) return 1
-      return leftCurrency < rightCurrency ? -1 : 1
+      if (leftCurrency === targetCurrency) return true
+      if (rightCurrency === targetCurrency) return false
+      // Stryker disable next-line EqualityOperator: the currencies differ here, so < and <= agree
+      return leftCurrency < rightCurrency
     }
-    const leftScaled = left.quote.amountIn * 10n ** BigInt(right.tokenIn.decimals)
-    const rightScaled = right.quote.amountIn * 10n ** BigInt(left.tokenIn.decimals)
-    return leftScaled < rightScaled ? -1 : leftScaled > rightScaled ? 1 : 0
+    return (
+      left.quote.amountIn * 10n ** BigInt(right.tokenIn.decimals) <
+      right.quote.amountIn * 10n ** BigInt(left.tokenIn.decimals)
+    )
   }
 }
 
@@ -318,8 +326,6 @@ async function withLock<value>(
     return await run()
   } finally {
     release()
-    // Stryker disable next-line CallExpression: keeping a settled tail only grows the map
-    if (locks.get(key) === tail) locks.delete(key)
   }
 }
 

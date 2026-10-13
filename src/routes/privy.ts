@@ -311,6 +311,7 @@ function parseQuote(response: unknown, terms: Terms): QuoteValues {
   let expiresAt: number | undefined
   if (response.expires_at !== undefined) {
     if (
+      // Stryker disable next-line ConditionalExpression: Number.isSafeInteger also rejects non-numbers; typeof only narrows the type
       typeof response.expires_at !== 'number' ||
       !Number.isSafeInteger(response.expires_at) ||
       response.expires_at <= nowSeconds()
