@@ -82,6 +82,7 @@ export function evmFund(options: EvmFundOptions): Funder {
       if (!client) throw new FundingError(`No Viem client configured for chain ${resolved.chainId}`)
       const account = configured.account ?? client.account?.address
       if (!account) throw new FundingError('An EVM account address is required')
+      // Stryker disable next-line MethodExpression: any consistent case fold yields equal lock keys
       const key = `${resolved.chainId}:${account.toLowerCase()}`
       return withLock(locks, key, () =>
         acquire({ options: configured, context, client, account, requirement, resolved }),
@@ -317,6 +318,7 @@ async function withLock<value>(
     return await run()
   } finally {
     release()
+    // Stryker disable next-line CallExpression: keeping a settled tail only grows the map
     if (locks.get(key) === tail) locks.delete(key)
   }
 }
@@ -351,6 +353,7 @@ function tokenSnapshot(token: Token): Token {
     symbol: token.symbol,
   })
   // Viem tokens are callable; freezing in place keeps the call signature in the type.
+  // Stryker disable next-line CallExpression: defense in depth; routes get resolved copies
   Object.freeze(snapshot)
   return snapshot
 }

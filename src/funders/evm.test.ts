@@ -1,9 +1,10 @@
-import type { Address } from 'viem'
+import fc from 'fast-check'
+import { type Address, erc20Abi } from 'viem'
 import { readContract } from 'viem/actions'
 import { defineToken, type Token } from 'viem/tokens'
 import { describe, expect, test, vi } from 'vitest'
 import { FundingError, InsufficientFundsError, NoRouteError } from '../core/errors.js'
-import type { EvmClient, EvmRoute } from '../interfaces/evm.js'
+import type { EvmClient, EvmExecuteRequest, EvmRoute, EvmToken } from '../interfaces/evm.js'
 import type { FundContext } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
 import { evmFund, evmRoute } from './evm.js'
@@ -14,6 +15,7 @@ const targetAddress = '0x0000000000000000000000000000000000000001' as Address
 const usdcAddress = '0x0000000000000000000000000000000000000002' as Address
 const eurcAddress = '0x0000000000000000000000000000000000000003' as Address
 const account = '0x0000000000000000000000000000000000000004' as Address
+const payer = '0x00000000000000000000000000000000000000Ab' as Address
 const daiAddress = '0x0000000000000000000000000000000000000005' as Address
 const tokenWithoutCurrencyAddress = '0x0000000000000000000000000000000000000006' as Address
 const target = defineToken({
@@ -49,6 +51,32 @@ const tokenOnAnotherChain = defineToken({
   addresses: { 1: '0x0000000000000000000000000000000000000007' },
   decimals: 6,
   symbol: 'OTHER',
+})
+const tokenOnInvalidChains = defineToken({
+  addresses: { 0: targetAddress, 9007199254740992: targetAddress },
+  currency: 'USD',
+  decimals: 6,
+  symbol: 'INVALID',
+})
+const lowercaseEurcAddress = '0x0000000000000000000000000000000000000008' as Address
+const lowercaseEurc = defineToken({
+  addresses: { 8453: lowercaseEurcAddress },
+  currency: 'eurc',
+  decimals: 6,
+  symbol: 'EURC',
+})
+const underscoreEurAddress = '0x0000000000000000000000000000000000000009' as Address
+const underscoreEur = defineToken({
+  addresses: { 8453: underscoreEurAddress },
+  currency: 'EUR_X',
+  decimals: 6,
+  symbol: 'EURX',
+})
+const centUsd = defineToken({
+  addresses: { 8453: '0x0000000000000000000000000000000000000010' },
+  currency: 'usd',
+  decimals: 2,
+  symbol: 'CUSD',
 })
 const client = { account: { address: account } } as unknown as EvmClient
 const requirement: PaymentRequirement = {
@@ -120,6 +148,32 @@ test('cancels EVM quotes before submission and rejects unsupported funding budge
   ).rejects.toThrow('does not support')
 })
 
+test.each([
+  { name: 'before resolving a client', abortWhileResolving: false, clientCalls: 0 },
+  { name: 'while resolving a client', abortWhileResolving: true, clientCalls: 1 },
+])('stops an EVM preparation aborted $name', async ({ abortWhileResolving, clientCalls }) => {
+  const controller = new AbortController()
+  const reason = new Error('cancelled')
+  if (!abortWhileResolving) controller.abort(reason)
+  const resolveClient = vi.fn(() => {
+    if (abortWhileResolving) controller.abort(reason)
+    return client
+  })
+  const balance = vi.fn(() => 0n)
+  const funder = evmFund({
+    outputs: [target],
+    inputs: [usdc],
+    client: resolveClient,
+    balance,
+    routes: [route()],
+  })
+  await expect(funder.prepare(requirement, { ...context, signal: controller.signal })).rejects.toBe(
+    reason,
+  )
+  expect(resolveClient).toHaveBeenCalledTimes(clientCalls)
+  expect(balance).not.toHaveBeenCalled()
+})
+
 function route(overrides: Partial<EvmRoute> = {}): EvmRoute {
   return evmRoute({
     name: 'dex',
@@ -179,16 +233,37 @@ describe('evmFund', () => {
     expect(quote).not.toHaveBeenCalled()
   })
 
-  test('orders non-target currencies deterministically by code', async () => {
+  test.each([
+    {
+      name: 'a missing code before EUR',
+      inputs: [eurc, tokenWithoutCurrency],
+      selected: tokenWithoutCurrencyAddress,
+    },
+    {
+      name: 'a missing code before EUR in reverse input order',
+      inputs: [tokenWithoutCurrency, eurc],
+      selected: tokenWithoutCurrencyAddress,
+    },
+    {
+      name: 'uppercase code, EURC before EUR_X',
+      inputs: [underscoreEur, lowercaseEurc],
+      selected: lowercaseEurcAddress,
+    },
+    {
+      name: 'uppercase code, EURC before EUR_X in reverse input order',
+      inputs: [lowercaseEurc, underscoreEur],
+      selected: lowercaseEurcAddress,
+    },
+  ])('orders non-target currencies by $name', async ({ inputs, selected }) => {
     let funded = false
     const funder = evmFund({
       outputs: [target],
-      inputs: [eurc, tokenWithoutCurrency],
+      inputs,
       client: () => client,
       balance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1000n),
       routes: [
         route({
-          quote: ({ tokenIn }) => ({ amountIn: tokenIn.address === eurcAddress ? 5n : 10n }),
+          quote: ({ tokenIn }) => ({ amountIn: tokenIn.address === selected ? 10n : 5n }),
           execute: () => {
             funded = true
           },
@@ -196,8 +271,82 @@ describe('evmFund', () => {
       ],
     })
     await expect(funder.prepare(requirement, crossCurrencyContext)).resolves.toMatchObject({
-      funding: { assetIn: tokenWithoutCurrencyAddress },
+      funding: { assetIn: selected },
     })
+  })
+
+  test('selects the documented best candidate regardless of input and route order', async () => {
+    type Candidate = Readonly<{ token: Token; route: number; rank: number; amountIn: bigint }>
+    const pool = [usdc, dai, centUsd, eurc, lowercaseEurc, tokenWithoutCurrency]
+    const code = (token: Token) => token.currency?.toUpperCase() ?? ''
+    /** Target currency first, then currency code, then the lowest normalized amount. */
+    const preferred = (left: Candidate, right: Candidate) => {
+      const [leftCode, rightCode] = [code(left.token), code(right.token)]
+      if (leftCode !== rightCode)
+        return leftCode === 'USD' || (rightCode !== 'USD' && leftCode < rightCode)
+      return left.rank < right.rank
+    }
+    // Unique ranks scaled by decimals give distinct normalized amounts, so the best is unique.
+    const cases = fc.record({
+      inputs: fc.shuffledSubarray(pool, { minLength: 1 }),
+      routes: fc.shuffledSubarray([0, 1, 2], { minLength: 1 }),
+      ranks: fc.uniqueArray(fc.integer({ min: 1, max: 1_000 }), {
+        minLength: pool.length * 3,
+        maxLength: pool.length * 3,
+      }),
+    })
+    await fc.assert(
+      fc.asyncProperty(cases, async ({ inputs, routes, ranks }) => {
+        const candidates = inputs.flatMap((token) =>
+          routes.map((index): Candidate => {
+            const rank = ranks[index * pool.length + pool.indexOf(token)] ?? 0
+            const amountIn = BigInt(rank) * 10n ** BigInt(token.decimals)
+            return { token, route: index, rank, amountIn }
+          }),
+        )
+        const amounts = new Map(
+          candidates.map(({ token, route, amountIn }) => [
+            `${route}:${token.addresses[8453]}`,
+            amountIn,
+          ]),
+        )
+        const best = candidates.reduce((left, right) => (preferred(right, left) ? right : left))
+        let funded = false
+        const execute = vi.fn((_request: EvmExecuteRequest) => {
+          funded = true
+          return undefined
+        })
+        const source = evmFund({
+          outputs: [target],
+          inputs,
+          routes: routes.map((index) =>
+            route({
+              name: `route-${index}`,
+              quote: ({ tokenIn }) => ({
+                amountIn: amounts.get(`${index}:${tokenIn.address}`) ?? 0n,
+              }),
+              execute,
+            }),
+          ),
+          client: () => client,
+          balance: ({ token }) =>
+            token.address === targetAddress ? (funded ? 100n : 0n) : 10n ** 30n,
+        })
+
+        await expect(source.prepare(requirement, crossCurrencyContext)).resolves.toMatchObject({
+          funding: {
+            route: `route-${best.route}`,
+            assetIn: best.token.addresses[8453],
+            quotedAmountIn: best.amountIn,
+          },
+        })
+        expect(execute).toHaveBeenCalledOnce()
+        expect(execute.mock.calls[0]?.[0].maxAmountIn).toBe(
+          (best.amountIn * 10_100n + 9_999n) / 10_000n,
+        )
+      }),
+      { numRuns: 100, seed: 4217 },
+    )
   })
 
   test('enriches payment metadata from Viem tokens', async () => {
@@ -208,6 +357,7 @@ describe('evmFund', () => {
       client: () => client,
       balance: () => 100n,
     })
+    expect(source.name).toBe('evm')
     expect(await source.resolve?.(requirement)).toMatchObject({
       currency: 'USD',
       decimals: 6,
@@ -286,13 +436,13 @@ describe('evmFund', () => {
   })
 
   test('collects multiple route quote failures', async () => {
+    const failures = [new Error('one'), new Error('two')]
     const source = evmFund({
       outputs: [target],
       inputs: [usdc],
-      routes: [
-        route({ name: 'one', quote: () => Promise.reject(new Error('one')) }),
-        route({ name: 'two', quote: () => Promise.reject(new Error('two')) }),
-      ],
+      routes: failures.map((failure) =>
+        route({ name: failure.message, quote: () => Promise.reject(failure) }),
+      ),
       client: () => client,
       balance: ({ token }) => (token.address === targetAddress ? 0n : 1_000n),
     })
@@ -301,8 +451,35 @@ describe('evmFund', () => {
       (cause: unknown) => cause,
     )
     expect(error).toBeInstanceOf(NoRouteError)
-    expect((error as Error).cause).toBeInstanceOf(AggregateError)
-    expect(((error as Error).cause as AggregateError).errors).toHaveLength(2)
+    const cause = (error as Error).cause
+    expect(cause).toBeInstanceOf(AggregateError)
+    expect(cause).toMatchObject({ message: 'Route quote failures', errors: failures })
+  })
+
+  test('reports a timed-out route quote as the failure cause', async () => {
+    vi.useFakeTimers()
+    const execute = vi.fn()
+    const source = evmFund({
+      outputs: [target],
+      inputs: [usdc],
+      routes: [route({ name: 'hung', quote: () => new Promise(() => undefined), execute })],
+      timeoutMs: 1_000,
+      client: () => client,
+      balance: ({ token }) => (token.address === targetAddress ? 0n : 1_000n),
+    })
+
+    const preparation = Promise.resolve(source.prepare(requirement, context)).catch(
+      (error: unknown) => error,
+    )
+    await vi.advanceTimersByTimeAsync(1_000)
+    const error = await preparation
+
+    expect(error).toStrictEqual(
+      new NoRouteError('No trusted route can acquire the required payment asset'),
+    )
+    expect(error).toHaveProperty('cause', new FundingError('EVM route hung quote timed out'))
+    expect(execute).not.toHaveBeenCalled()
+    vi.useRealTimers()
   })
 
   test('bounds concurrent route quotes', async () => {
@@ -573,15 +750,45 @@ describe('evmFund', () => {
     await expect(source.prepare(requirement, context)).rejects.toThrow('without acquiring')
   })
 
-  test('rejects cross-currency source tokens by default', async () => {
-    const source = evmFund({
+  test.each([
+    {
+      name: 'the payment token itself',
+      outputs: [target],
+      inputs: [target],
+      asset: targetAddress,
+      fundContext: crossCurrencyContext,
+    },
+    {
+      name: 'cross-currency sources under sameCurrencyOnly',
       outputs: [target],
       inputs: [eurc],
-      routes: [route()],
+      asset: targetAddress,
+      fundContext: context,
+    },
+    {
+      name: 'currency-bearing sources for a payment token without currency',
+      outputs: [tokenWithoutCurrency],
+      inputs: [usdc],
+      asset: tokenWithoutCurrencyAddress,
+      fundContext: context,
+    },
+  ])('treats $name as ineligible', async ({ outputs, inputs, asset, fundContext }) => {
+    const quote = vi.fn()
+    const balance = vi.fn(({ token }: { token: EvmToken }) =>
+      token.address === asset ? 0n : 1_000n,
+    )
+    const source = evmFund({
+      outputs,
+      inputs,
+      routes: [route({ quote })],
       client: () => client,
-      balance: ({ token }) => (token.address === targetAddress ? 0n : 1_000n),
+      balance,
     })
-    await expect(source.prepare(requirement, context)).rejects.toThrow(NoRouteError)
+    await expect(source.prepare({ ...requirement, asset }, fundContext)).rejects.toStrictEqual(
+      new NoRouteError('No eligible payment asset is configured'),
+    )
+    expect(balance).toHaveBeenCalledOnce()
+    expect(quote).not.toHaveBeenCalled()
   })
 
   test('reports empty source balances', async () => {
@@ -592,7 +799,9 @@ describe('evmFund', () => {
       client: () => client,
       balance: () => 0n,
     })
-    await expect(source.prepare(requirement, context)).rejects.toThrow(InsufficientFundsError)
+    await expect(source.prepare(requirement, context)).rejects.toStrictEqual(
+      new InsufficientFundsError('No configured payment asset has a balance'),
+    )
   })
 
   test('serializes preparations for one account and avoids duplicate acquisition', async () => {
@@ -617,24 +826,95 @@ describe('evmFund', () => {
     expect(execute).toHaveBeenCalledTimes(1)
   })
 
-  test.each(['solana:mainnet', 'eip155:0', 'eip155:9007199254740992'])(
-    'ignores unsupported payment network %s',
-    async (network) => {
-      const source = evmFund({
-        outputs: [target],
-        inputs: [usdc],
-        routes: [route()],
-        client: () => client,
-        balance: () => 100n,
-      })
-      const unsupported = { ...requirement, network }
-
-      expect(await source.resolve?.(unsupported)).toBeUndefined()
-      await expect(source.prepare(unsupported, context)).rejects.toThrow(
-        'payment token is not configured',
-      )
+  test.each([
+    {
+      name: 'serializes one account across address case',
+      accounts: [payer, payer.toLowerCase()],
+      running: 1,
     },
-  )
+    { name: 'runs different accounts concurrently', accounts: [account, payer], running: 2 },
+  ])('$name', async ({ accounts, running }) => {
+    const pending = [...accounts]
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const reads: Address[] = []
+    const source = evmFund({
+      outputs: [target],
+      inputs: [usdc],
+      routes: [route()],
+      client: () => ({ account: { address: pending.shift() } }) as unknown as EvmClient,
+      balance: async ({ account }) => {
+        reads.push(account)
+        await gate
+        return 100n
+      },
+    })
+
+    const preparations = [
+      source.prepare(requirement, context),
+      source.prepare(requirement, context),
+    ]
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(reads).toHaveLength(running)
+    release()
+    await Promise.all(preparations)
+    expect(reads).toEqual(accounts)
+  })
+
+  test('keeps later acquisitions queued after an earlier one finishes', async () => {
+    const releases: (() => void)[] = []
+    const source = evmFund({
+      outputs: [target],
+      inputs: [usdc],
+      routes: [route()],
+      client: () => client,
+      balance: async () => {
+        await new Promise<void>((resolve) => releases.push(resolve))
+        return 100n
+      },
+    })
+    const settle = () => new Promise((resolve) => setTimeout(resolve))
+
+    const first = source.prepare(requirement, context)
+    const second = source.prepare(requirement, context)
+    await settle()
+    releases[0]?.()
+    await first
+    await settle()
+    const third = source.prepare(requirement, context)
+    await settle()
+    expect(releases).toHaveLength(2)
+    releases[1]?.()
+    await second
+    await settle()
+    expect(releases).toHaveLength(3)
+    releases[2]?.()
+    await third
+  })
+
+  test.each([
+    'solana:mainnet',
+    'xeip155:8453',
+    'eip155:8453x',
+    'eip155:0',
+    'eip155:9007199254740992',
+  ])('ignores unsupported payment network %s', async (network) => {
+    const source = evmFund({
+      outputs: [target, tokenOnInvalidChains],
+      inputs: [usdc],
+      routes: [route()],
+      client: () => client,
+      balance: () => 100n,
+    })
+    const unsupported = { ...requirement, network }
+
+    expect(await source.resolve?.(unsupported)).toBeUndefined()
+    await expect(source.prepare(unsupported, context)).rejects.toThrow(
+      'payment token is not configured',
+    )
+  })
 
   test('ignores unknown tokens and token definitions without the target chain', async () => {
     const source = evmFund({
@@ -692,21 +972,24 @@ describe('evmFund', () => {
 
   test('uses an explicit account and Viem balanceOf by default', async () => {
     vi.mocked(readContract).mockResolvedValueOnce(100n)
+    const viemClient = { account: undefined } as unknown as EvmClient
     const source = evmFund({
       account,
       outputs: [target],
       inputs: [usdc],
       routes: [route()],
-      client: () => ({ account: undefined }) as unknown as EvmClient,
+      client: () => viemClient,
     })
 
     await expect(source.prepare(requirement, context)).resolves.toMatchObject({
       funding: { status: 'available' },
     })
-    expect(readContract).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ address: targetAddress, args: [account] }),
-    )
+    expect(readContract).toHaveBeenCalledExactlyOnceWith(viemClient, {
+      abi: erc20Abi,
+      address: targetAddress,
+      functionName: 'balanceOf',
+      args: [account],
+    })
   })
 
   test('allows cross-currency acquisition when configured', async () => {
@@ -732,23 +1015,72 @@ describe('evmFund', () => {
   })
 
   test.each([
-    [route({ quote: () => undefined }), 'No trusted route'],
-    [route({ quote: () => ({ amountIn: 0n }) }), 'No trusted route'],
-    [route({ quote: () => ({ amountIn: 50n, expiresAt: 1 }) }), 'No trusted route'],
-    [route({ quote: () => ({ amountIn: 2_000n }) }), 'No trusted route'],
-  ])('rejects unusable route quotes %#', async (unusableRoute, message) => {
+    { name: 'declined', quote: () => undefined },
+    { name: 'zero', quote: () => ({ amountIn: 0n }) },
+    { name: 'expired', quote: () => ({ amountIn: 50n, expiresAt: 1 }) },
+    { name: 'unaffordable', quote: () => ({ amountIn: 2_000n }) },
+  ])('rejects a $name route quote without a failure cause', async ({ quote }) => {
+    const execute = vi.fn()
     const source = evmFund({
       outputs: [target],
       inputs: [usdc],
-      routes: [unusableRoute],
+      routes: [route({ quote, execute })],
       client: () => client,
       balance: ({ token }) => (token.address === targetAddress ? 0n : 1_000n),
     })
 
-    await expect(source.prepare(requirement, context)).rejects.toThrow(message)
+    const preparation = source.prepare(requirement, context)
+    await expect(preparation).rejects.toStrictEqual(
+      new NoRouteError('No trusted route can acquire the required payment asset'),
+    )
+    await expect(preparation).rejects.toHaveProperty('cause', undefined)
+    expect(execute).not.toHaveBeenCalled()
   })
 
-  test('applies route safety settings from policy', async () => {
+  test.each([
+    { name: 'one below', balance: 50n, status: 'rejected', executed: [] },
+    { name: 'equal to', balance: 51n, status: 'fulfilled', executed: [51n] },
+    { name: 'one above', balance: 52n, status: 'fulfilled', executed: [51n] },
+  ])(
+    'uses a quote when the input balance is $name its slippage-adjusted maximum',
+    async ({ balance, status, executed }) => {
+      let funded = false
+      const execute = vi.fn((_request: EvmExecuteRequest) => {
+        funded = true
+        return undefined
+      })
+      const source = evmFund({
+        outputs: [target],
+        inputs: [usdc],
+        routes: [route({ quote: () => ({ amountIn: 50n }), execute })],
+        client: () => client,
+        balance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : balance),
+      })
+
+      const [result] = await Promise.allSettled([source.prepare(requirement, context)])
+
+      expect(result.status).toBe(status)
+      expect(execute.mock.calls.map(([request]) => request.maxAmountIn)).toEqual(executed)
+    },
+  )
+
+  test.each([
+    {
+      name: 'a quote expiring before the policy deadline',
+      quote: { amountIn: 50n, expiresAt: 1_767_225_610 },
+      deadline: 1_767_225_610,
+    },
+    {
+      name: 'the policy deadline before quote expiry',
+      quote: { amountIn: 50n, expiresAt: 1_767_225_700 },
+      deadline: 1_767_225_660,
+    },
+    {
+      name: 'the policy deadline without quote expiry',
+      quote: { amountIn: 50n },
+      deadline: 1_767_225_660,
+    },
+  ])('applies route safety settings from policy with $name', async ({ quote, deadline }) => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
     let funded = false
@@ -756,15 +1088,11 @@ describe('evmFund', () => {
       funded = true
       return undefined
     })
+    const quoteRoute = vi.fn(() => quote)
     const source = evmFund({
       outputs: [target],
       inputs: [usdc],
-      routes: [
-        route({
-          execute,
-          quote: () => ({ amountIn: 50n, expiresAt: 1_767_225_610 }),
-        }),
-      ],
+      routes: [route({ execute, quote: quoteRoute })],
       client: () => client,
       balance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
     })
@@ -774,8 +1102,11 @@ describe('evmFund', () => {
       policy: { ...context.policy, deadlineSeconds: 60, maxSlippageBps: 500 },
     })
 
+    expect(quoteRoute).toHaveBeenCalledWith(
+      expect.objectContaining({ deadline: 1_767_225_660, maxSlippageBps: 500 }),
+    )
     expect(execute).toHaveBeenCalledWith(
-      expect.objectContaining({ deadline: 1_767_225_610, maxAmountIn: 53n }),
+      expect.objectContaining({ deadline, maxAmountIn: 53n, maxSlippageBps: 500, quote }),
     )
     vi.useRealTimers()
   })
