@@ -114,7 +114,7 @@ async function publish(directory: string, destination: string, value: string): P
   const handle = await open(temporary, 'wx', 0o600)
   try {
     try {
-      await handle.writeFile(value, 'utf8')
+      await handle.writeFile(value)
       await handle.sync()
     } finally {
       await handle.close()
