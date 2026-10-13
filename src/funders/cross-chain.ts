@@ -282,7 +282,6 @@ async function selectQuote(
     settings.routes,
     settings.concurrency,
     async (route): Promise<Candidate | undefined> => {
-      request.signal.throwIfAborted()
       const quote = immutableSnapshot(await quoteRoute(route, request, settings.timeoutMs))
       return validQuote(quote, request) && validGuarantees(quote, request, route, limits)
         ? { quote, route }
