@@ -8,6 +8,12 @@
   "disableTypeChecks": false,
   "tsconfigFile": "",
   "reporters": ["clear-text", "progress", "json"],
-  "jsonReporter": { "fileName": "reports/mutation/mutation.json" },
-  "thresholds": { "high": 100, "low": 95, "break": null }
+  "jsonReporter": {
+    "fileName": "reports/mutation/mutation.json"
+  },
+  "thresholds": {
+    "high": 100,
+    "low": 99,
+    "break": 99
+  }
 }
