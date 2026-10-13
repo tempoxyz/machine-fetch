@@ -345,7 +345,7 @@ describe('evmFund', () => {
           (best.amountIn * 10_100n + 9_999n) / 10_000n,
         )
       }),
-      { numRuns: 100, seed: 4217 },
+      { numRuns: 100 },
     )
   })
 

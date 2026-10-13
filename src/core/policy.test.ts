@@ -15,7 +15,7 @@ const requirement = {
 
 const defaults = { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineSeconds: 30 } as const
 const usd = { amount: '0.000001', currency: 'USD' } as const
-const properties = { numRuns: 100, seed: 1 } as const
+const properties = { numRuns: 100 } as const
 const amounts = fc.bigInt({ min: 0n, max: 2n ** 256n })
 const basisPoints = fc.integer({ min: 0, max: 10_000 })
 const digits = (minLength: number, maxLength: number) =>

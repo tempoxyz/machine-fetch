@@ -3,7 +3,7 @@ import { describe, expect, test, vi } from 'vitest'
 import { immutableSnapshot } from './immutable.js'
 
 const plainData = fc.anything({ maxDepth: 4, withBigInt: true, withNullPrototype: true })
-const properties = { numRuns: 100, seed: 1 } as const
+const properties = { numRuns: 100 } as const
 
 /** Collects every object node reachable through own data properties, without invoking getters. */
 function nodes(value: unknown, found: object[] = []): object[] {

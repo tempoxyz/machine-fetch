@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import fc from 'fast-check'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { storedOperation as operation } from '../../test/fixtures/store.js'
+import { browserStorage, storedOperation as operation } from '../../test/fixtures/store.js'
 import { OperationStoreError } from '../core/errors.js'
 import type { CrossChainOperation } from '../interfaces/cross-chain.js'
 import { fileStore } from './file.js'
@@ -16,31 +16,6 @@ function directory() {
   const path = mkdtempSync(join(tmpdir(), 'machine-fetch-store-'))
   directories.push(path)
   return path
-}
-function browser() {
-  const values = new Map<string, string>()
-  const storage = {
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => {
-      values.set(key, value)
-    },
-    removeItem: (key: string) => {
-      values.delete(key)
-    },
-  }
-  const tails = new Map<string, Promise<unknown>>()
-  // Model origin-scoped exclusive lock queues; two store instances share this manager.
-  const locks = {
-    request(name: string, callback: () => unknown) {
-      const next = (tails.get(name) ?? Promise.resolve()).then(callback)
-      tails.set(
-        name,
-        next.catch(() => undefined),
-      )
-      return next
-    },
-  } as Pick<LockManager, 'request'>
-  return { values, storage, locks }
 }
 
 afterEach(() => {
@@ -59,7 +34,7 @@ describe.each([
   {
     name: 'localStorage',
     create: () => {
-      const options = browser()
+      const options = browserStorage()
       return () => localStorageStore(options)
     },
   },
@@ -144,7 +119,7 @@ test('memory stores are explicitly isolated', async () => {
 })
 
 test('browser defaults work and namespaces isolate records', async () => {
-  const options = browser()
+  const options = browserStorage()
   vi.stubGlobal('localStorage', options.storage)
   vi.stubGlobal('navigator', { locks: options.locks })
   const store = localStorageStore()
@@ -154,7 +129,7 @@ test('browser defaults work and namespaces isolate records', async () => {
 })
 
 test.each(['storage', 'locks', 'navigator'])('browser rejects unavailable %s', (missing) => {
-  const options = browser()
+  const options = browserStorage()
   vi.stubGlobal('localStorage', missing === 'storage' ? undefined : options.storage)
   vi.stubGlobal(
     'navigator',
@@ -166,7 +141,7 @@ test.each(['storage', 'locks', 'navigator'])('browser rejects unavailable %s', (
 })
 
 test('browser storage failures stop claims and preserve existing state on reference failure', async () => {
-  const options = browser()
+  const options = browserStorage()
   const store = localStorageStore(options)
   const write = vi.spyOn(options.storage, 'setItem')
   write.mockImplementationOnce(() => {
@@ -186,7 +161,7 @@ test('browser storage failures stop claims and preserve existing state on refere
 })
 
 test('browser corruption is never interpreted as a missing record', async () => {
-  const options = browser()
+  const options = browserStorage()
   options.values.set(JSON.stringify(['machine-fetch:operations', operation.id]), '{broken')
   const store = localStorageStore(options)
   await expect(store.get(operation.id)).rejects.toMatchObject({
@@ -265,7 +240,7 @@ test('round-trips every JSON-compatible operation', () => {
     fc.property(operations, (generated) => {
       expect(deserialize(serialize(generated), generated.id)).toStrictEqual(generated)
     }),
-    { numRuns: 200, seed: 4217 },
+    { numRuns: 200 },
   )
 })
 
@@ -290,7 +265,7 @@ test('either returns or throws OperationStoreError for arbitrary records', () =>
         expect(error).toBeInstanceOf(OperationStoreError)
       }
     }),
-    { numRuns: 200, seed: 4217 },
+    { numRuns: 200 },
   )
 })
 

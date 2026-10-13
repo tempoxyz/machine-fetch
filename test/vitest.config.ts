@@ -20,6 +20,7 @@ const alias = Object.entries(packageJson.exports).map(([subpath, target]) => ({
 export default defineConfig({
   resolve: { alias },
   test: {
+    setupFiles: [fileURLToPath(new URL('./fast-check.ts', import.meta.url))],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json-summary'],
