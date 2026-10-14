@@ -29,8 +29,8 @@ export async function run(options: ClientOptions): Promise<void> {
   await Actions.faucet.fundSync(tempoClient, { account, timeout: 30_000 })
 
   const funder = relay({
-    operationId: () => 'demo-payment',
-    // Faucet-funded demo only; use a persistent store for restart recovery.
+    // Faucet-funded demo only; use a persistent store and a persisted attempt ID for restart
+    // recovery.
     operations: memoryStore(),
     payerPrivateKey: privateKey,
     relayPrivateKey: options.relayPrivateKey,
@@ -56,7 +56,7 @@ export async function run(options: ClientOptions): Promise<void> {
     },
   })
 
-  const response = await fetchPaid(options.url)
+  const response = await fetchPaid.withAttempt('demo-payment')(options.url)
   if (!response.ok) throw new Error(`Payment failed: ${response.status} ${await response.text()}`)
   assert.ok(response.headers.get('payment-receipt'), 'Expected an MPP payment receipt')
   assert.deepEqual(events, ['payment.challenge', 'funding.complete', 'payment.ready'])

@@ -69,7 +69,11 @@ const quoteValiditySeconds = 25 // Tempo source-transaction and accepted-quote e
 const receiptTimeoutMs = 60_000
 const logPageBlocks = 500n // Base's public RPC limits eth_getLogs to 500 blocks per request.
 const quoteAmounts = ['10000', '50000'] // Exact outputs allowed for read-only quote cases.
-const policy = { maxPayment: paymentAmount, maxSlippageBps: 50, deadlineSeconds: 120 }
+const policy = {
+  maxPayment: [{ network: 'eip155:8453', asset: baseUsdc, amount: paymentAmount }],
+  maxSlippageBps: 50,
+  deadlineSeconds: 120,
+}
 
 const bytes32 = /^0x[0-9a-fA-F]{64}$/
 const defaultRunDir = 'relay'
@@ -298,7 +302,7 @@ export async function verify() {
     function makeRoute(useDepositAddress = false) {
       return relayProtocol({
         useDepositAddress,
-        async guarantees(quote, request) {
+        async guarantees({ quote, request }) {
           phase = 'validate-quote'
           log('quote.validating', {
             fromChain: request.from.chainId,
@@ -331,7 +335,7 @@ export async function verify() {
             ],
           }
         },
-        async submit(quote, request) {
+        async submit({ quote, request }) {
           assert(
             !resumeOnlyCases.has(activeCase),
             'Recovery must never submit a new source deposit',
@@ -463,7 +467,6 @@ export async function verify() {
         to,
         routes: [makeRoute(useDepositAddress)],
         balance,
-        operationId: () => activeCase,
         operations,
         timeoutMs: 15_000,
         pollIntervalMs: 1_000,
@@ -793,7 +796,8 @@ export async function verify() {
             }),
             async (origin) => {
               phase = 'paid-fetch'
-              const result = await paid(`${origin}/api/paid`)
+              // The case name is the attempt ID, so a rerun reconciles instead of funding again.
+              const result = await paid.withAttempt(activeCase)(`${origin}/api/paid`)
               phase = 'verify-paid-http-response'
               log('payment.http-response', { status: result.status })
               assert.equal(result.status, 200, 'Paid endpoint did not return HTTP 200')
@@ -925,7 +929,7 @@ export async function verify() {
               return response
             },
             useDepositAddress: quote.depositAddress,
-            guarantees: (quote, request) => ({
+            guarantees: ({ quote, request }) => ({
               maxAmountIn: BigInt(quote.details?.currencyIn?.amount ?? '0'),
               fees: [],
               expiresAt: request.deadline,
