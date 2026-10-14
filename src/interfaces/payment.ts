@@ -64,8 +64,11 @@ export type BoundPaymentClient = Readonly<{
  * context type the client accepts from funders; `never` means funders cannot provide one.
  */
 export type PaymentClient<context = never> = Readonly<{
-  /** Bind the pre-payment hook. Hook rejection must stop signing and propagate to the caller. */
-  bind(options: Readonly<{ beforePayment: BeforePayment<context> }>): BoundPaymentClient
+  /**
+   * Bind the pre-payment hook. Hook rejection must stop signing and propagate to the caller.
+   * Declared as a property so the credential context type is checked strictly.
+   */
+  bind: (options: Readonly<{ beforePayment: BeforePayment<context> }>) => BoundPaymentClient
 }>
 
 /** Lifecycle event emitted for observability; `attemptId` correlates events of one Fetch call. */
