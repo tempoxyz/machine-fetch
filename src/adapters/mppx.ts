@@ -163,6 +163,8 @@ function createMppxPayment<
             polyfill: false,
             async onChallenge(challenge, { createCredential }) {
               const prepared = await beforePayment(mppxRequirement(challenge), context)
+              // Observers and other callbacks may cancel after the hook settles; never sign then.
+              context.signal.throwIfAborted()
               return createCredential(prepared?.context as never)
             },
           }).fetch(input, init)

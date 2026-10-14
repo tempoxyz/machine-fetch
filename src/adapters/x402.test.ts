@@ -388,6 +388,26 @@ describe('fromX402', () => {
     bound.dispose?.()
   })
 
+  test('does not sign a request cancelled after its preparation settles', async () => {
+    const { client, sign } = signingClient()
+    const transport = paywall()
+    const controller = new AbortController()
+    const reason = new Error('cancelled after preparation')
+    const bound = fromX402(client, { fetch: transport }).bind({
+      beforePayment: async () => {
+        controller.abort(reason)
+        return undefined
+      },
+    })
+
+    await expect(
+      bound.fetch('https://api.example.com', undefined, context('late', controller.signal)),
+    ).rejects.toBe(reason)
+    expect(sign).not.toHaveBeenCalled()
+    expect(paidRetries(transport)).toBe(0)
+    bound.dispose?.()
+  })
+
   test('rejects unsupported credential context before signing', async () => {
     const { client, sign } = signingClient()
     const transport = paywall()

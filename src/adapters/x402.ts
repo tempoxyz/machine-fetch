@@ -150,6 +150,8 @@ function getState(client: x402Client): ClientState {
         x402Requirement(upstream),
         creation.context,
       )
+      // Observers and other callbacks may cancel after the hook settles; never sign then.
+      creation.context.signal.throwIfAborted()
       if (creation.binding !== state.binding) throw disposed()
       if (prepared?.context !== undefined)
         throw new MachineFetchError('x402 funders cannot provide credential context', {

@@ -200,6 +200,26 @@ describe('fromMppx', () => {
     expect(raw).toHaveBeenCalledOnce()
   })
 
+  test('does not sign when an observer cancels after preparation', async () => {
+    const createCredential = vi.fn(paymentMethod.createCredential)
+    const raw = paywall()
+    const controller = new AbortController()
+    const reason = new Error('cancelled by observer')
+    const fetch = mppxFetch({
+      methods: [{ ...paymentMethod, createCredential }],
+      fetch: raw,
+      onEvent: (event) => {
+        if (event.type === 'payment.ready') controller.abort(reason)
+      },
+    })
+
+    await expect(
+      fetch('https://api.example.com/?amount=100', { signal: controller.signal }),
+    ).rejects.toBe(reason)
+    expect(createCredential).not.toHaveBeenCalled()
+    expect(raw).toHaveBeenCalledOnce()
+  })
+
   test('never replaces the global Fetch function', async () => {
     const original = globalThis.fetch
     onTestFinished(() => {
