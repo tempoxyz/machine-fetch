@@ -69,8 +69,11 @@ await runLocal(async (local) => {
           getClient: () => payerClient,
         }),
       ],
-      funders: [tempoDex({ chainId: 31337, inputs, outputs: [local.tempoUsdc] })],
-      policy: { maxPayment: 10_000n, maxSlippageBps: 50 },
+      funders: [tempoDex({ chainId: 31337, preferredInputs: inputs, outputs: [local.tempoUsdc] })],
+      policy: {
+        maxPayment: [{ network: 'eip155:31337', asset: local.tempoUsdc, amount: 10_000n }],
+        maxSlippageBps: 50,
+      },
     })
     try {
       const response = await paid(`${origin}/api/paid`)

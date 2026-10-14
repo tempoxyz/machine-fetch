@@ -175,7 +175,7 @@ export async function verifyTempo() {
             getClient: () => client,
           }),
         ],
-        funders: [tempoDex({ inputs: [token], outputs: [token, pathUsd, usdc] })],
+        funders: [tempoDex({ preferredInputs: [token], outputs: [token, pathUsd, usdc] })],
         policy: {
           maxPayment: { amount: formatUnits(paymentAmount, 6), currency: 'USD' },
           maxSlippageBps: 50,

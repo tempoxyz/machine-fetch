@@ -8,7 +8,7 @@ import { ousd } from 'viem/tokens'
 const account = privateKeyToAccount(process.env.TEMPO_PRIVATE_KEY as `0x${string}`)
 const fetchPaid = mppxFetch({
   methods: [tempo({ account })],
-  funders: [tempoDex({ inputs: [ousd.addresses[tempoChain.id]] })],
+  funders: [tempoDex({ preferredInputs: [ousd.addresses[tempoChain.id]] })],
   policy: { maxPayment: { amount: '0.25', currency: 'USD' }, maxSlippageBps: 50 },
 })
 
