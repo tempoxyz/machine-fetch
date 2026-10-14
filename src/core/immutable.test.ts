@@ -84,6 +84,44 @@ describe('immutableSnapshot', () => {
     expect(Object.isFrozen(snapshot.cycle)).toBe(true)
   })
 
+  test.each<{ name: string; input: unknown[]; length: number; present: readonly number[] }>([
+    { name: 'a dense array', input: [1, 2, 3], length: 3, present: [0, 1, 2] },
+    // biome-ignore lint/suspicious/noSparseArray: the hole is the fixture
+    { name: 'a hole', input: [1, , 3], length: 3, present: [0, 2] },
+    { name: 'only holes', input: new Array(4), length: 4, present: [] },
+    {
+      name: 'a trailing hole',
+      input: Object.assign([1], { length: 3 }),
+      length: 3,
+      present: [0],
+    },
+  ])('keeps the length and holes of $name', ({ input, length, present }) => {
+    const snapshot = immutableSnapshot(input)
+
+    expect(snapshot).not.toBe(input)
+    expect(Array.isArray(snapshot)).toBe(true)
+    expect(snapshot).toHaveLength(length)
+    expect(Object.keys(snapshot)).toEqual(present.map(String))
+    for (const index of present) expect(snapshot[index]).toBe(input[index])
+    expect(Object.isFrozen(snapshot)).toBe(true)
+  })
+
+  test('omits array index accessors and hidden indexes without invoking them', () => {
+    const get = vi.fn(() => 'accessed')
+    const input: unknown[] = ['first', 'second', 'third']
+    Object.defineProperty(input, 1, { enumerable: true, get })
+    Object.defineProperty(input, 2, { enumerable: false, value: 'hidden' })
+    Object.assign(input, { label: 'kept' })
+
+    const snapshot = immutableSnapshot(input) as unknown[] & { label?: string }
+
+    expect(get).not.toHaveBeenCalled()
+    expect(snapshot).toHaveLength(3)
+    expect(Object.keys(snapshot)).toEqual(['0', 'label'])
+    expect(snapshot[0]).toBe('first')
+    expect(snapshot.label).toBe('kept')
+  })
+
   test('copies generated plain data into frozen nodes that never alias the input', () => {
     fc.assert(
       fc.property(plainData, (input) => {
@@ -100,18 +138,41 @@ describe('immutableSnapshot', () => {
     )
   })
 
-  test('omits generated record accessors without invoking them', () => {
+  test('omits generated accessors without invoking them', () => {
     const accessor = Symbol('accessor')
     fc.assert(
       fc.property(plainData, (input) => {
         const get = vi.fn()
-        for (const node of nodes(input))
-          if (!Array.isArray(node)) Object.defineProperty(node, accessor, { enumerable: true, get })
+        for (const node of nodes(input)) {
+          Object.defineProperty(node, accessor, { enumerable: true, get })
+          if (Array.isArray(node))
+            Object.defineProperty(node, node.length, { configurable: true, enumerable: true, get })
+        }
 
         const snapshot = immutableSnapshot(input)
 
         expect(get).not.toHaveBeenCalled()
-        for (const node of nodes(snapshot)) expect(Object.hasOwn(node, accessor)).toBe(false)
+        for (const node of nodes(snapshot)) {
+          expect(Object.hasOwn(node, accessor)).toBe(false)
+          if (Array.isArray(node)) expect(Object.hasOwn(node, node.length - 1)).toBe(false)
+        }
+      }),
+      properties,
+    )
+  })
+
+  test('preserves generated sparse arrays', () => {
+    const sparse = fc.sparseArray(fc.anything({ maxDepth: 2, withBigInt: true }), {
+      maxLength: 20,
+      noTrailingHole: false,
+    })
+    fc.assert(
+      fc.property(sparse, (input) => {
+        const snapshot = immutableSnapshot(input)
+
+        expect(snapshot).toHaveLength(input.length)
+        expect(Object.keys(snapshot)).toEqual(Object.keys(input))
+        expect(snapshot).toStrictEqual(input)
       }),
       properties,
     )

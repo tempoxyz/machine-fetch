@@ -6,8 +6,6 @@ import type { Address } from 'viem'
 
 /** Explicit provider and account configuration for Tempo-to-Base funding. */
 export type TempoBaseRelaySourceOptions = Readonly<{
-  /** Persisted identity for one payment attempt. */
-  operationId: CrossChainFundOptions['operationId']
   operations: CrossChainFundOptions['operations']
   /** Application-trusted provider that quotes, submits, and confirms destination success. */
   relay: CrossChainRoute
@@ -22,7 +20,6 @@ export type TempoBaseRelaySourceOptions = Readonly<{
 /** Funds Base USDC from Tempo OUSD using the shared relay policy and reconciliation flow. */
 export function tempoOusdToBaseUsdc(options: TempoBaseRelaySourceOptions): Funder {
   return crossChainFund({
-    operationId: options.operationId,
     operations: options.operations,
     from: tempoOusd(options.sourceAccount),
     to: baseUsdc(options.destinationAccount),

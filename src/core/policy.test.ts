@@ -1,17 +1,21 @@
 import fc from 'fast-check'
 import { describe, expect, test } from 'vitest'
-import type { PaymentPolicy } from '../interfaces/policy.js'
+import type { PaymentRequirement } from '../interfaces/payment.js'
+import type { AssetAmount, PaymentPolicy } from '../interfaces/policy.js'
 import { PaymentPolicyError } from './errors.js'
-import { addSlippage, assertRequirement, parseUnits, resolvePolicy, spendKey } from './policy.js'
+import { addSlippage, assertRequirement, parseUnits, resolvePolicy } from './policy.js'
 
-const requirement = {
+const evmAsset = `0x${'ab'.repeat(20)}`
+const evmChecksum = `0x${'AB'.repeat(20)}`
+const requirement: PaymentRequirement = {
   protocol: 'mpp',
   method: 'tempo',
   intent: 'charge',
   network: 'tempo:mainnet',
-  asset: '0x1',
+  asset: 'PathUSD',
   amount: 1n,
-} as const
+}
+const evm: PaymentRequirement = { ...requirement, network: 'eip155:8453', asset: evmAsset }
 
 const defaults = { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineSeconds: 30 } as const
 const usd = { amount: '0.000001', currency: 'USD' } as const
@@ -21,11 +25,365 @@ const basisPoints = fc.integer({ min: 0, max: 10_000 })
 const digits = (minLength: number, maxLength: number) =>
   fc.string({ unit: fc.constantFrom(...'0123456789'), minLength, maxLength })
 
-function spend(network: string, asset: string, amount: bigint) {
+const configuration = (message: string) =>
+  new PaymentPolicyError(message, { code: 'INVALID_CONFIGURATION' })
+const invalidPayment = (message: string) =>
+  new PaymentPolicyError(message, { code: 'INVALID_PAYMENT' })
+const limitExceeded = (message: string) =>
+  new PaymentPolicyError(message, { code: 'LIMIT_EXCEEDED' })
+
+function limit(network: string, asset: string, amount: bigint): AssetAmount {
   return { network, asset, amount }
 }
 
-describe('policy', () => {
+function thrown(run: () => unknown): unknown {
+  try {
+    run()
+  } catch (error) {
+    return error
+  }
+  throw new Error('Expected a throw')
+}
+
+/** Policy input as a JavaScript caller may supply it, bypassing static types. */
+function untyped(policy: Record<string, unknown>): PaymentPolicy {
+  return policy as PaymentPolicy
+}
+
+describe('resolvePolicy', () => {
+  test('resolves defaults without adding optional limits', () => {
+    expect(resolvePolicy()).toStrictEqual(defaults)
+    expect(resolvePolicy({})).toStrictEqual(defaults)
+  })
+
+  test.each<{ name: string; policy: PaymentPolicy }>([
+    { name: 'zero slippage', policy: { maxSlippageBps: 0 } },
+    { name: 'full slippage', policy: { maxSlippageBps: 10_000 } },
+    { name: 'a one-second deadline', policy: { deadlineSeconds: 1 } },
+    { name: 'a one-day deadline', policy: { deadlineSeconds: 86_400 } },
+    { name: 'disabled currency matching', policy: { sameCurrencyOnly: false } },
+    { name: 'a display maxPayment', policy: { maxPayment: usd } },
+    { name: 'a zero display maxPayment', policy: { maxPayment: { amount: '0', currency: 'USD' } } },
+    {
+      name: 'a display amount of 1024 characters',
+      policy: { maxPayment: { amount: '1'.repeat(1_024), currency: 'USD' } },
+    },
+    {
+      name: 'a null-prototype display maxPayment',
+      policy: { maxPayment: Object.assign(Object.create(null), usd) },
+    },
+    { name: 'an empty asset maxPayment list', policy: { maxPayment: [] } },
+    {
+      name: 'a zero asset maxPayment',
+      policy: { maxPayment: [limit('eip155:8453', evmAsset, 0n)] },
+    },
+    {
+      name: 'non-EVM maxPayment assets differing only in case',
+      policy: {
+        maxPayment: [limit('tempo:mainnet', 'PathUSD', 1n), limit('tempo:mainnet', 'pathusd', 1n)],
+      },
+    },
+    {
+      name: 'a zero funding spend',
+      policy: { maxFundingSpend: [limit('eip155:1', evmAsset, 0n)] },
+    },
+    {
+      name: 'one funding asset on different networks',
+      policy: {
+        maxFundingSpend: [limit('eip155:1', evmAsset, 1n), limit('eip155:8453', evmAsset, 1n)],
+      },
+    },
+  ])('accepts $name', ({ policy }) => {
+    expect(resolvePolicy(policy)).toEqual({ ...defaults, ...policy })
+  })
+
+  const slippage = 'maxSlippageBps must be an integer from 0 to 10000'
+  const deadline = 'deadlineSeconds must be an integer from 1 to 86400'
+  const currency = 'maxPayment currency must be a non-empty string'
+  const amount = 'maxPayment amount must be a non-negative decimal string'
+  const money = (value: unknown) => untyped({ maxPayment: { amount: value, currency: 'USD' } })
+
+  test.each<{ name: string; policy: PaymentPolicy; message: string }>([
+    { name: 'negative slippage', policy: { maxSlippageBps: -1 }, message: slippage },
+    { name: 'slippage over 10000', policy: { maxSlippageBps: 10_001 }, message: slippage },
+    { name: 'fractional slippage', policy: { maxSlippageBps: 0.5 }, message: slippage },
+    { name: 'NaN slippage', policy: { maxSlippageBps: Number.NaN }, message: slippage },
+    { name: 'string slippage', policy: untyped({ maxSlippageBps: '50' }), message: slippage },
+    { name: 'a zero deadline', policy: { deadlineSeconds: 0 }, message: deadline },
+    { name: 'a negative deadline', policy: { deadlineSeconds: -1 }, message: deadline },
+    { name: 'a deadline over one day', policy: { deadlineSeconds: 86_401 }, message: deadline },
+    { name: 'a fractional deadline', policy: { deadlineSeconds: 1.5 }, message: deadline },
+    { name: 'a NaN deadline', policy: { deadlineSeconds: Number.NaN }, message: deadline },
+    {
+      name: 'an infinite deadline',
+      policy: { deadlineSeconds: Number.POSITIVE_INFINITY },
+      message: deadline,
+    },
+    { name: 'a string deadline', policy: untyped({ deadlineSeconds: '30' }), message: deadline },
+    ...['true', 1, 0, null].map((value) => ({
+      name: `sameCurrencyOnly ${JSON.stringify(value)}`,
+      policy: untyped({ sameCurrencyOnly: value }),
+      message: 'sameCurrencyOnly must be a boolean',
+    })),
+    { name: 'a bare bigint maxPayment', policy: untyped({ maxPayment: 1n }), message: currency },
+    { name: 'a null maxPayment', policy: untyped({ maxPayment: null }), message: currency },
+    {
+      name: 'a maxPayment without currency',
+      policy: untyped({ maxPayment: { amount: '1' } }),
+      message: currency,
+    },
+    ...['', ' ', 1].map((value) => ({
+      name: `maxPayment currency ${JSON.stringify(value)}`,
+      policy: untyped({ maxPayment: { amount: '1', currency: value } }),
+      message: currency,
+    })),
+    ...[
+      '-1',
+      '+1',
+      'one',
+      '1e6',
+      '0x10',
+      '',
+      '1.',
+      '.5',
+      ' 1',
+      '1 ',
+      '1\n',
+      '1,5',
+      '1_000',
+      '１',
+    ].map((value) => ({
+      name: `maxPayment amount ${JSON.stringify(value)}`,
+      policy: money(value),
+      message: amount,
+    })),
+    { name: 'a numeric maxPayment amount', policy: money(1), message: amount },
+    { name: 'a missing maxPayment amount', policy: money(undefined), message: amount },
+    {
+      name: 'a maxPayment amount over 1024 characters',
+      policy: money('1'.repeat(1_025)),
+      message: amount,
+    },
+    ...(['maxPayment', 'maxFundingSpend'] as const).flatMap((name) => [
+      ...[
+        { case: 'a null entry', entry: null },
+        { case: 'a string entry', entry: 'eip155:1' },
+        { case: 'an empty network', entry: limit('', evmAsset, 1n) },
+        { case: 'a blank network', entry: limit(' ', evmAsset, 1n) },
+        { case: 'a non-string network', entry: { network: 1, asset: evmAsset, amount: 1n } },
+        { case: 'an empty asset', entry: limit('eip155:1', '', 1n) },
+        { case: 'a blank asset', entry: limit('eip155:1', ' ', 1n) },
+        { case: 'a non-string asset', entry: { network: 'eip155:1', asset: 1, amount: 1n } },
+        { case: 'a numeric amount', entry: { network: 'eip155:1', asset: evmAsset, amount: 1 } },
+        { case: 'a negative amount', entry: limit('eip155:1', evmAsset, -1n) },
+      ].map((invalid) => ({
+        name: `${name} with ${invalid.case}`,
+        policy: untyped({ [name]: [limit('eip155:8453', evmAsset, 1n), invalid.entry] }),
+        message: `Invalid ${name} limit`,
+      })),
+      {
+        name: `${name} with EVM assets differing only in case`,
+        policy: untyped({
+          [name]: [limit('eip155:1', evmChecksum, 1n), limit('eip155:1', evmAsset, 2n)],
+        }),
+        message: `Duplicate ${name} limit`,
+      },
+    ]),
+  ])('rejects $name', ({ policy, message }) => {
+    expect(thrown(() => resolvePolicy(policy))).toStrictEqual(configuration(message))
+  })
+
+  test('returns an immutable policy snapshot', () => {
+    const maxPayment = { amount: '1', currency: 'USD' }
+    const maxFundingSpend = [limit('eip155:1', evmAsset, 1n)]
+    const policy = resolvePolicy({ maxPayment, maxFundingSpend })
+
+    maxPayment.amount = '100'
+    maxFundingSpend.push(limit('eip155:8453', evmAsset, 1n))
+    expect(policy.maxPayment).toEqual({ amount: '1', currency: 'USD' })
+    expect(policy.maxFundingSpend).toEqual([limit('eip155:1', evmAsset, 1n)])
+    expect(Object.isFrozen(policy)).toBe(true)
+    expect(Object.isFrozen(policy.maxPayment)).toBe(true)
+    expect(Object.isFrozen(policy.maxFundingSpend)).toBe(true)
+  })
+})
+
+describe('assertRequirement', () => {
+  const display = (value: string, decimals: number, payment: bigint) => ({
+    payment: { ...requirement, amount: payment, currency: 'USD', decimals },
+    policy: { maxPayment: { amount: value, currency: 'USD' } },
+    trusted: [true],
+  })
+  const untrusted = invalidPayment('A currency maxPayment requires metadata from a matching funder')
+  const assets: readonly AssetAmount[] = [
+    limit('tempo:mainnet', 'PathUSD', 5n),
+    limit('eip155:8453', evmChecksum, 10n),
+  ]
+
+  test.each<{
+    name: string
+    payment: PaymentRequirement
+    policy: PaymentPolicy
+    trusted?: readonly boolean[]
+  }>([
+    { name: 'a zero amount without a limit', payment: { ...requirement, amount: 0n }, policy: {} },
+    ...[0, 255].map((decimals) => ({
+      name: `${decimals} decimals without a limit`,
+      payment: { ...requirement, decimals },
+      policy: {},
+    })),
+    { name: 'an amount equal to the display limit', ...display('0.000001', 6, 1n) },
+    { name: 'a display limit with a whole amount', ...display('1', 0, 1n) },
+    { name: 'a display limit with leading zeros', ...display('007.50', 2, 750n) },
+    { name: 'a display limit using every decimal place', ...display('1.5', 1, 15n) },
+    { name: 'a zero display limit and amount', ...display('0', 6, 0n) },
+    {
+      name: 'a display limit compared case-insensitively',
+      payment: { ...requirement, currency: 'usd', decimals: 6 },
+      policy: { maxPayment: { ...usd, currency: 'Usd' } },
+      trusted: [true],
+    },
+    {
+      name: 'an EVM payment at its own limit, matched case-insensitively',
+      payment: { ...evm, amount: 10n },
+      policy: { maxPayment: assets },
+    },
+    {
+      name: 'a non-EVM payment at its exactly matching limit',
+      payment: { ...requirement, amount: 5n },
+      policy: { maxPayment: assets },
+    },
+    {
+      name: 'a zero payment under a zero asset limit',
+      payment: { ...evm, amount: 0n },
+      policy: { maxPayment: [limit('eip155:8453', evmAsset, 0n)] },
+    },
+  ])('allows $name', ({ payment, policy, trusted = [true, false] }) => {
+    for (const trustedMetadata of trusted)
+      expect(() => assertRequirement(payment, resolvePolicy(policy), trustedMetadata)).not.toThrow()
+  })
+
+  test.each<{
+    name: string
+    payment: PaymentRequirement
+    policy: PaymentPolicy
+    error: PaymentPolicyError
+    trusted?: readonly boolean[]
+  }>([
+    {
+      name: 'a negative amount',
+      payment: { ...requirement, amount: -1n },
+      policy: {},
+      error: invalidPayment('Payment amount cannot be negative'),
+    },
+    ...[Number.NaN, -1, 256, 1.5, Number.POSITIVE_INFINITY].map((decimals) => ({
+      name: `${decimals} payment decimals`,
+      payment: { ...requirement, currency: 'USD', decimals },
+      policy: { maxPayment: usd },
+      error: invalidPayment('Payment decimals must be an integer from 0 to 255'),
+    })),
+    {
+      name: 'invalid decimals without a limit',
+      payment: { ...requirement, decimals: 256 },
+      policy: {},
+      error: invalidPayment('Payment decimals must be an integer from 0 to 255'),
+    },
+    {
+      name: 'a display limit without payment currency',
+      trusted: [true],
+      payment: { ...requirement, decimals: 6 },
+      policy: { maxPayment: usd },
+      error: invalidPayment('Payment currency cannot be compared with maxPayment'),
+    },
+    {
+      name: 'a display limit in another currency',
+      trusted: [true],
+      payment: { ...requirement, currency: 'EUR', decimals: 6 },
+      policy: { maxPayment: usd },
+      error: invalidPayment('Payment currency cannot be compared with maxPayment'),
+    },
+    {
+      name: 'a display limit without payment decimals',
+      trusted: [true],
+      payment: { ...requirement, currency: 'USD' },
+      policy: { maxPayment: usd },
+      error: invalidPayment('Payment decimals are required to enforce maxPayment'),
+    },
+    {
+      name: 'a display limit more precise than the payment asset',
+      ...display('0.0000001', 6, 0n),
+      error: invalidPayment('maxPayment has more decimal places than the payment asset'),
+    },
+    {
+      name: 'an amount over the display limit',
+      ...display('0.000001', 6, 2n),
+      error: limitExceeded('Payment exceeds maxPayment'),
+    },
+    {
+      name: 'an amount one unit over a fractional display limit',
+      ...display('1.5', 1, 16n),
+      error: limitExceeded('Payment exceeds maxPayment'),
+    },
+    {
+      name: 'a display limit without funder-resolved metadata',
+      payment: { ...requirement, currency: 'USD', decimals: 6 },
+      policy: { maxPayment: usd },
+      error: untrusted,
+      trusted: [false],
+    },
+    {
+      name: 'a large payment whose challenge overstates its decimals',
+      payment: { ...requirement, amount: 10n ** 12n, currency: 'USD', decimals: 18 },
+      policy: { maxPayment: { amount: '0.25', currency: 'USD' } },
+      error: untrusted,
+      trusted: [false],
+    },
+    {
+      name: 'a display limit without any payment metadata',
+      payment: requirement,
+      policy: { maxPayment: usd },
+      error: untrusted,
+      trusted: [false],
+    },
+    {
+      name: 'an EVM payment over its own limit',
+      payment: { ...evm, amount: 11n },
+      policy: { maxPayment: assets },
+      error: limitExceeded('Payment exceeds maxPayment'),
+    },
+    {
+      name: 'a non-EVM asset differing only in case',
+      payment: { ...requirement, asset: 'pathusd' },
+      policy: { maxPayment: assets },
+      error: limitExceeded('Payment asset has no maxPayment limit'),
+    },
+    {
+      name: 'an unlisted asset',
+      payment: { ...evm, asset: `0x${'cd'.repeat(20)}` },
+      policy: { maxPayment: assets },
+      error: limitExceeded('Payment asset has no maxPayment limit'),
+    },
+    {
+      name: 'a listed asset on an unlisted network',
+      payment: { ...evm, network: 'eip155:1' },
+      policy: { maxPayment: assets },
+      error: limitExceeded('Payment asset has no maxPayment limit'),
+    },
+    {
+      name: 'any payment under an empty asset list',
+      payment: { ...requirement, amount: 0n },
+      policy: { maxPayment: [] },
+      error: limitExceeded('Payment asset has no maxPayment limit'),
+    },
+  ])('rejects $name', ({ payment, policy, error, trusted = [true, false] }) => {
+    for (const trustedMetadata of trusted)
+      expect(
+        thrown(() => assertRequirement(payment, resolvePolicy(policy), trustedMetadata)),
+      ).toStrictEqual(error)
+  })
+})
+
+describe('parseUnits', () => {
   test.each([
     ['1', 6, 1_000_000n],
     ['0.01', 6, 10_000n],
@@ -38,34 +396,9 @@ describe('policy', () => {
     expect(parseUnits(value, decimals)).toBe(expected)
   })
 
-  test.each([
-    ['-1', 'Invalid decimal amount: -1'],
-    ['one', 'Invalid decimal amount: one'],
-    ['1e6', 'Invalid decimal amount: 1e6'],
-    ['', 'Invalid decimal amount: '],
-    ['1.', 'Invalid decimal amount: 1.'],
-    ['.5', 'Invalid decimal amount: .5'],
-    [' 1', 'Invalid decimal amount:  1'],
-    ['1\n', 'Invalid decimal amount: 1\n'],
-    ['1.0000001', 'Amount has too many decimal places'],
-    ['1.0000000', 'Amount has too many decimal places'],
-  ])('rejects invalid decimal %j', (value, message) => {
-    expect(() => parseUnits(value, 6)).toThrow(new PaymentPolicyError(message))
-  })
-
-  test.each([-1, 256, 1.5, Number.NaN])('rejects %s token decimals', (decimals) => {
-    expect(() => parseUnits('1', decimals)).toThrow(
-      new PaymentPolicyError('Invalid token decimals'),
-    )
-  })
-
-  test('bounds decimal input before expansion', () => {
-    expect(parseUnits('1'.repeat(1_024), 0)).toBe(BigInt('1'.repeat(1_024)))
-    expect(() => parseUnits('1'.repeat(1_025), 0)).toThrow(
-      new PaymentPolicyError('Decimal amount is too long'),
-    )
-    expect(() => parseUnits(1 as unknown as string, 6)).toThrow(
-      new PaymentPolicyError('Invalid decimal amount'),
+  test.each(['1.0000001', '1.0000000'])('rejects %s beyond six decimals', (value) => {
+    expect(thrown(() => parseUnits(value, 6))).toStrictEqual(
+      invalidPayment('maxPayment has more decimal places than the payment asset'),
     )
   })
 
@@ -93,192 +426,31 @@ describe('policy', () => {
     const excess = fc.record({ whole: amounts, kept: digits(0, 40), extra: digits(1, 20) })
     fc.assert(
       fc.property(excess, ({ whole, kept, extra }) => {
-        expect(() => parseUnits(`${whole}.${kept}${extra}`, kept.length)).toThrow(
-          new PaymentPolicyError('Amount has too many decimal places'),
+        expect(thrown(() => parseUnits(`${whole}.${kept}${extra}`, kept.length))).toStrictEqual(
+          invalidPayment('maxPayment has more decimal places than the payment asset'),
         )
       }),
       properties,
     )
   })
 
-  test('resolves defaults without adding optional limits', () => {
-    expect(resolvePolicy()).toStrictEqual(defaults)
-    expect(resolvePolicy({})).toStrictEqual(defaults)
-  })
+  test('enforces generated display limits exactly at the parsed boundary', () => {
+    const limitAmount = fc.record({ whole: amounts, fraction: digits(0, 18) })
+    fc.assert(
+      fc.property(limitAmount, ({ whole, fraction }) => {
+        const value = fraction ? `${whole}.${fraction}` : `${whole}`
+        const decimals = fraction.length
+        const policy = resolvePolicy({ maxPayment: { amount: value, currency: 'USD' } })
+        const at = parseUnits(value, decimals)
+        const payment = { ...requirement, currency: 'USD', decimals }
 
-  test.each<{ name: string; policy: PaymentPolicy }>([
-    { name: 'zero slippage', policy: { maxSlippageBps: 0 } },
-    { name: 'full slippage', policy: { maxSlippageBps: 10_000 } },
-    { name: 'a one-second deadline', policy: { deadlineSeconds: 1 } },
-    { name: 'a zero atomic maxPayment', policy: { maxPayment: 0n } },
-    {
-      name: 'a null-prototype display maxPayment',
-      policy: { maxPayment: Object.assign(Object.create(null), usd) },
-    },
-    { name: 'a zero funding spend', policy: { maxFundingSpend: [spend('eip155:1', '0xA', 0n)] } },
-    {
-      name: 'one asset on different networks',
-      policy: {
-        maxFundingSpend: [spend('eip155:1', '0xA', 1n), spend('eip155:8453', '0xA', 1n)],
-      },
-    },
-    { name: 'disabled currency matching', policy: { sameCurrencyOnly: false } },
-  ])('accepts $name', ({ policy }) => {
-    expect(resolvePolicy(policy)).toEqual({ ...defaults, ...policy })
-  })
-
-  test.each<{ name: string; policy: PaymentPolicy; message: string }>([
-    {
-      name: 'negative slippage',
-      policy: { maxSlippageBps: -1 },
-      message: 'maxSlippageBps must be an integer from 0 to 10000',
-    },
-    {
-      name: 'slippage over 10000',
-      policy: { maxSlippageBps: 10_001 },
-      message: 'maxSlippageBps must be an integer from 0 to 10000',
-    },
-    {
-      name: 'fractional slippage',
-      policy: { maxSlippageBps: 0.5 },
-      message: 'maxSlippageBps must be an integer from 0 to 10000',
-    },
-    {
-      name: 'a zero deadline',
-      policy: { deadlineSeconds: 0 },
-      message: 'deadlineSeconds must be a positive integer',
-    },
-    {
-      name: 'a negative deadline',
-      policy: { deadlineSeconds: -1 },
-      message: 'deadlineSeconds must be a positive integer',
-    },
-    {
-      name: 'a fractional deadline',
-      policy: { deadlineSeconds: 1.5 },
-      message: 'deadlineSeconds must be a positive integer',
-    },
-    {
-      name: 'a negative maxPayment',
-      policy: { maxPayment: -1n },
-      message: 'maxPayment cannot be negative',
-    },
-    {
-      name: 'an empty spend network',
-      policy: { maxFundingSpend: [spend('', '0xA', 1n)] },
-      message: 'Invalid maxFundingSpend limit',
-    },
-    {
-      name: 'a blank spend network',
-      policy: { maxFundingSpend: [spend(' ', '0xA', 1n)] },
-      message: 'Invalid maxFundingSpend limit',
-    },
-    {
-      name: 'an empty spend asset',
-      policy: { maxFundingSpend: [spend('eip155:1', '', 1n)] },
-      message: 'Invalid maxFundingSpend limit',
-    },
-    {
-      name: 'a blank spend asset',
-      policy: { maxFundingSpend: [spend('eip155:1', ' ', 1n)] },
-      message: 'Invalid maxFundingSpend limit',
-    },
-    {
-      name: 'a non-bigint spend amount',
-      policy: { maxFundingSpend: [spend('eip155:1', '0xA', 1 as unknown as bigint)] },
-      message: 'Invalid maxFundingSpend limit',
-    },
-    {
-      name: 'a negative spend amount',
-      policy: { maxFundingSpend: [spend('eip155:1', '0xA', -1n)] },
-      message: 'Invalid maxFundingSpend limit',
-    },
-    {
-      name: 'a duplicate spend asset differing only in case',
-      policy: { maxFundingSpend: [spend('eip155:1', '0xA', 1n), spend('eip155:1', '0xa', 2n)] },
-      message: 'Duplicate maxFundingSpend limit',
-    },
-  ])('rejects $name', ({ policy, message }) => {
-    expect(() => resolvePolicy(policy)).toThrow(new PaymentPolicyError(message))
-  })
-
-  test.each<{ name: string; payment: object; policy: PaymentPolicy }>([
-    { name: 'a zero amount without a limit', payment: { amount: 0n }, policy: {} },
-    { name: 'an amount equal to the atomic limit', payment: {}, policy: { maxPayment: 1n } },
-    {
-      name: 'an amount equal to the display limit',
-      payment: { currency: 'usd', decimals: 6 },
-      policy: { maxPayment: usd },
-    },
-    {
-      name: 'a display limit in lowercase currency',
-      payment: { currency: 'USD', decimals: 6 },
-      policy: { maxPayment: { ...usd, currency: 'usd' } },
-    },
-  ])('allows $name', ({ payment, policy }) => {
-    expect(() =>
-      assertRequirement({ ...requirement, ...payment }, resolvePolicy(policy)),
-    ).not.toThrow()
-  })
-
-  test.each<{ name: string; payment: object; policy: PaymentPolicy; message: string }>([
-    {
-      name: 'a negative amount',
-      payment: { amount: -1n },
-      policy: {},
-      message: 'Payment amount cannot be negative',
-    },
-    {
-      name: 'an amount over the atomic limit',
-      payment: {},
-      policy: { maxPayment: 0n },
-      message: 'Payment exceeds maxPayment',
-    },
-    {
-      name: 'a display limit without payment currency',
-      payment: { decimals: 6 },
-      policy: { maxPayment: usd },
-      message: 'Payment currency cannot be compared with maxPayment',
-    },
-    {
-      name: 'a display limit in another currency',
-      payment: { currency: 'EUR', decimals: 6 },
-      policy: { maxPayment: usd },
-      message: 'Payment currency cannot be compared with maxPayment',
-    },
-    {
-      name: 'a display limit without payment decimals',
-      payment: { currency: 'USD' },
-      policy: { maxPayment: usd },
-      message: 'Payment decimals are required to enforce maxPayment',
-    },
-    {
-      name: 'an amount over the display limit',
-      payment: { amount: 2n, currency: 'USD', decimals: 6 },
-      policy: { maxPayment: usd },
-      message: 'Payment exceeds maxPayment',
-    },
-  ])('rejects $name', ({ payment, policy, message }) => {
-    expect(() => assertRequirement({ ...requirement, ...payment }, resolvePolicy(policy))).toThrow(
-      new PaymentPolicyError(message),
+        expect(() => assertRequirement({ ...payment, amount: at }, policy, true)).not.toThrow()
+        expect(
+          thrown(() => assertRequirement({ ...payment, amount: at + 1n }, policy, true)),
+        ).toStrictEqual(limitExceeded('Payment exceeds maxPayment'))
+      }),
+      properties,
     )
-  })
-
-  test('returns an immutable policy snapshot', () => {
-    const maxPayment = { amount: '1', currency: 'USD' }
-    const policy = resolvePolicy({ maxPayment })
-
-    maxPayment.amount = '100'
-    expect(policy.maxPayment).toEqual({ amount: '1', currency: 'USD' })
-    expect(Object.isFrozen(policy)).toBe(true)
-    expect(Object.isFrozen(policy.maxPayment)).toBe(true)
-  })
-
-  test.each([
-    { network: 'eip155:1', asset: '0xAbC', expected: 'eip155:1:0xabc' },
-    { network: 'Tempo:Mainnet', asset: 'PathUSD', expected: 'Tempo:Mainnet:pathusd' },
-  ])('keys $network:$asset spend as $expected', ({ network, asset, expected }) => {
-    expect(spendKey({ network, asset })).toBe(expected)
   })
 })
 

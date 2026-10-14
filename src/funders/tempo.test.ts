@@ -1,14 +1,17 @@
 import { type Address, getAddress } from 'viem'
-import { describe, expect, test } from 'vitest'
-import type { FundContext } from '../interfaces/funder.js'
+import { describe, expect, expectTypeOf, test } from 'vitest'
+import { FundingError } from '../core/errors.js'
+import type { FundContext, Funder } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
-import { tempoDex } from './tempo.js'
+import { type TempoDexContext, type TempoToken, tempoDex } from './tempo.js'
 
 const signal = new AbortController().signal
+const attemptId = 'attempt-1'
 
 const ousd = '0x0000000000000000000000000000000000000001' as Address
 const pathUsd = '0x20c0000000000000000000000000000000000000' as Address
 const eurc = '0x0000000000000000000000000000000000000003' as Address
+const tempoUsdc = '0x20C000000000000000000000b9537d11c60E8b50' as Address
 const requirement: PaymentRequirement = {
   protocol: 'mpp',
   method: 'tempo',
@@ -19,24 +22,21 @@ const requirement: PaymentRequirement = {
 }
 
 describe('tempoDex', () => {
-  test('rejects an unsupported funding ceiling before returning auto-swap context', () => {
-    expect(() =>
-      tempoDex().prepare(requirement, {
-        policy: {
-          sameCurrencyOnly: true,
-          maxSlippageBps: 100,
-          deadlineSeconds: 30,
-          maxFundingSpend: [],
-        },
-        signal: new AbortController().signal,
-      }),
-    ).toThrow('does not support maxFundingSpend')
+  test('returns exactly the Mppx auto-swap context type and does not claim spend enforcement', () => {
+    const funder = tempoDex()
+    expectTypeOf(funder).toEqualTypeOf<Funder<TempoDexContext>>()
+    expectTypeOf<TempoDexContext['autoSwap']>().toEqualTypeOf<
+      false | Readonly<{ tokenIn: readonly Address[]; slippage: number }>
+    >()
+    expect(funder).not.toHaveProperty('enforcesFundingSpend')
+    expect(Object.isFrozen(funder)).toBe(true)
   })
 
   test('checks cancellation before building auto-swap context', () => {
     const reason = new Error('cancelled')
     expect(() =>
       tempoDex().prepare(requirement, {
+        attemptId,
         policy: { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineSeconds: 30 },
         signal: AbortSignal.abort(reason),
       }),
@@ -45,6 +45,7 @@ describe('tempoDex', () => {
 
   test('disables auto-swap for a requested token outside its outputs', () => {
     const context: FundContext = {
+      attemptId,
       signal,
       policy: { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineSeconds: 30 },
     }
@@ -54,7 +55,7 @@ describe('tempoDex', () => {
   })
 
   test('resolves canonical Tempo USD metadata', async () => {
-    const source = tempoDex({ inputs: [ousd] })
+    const source = tempoDex({ preferredInputs: [ousd] })
     expect(source.name).toBe('tempo-dex')
     expect(source.resolve?.(requirement)).toMatchObject({
       asset: getAddress(pathUsd),
@@ -64,8 +65,9 @@ describe('tempoDex', () => {
   })
 
   test('wires machine-fetch slippage into Mppx auto-swap context', async () => {
-    const source = tempoDex({ inputs: [ousd] })
+    const source = tempoDex({ preferredInputs: [ousd] })
     const context: FundContext = {
+      attemptId,
       signal,
       policy: { sameCurrencyOnly: true, maxSlippageBps: 50, deadlineSeconds: 30 },
     }
@@ -77,6 +79,7 @@ describe('tempoDex', () => {
   test('defaults to canonical Tempo stablecoins, swapping from the one not requested', () => {
     const source = tempoDex()
     const context: FundContext = {
+      attemptId,
       signal,
       policy: { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineSeconds: 30 },
     }
@@ -100,7 +103,7 @@ describe('tempoDex', () => {
     [{ ...requirement, asset: ousd }, 'token'],
     [{ ...requirement, asset: 'USD' }, 'non-address asset'],
   ])('declines unsupported %s requirements', async (unsupported) => {
-    const source = tempoDex({ inputs: [ousd] })
+    const source = tempoDex({ preferredInputs: [ousd] })
     expect(source.resolve?.(unsupported)).toBeUndefined()
   })
   test.each([
@@ -111,8 +114,9 @@ describe('tempoDex', () => {
       tokenIn: [ousd, eurc],
     },
   ])('$name', ({ sameCurrencyOnly, tokenIn }) => {
-    const funder = tempoDex({ inputs: [ousd, { address: eurc, currency: 'eur' }] })
+    const funder = tempoDex({ preferredInputs: [ousd, { address: eurc, currency: 'eur' }] })
     const context: FundContext = {
+      attemptId,
       signal,
       policy: { sameCurrencyOnly, maxSlippageBps: 100, deadlineSeconds: 30 },
     }
@@ -123,22 +127,27 @@ describe('tempoDex', () => {
 
   test('never offers the requested token as its own swap input', () => {
     const context: FundContext = {
+      attemptId,
       signal,
       policy: { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineSeconds: 30 },
     }
-    expect(tempoDex({ inputs: [pathUsd] }).prepare(requirement, context)).toEqual({
+    expect(tempoDex({ preferredInputs: [pathUsd] }).prepare(requirement, context)).toEqual({
       context: { autoSwap: false },
     })
-    expect(tempoDex({ inputs: [pathUsd, ousd] }).prepare(requirement, context)).toEqual({
+    expect(tempoDex({ preferredInputs: [pathUsd, ousd] }).prepare(requirement, context)).toEqual({
       context: { autoSwap: { tokenIn: [ousd], slippage: 1 } },
     })
   })
 
   test('reports the configured currency of non-USD outputs', () => {
-    const funder = tempoDex({ inputs: [ousd], outputs: [{ address: eurc, currency: 'EUR' }] })
+    const funder = tempoDex({
+      preferredInputs: [ousd],
+      outputs: [{ address: eurc, currency: 'EUR' }],
+    })
     const resolved = funder.resolve?.({ ...requirement, asset: eurc })
     expect(resolved).toMatchObject({ currency: 'EUR', decimals: 6 })
     const context: FundContext = {
+      attemptId,
       signal,
       policy: { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineSeconds: 30 },
     }
@@ -158,10 +167,11 @@ describe('tempoDex', () => {
     ({ sameCurrencyOnly, expected }) => {
       const eurOutput = '0x0000000000000000000000000000000000000004' as Address
       const funder = tempoDex({
-        inputs: [ousd, { address: eurc, currency: 'EUR' }],
+        preferredInputs: [ousd, { address: eurc, currency: 'EUR' }],
         outputs: [{ address: eurOutput, currency: 'EUR' }],
       })
       const context: FundContext = {
+        attemptId,
         signal,
         policy: { sameCurrencyOnly, maxSlippageBps: 100, deadlineSeconds: 30 },
       }
@@ -172,7 +182,7 @@ describe('tempoDex', () => {
   )
 
   test.each([31337, 42431])('resolves only the explicitly selected chain %i', (chainId) => {
-    const funder = tempoDex({ chainId, inputs: [ousd], outputs: [pathUsd] })
+    const funder = tempoDex({ chainId, preferredInputs: [ousd], outputs: [pathUsd] })
     expect(funder.resolve?.({ ...requirement, network: `eip155:${chainId}` })).toMatchObject({
       currency: 'USD',
       decimals: 6,
@@ -183,7 +193,45 @@ describe('tempoDex', () => {
   test.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1])(
     'rejects invalid chain ID %s',
     (chainId) => {
-      expect(() => tempoDex({ chainId })).toThrow('positive safe integer')
+      expect(() => tempoDex({ chainId })).toThrow(
+        new FundingError('Tempo chain ID must be a positive safe integer', {
+          code: 'INVALID_CONFIGURATION',
+        }),
+      )
     },
   )
+
+  const addressMessage = 'Tempo token address must be an EVM address'
+  const currencyMessage = 'Tempo token currency must be a non-empty string'
+
+  test.each([
+    { name: 'a short address', token: '0x01', message: addressMessage },
+    { name: 'an uppercase prefix', token: `0X${ousd.slice(2)}`, message: addressMessage },
+    { name: 'a token without an address', token: { currency: 'USD' }, message: addressMessage },
+    { name: 'an empty currency', token: { address: eurc, currency: '' }, message: currencyMessage },
+    { name: 'a blank currency', token: { address: eurc, currency: ' ' }, message: currencyMessage },
+    { name: 'a missing currency', token: { address: eurc }, message: currencyMessage },
+  ])('rejects $name in preferred inputs and outputs', ({ token, message }) => {
+    const invalid = [token as Address | TempoToken]
+    const error = new FundingError(message, { code: 'INVALID_CONFIGURATION' })
+    expect(() => tempoDex({ preferredInputs: invalid })).toThrow(error)
+    expect(() => tempoDex({ outputs: invalid })).toThrow(error)
+  })
+
+  test.each([
+    { name: 'lowercase', asset: getAddress(tempoUsdc).toLowerCase(), resolved: true },
+    { name: 'uppercase hex', asset: `0x${tempoUsdc.slice(2).toUpperCase()}`, resolved: true },
+    { name: 'an uppercase prefix', asset: `0X${tempoUsdc.slice(2)}`, resolved: false },
+  ])('matches a requested asset with $name as an EVM address', ({ asset, resolved }) => {
+    const source = tempoDex()
+    expect(source.resolve?.({ ...requirement, asset })).toStrictEqual(
+      resolved
+        ? { ...requirement, asset: getAddress(tempoUsdc), currency: 'USD', decimals: 6 }
+        : undefined,
+    )
+  })
+
+  test('rejects a zero-padded chain ID in the requested network', () => {
+    expect(tempoDex().resolve?.({ ...requirement, network: 'eip155:04217' })).toBeUndefined()
+  })
 })

@@ -9,14 +9,12 @@ export function relayProtocolFunder(
   options: Readonly<{
     account: Address
     route: RelayProtocolOptions
-    operationId: CrossChainFundOptions['operationId']
     operations: CrossChainFundOptions['operations']
     readBaseUsdcBalance(): Promise<bigint>
   }>,
 ) {
   const account = getAddress(options.account)
   return crossChainFund({
-    operationId: options.operationId,
     operations: options.operations,
     from: tempoOusd(account),
     to: baseUsdc(account),

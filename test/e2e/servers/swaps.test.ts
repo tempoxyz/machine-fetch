@@ -53,6 +53,13 @@ beforeEach(() => {
   vi.mocked(waitForTransactionReceipt).mockResolvedValue({ status: 'success' } as never)
 })
 
+/** Caps payments to an atomic amount of Base USDC. */
+function baseUsdcLimit(amount: bigint) {
+  return {
+    maxPayment: [{ network: `eip155:${base.id}`, asset: usdc.addresses[base.id], amount }],
+  } as const
+}
+
 afterEach(() => {
   vi.restoreAllMocks()
   vi.resetAllMocks()
@@ -67,7 +74,7 @@ describe('runnable paid servers', () => {
     const onSettlement = vi.fn()
     const payer = privateKeyToAccount(generatePrivateKey())
     const client = new x402Client().register(`eip155:${base.id}`, new ExactEvmScheme(payer))
-    const paid = x402Fetch(client, { policy: { maxPayment: 250_000n } })
+    const paid = x402Fetch(client, { policy: baseUsdcLimit(250_000n) })
     try {
       await withServer(x402Server({ onSubmitted, onSettlement }), async (origin) => {
         expect((await paid(`${origin}/api/paid`)).status).toBe(402)
@@ -86,7 +93,7 @@ describe('runnable paid servers', () => {
     const payer = privateKeyToAccount(generatePrivateKey())
     const paid = mppxFetch({
       methods: [evmMethod({ account: payer, currencies: [evmMethod.assets.base.USDC] })],
-      policy: { maxPayment: 10000n },
+      policy: baseUsdcLimit(10_000n),
       maxPaymentRetries: 1,
     })
     try {
@@ -110,7 +117,7 @@ describe('runnable paid servers', () => {
     const createCredential = vi.fn().mockRejectedValue(beforeSigning)
     const fetchPaid = mppxFetch({
       methods: [{ ...tempoMethod.charge({ account }), createCredential }],
-      funders: [tempoDex({ inputs: [ousd] })],
+      funders: [tempoDex({ preferredInputs: [ousd] })],
       policy: { maxPayment: { amount: '0.25', currency: 'USD' }, maxSlippageBps: 50 },
     })
     try {
@@ -137,7 +144,7 @@ describe('runnable paid servers', () => {
   test('official x402 client pays the local server with a real signature and mocked settlement', async () => {
     const payer = privateKeyToAccount(generatePrivateKey())
     const client = new x402Client().register(`eip155:${base.id}`, new ExactEvmScheme(payer))
-    const fetchPaid = x402Fetch(client, { policy: { maxPayment: 250_000n } })
+    const fetchPaid = x402Fetch(client, { policy: baseUsdcLimit(250_000n) })
     try {
       await withServer(x402Server(), async (origin) => {
         const response = await fetchPaid(`${origin}/api/paid`)
@@ -162,7 +169,7 @@ describe('runnable paid servers', () => {
     vi.mocked(simulateContract).mockRejectedValue(new Error('secret transaction details'))
     const payer = privateKeyToAccount(generatePrivateKey())
     const client = new x402Client().register(`eip155:${base.id}`, new ExactEvmScheme(payer))
-    const fetchPaid = x402Fetch(client, { policy: { maxPayment: 250_000n } })
+    const fetchPaid = x402Fetch(client, { policy: baseUsdcLimit(250_000n) })
     try {
       await withServer(x402Server(), async (origin) => {
         const response = await fetchPaid(`${origin}/api/paid`)
@@ -195,6 +202,7 @@ function swapInput(): EvmExecuteRequest {
     client: baseWallet,
     chainId: base.id,
     account: account.address,
+    attemptId: 'swap-attempt',
     tokenIn: { address: source, decimals: 6, currency: 'USD' },
     tokenOut: { address: usdc.addresses[base.id], decimals: 6, currency: 'USD' },
     amountOut: 100_000n,

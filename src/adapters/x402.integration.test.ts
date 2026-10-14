@@ -10,9 +10,9 @@ import { usdc } from 'viem/tokens'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { tempoOusdToBaseUsdc } from '../../examples/tempo-base-relay.js'
 import { fundingState } from '../../test/fixtures/cross-chain.js'
+import { FundingRecoveryError } from '../core/errors.js'
 import type { CrossChainRequest } from '../interfaces/evm.js'
 import { tempoOusd } from '../presets.js'
-
 import { x402Fetch } from './x402.js'
 
 const servers: Server[] = []
@@ -153,13 +153,20 @@ describe('official x402 live HTTP integration', () => {
       },
     })
     const transport = vi.fn(globalThis.fetch)
+    const events: [string, string][] = []
     const fetch = x402Fetch(client, {
       fetch: transport,
-      policy: { maxPayment: 100n, maxSlippageBps: 50 },
+      policy: {
+        maxPayment: [{ network: `eip155:${base.id}`, asset: baseUsdcc, amount: 100n }],
+        maxSlippageBps: 50,
+      },
       funders: [source],
+      onEvent(event) {
+        events.push([event.type, event.attemptId])
+      },
     })
 
-    const response = await fetch(`${origin}/base-usdc`)
+    const response = await fetch.withAttempt('live-attempt')(`${origin}/base-usdc`)
 
     expect(await response.text()).toBe('paid with official x402')
     expect(transport).toHaveBeenCalledTimes(2)
@@ -173,7 +180,7 @@ describe('official x402 live HTTP integration', () => {
     expect(fundExactOutput).toHaveBeenCalledOnce()
     expect(relayRequests).toBe(1)
     expect(relayRequest).toMatchObject({
-      id: expect.any(String),
+      id: 'live-attempt',
       from: { network: `eip155:${tempo.id}`, asset: ousd, account: payer },
       to: {
         network: `eip155:${base.id}`,
@@ -186,6 +193,13 @@ describe('official x402 live HTTP integration', () => {
     })
     expect(tempoOusdBalance).toBe(0n)
     expect(steps).toEqual(['balance:0', 'relay', 'balance:100', 'credential'])
+    await vi.waitFor(() =>
+      expect(events).toEqual([
+        ['payment.challenge', 'live-attempt'],
+        ['funding.complete', 'live-attempt'],
+        ['payment.ready', 'live-attempt'],
+      ]),
+    )
   })
 
   test.each([
@@ -195,93 +209,97 @@ describe('official x402 live HTTP integration', () => {
         throw new Error('relay unavailable')
       },
       fundedBalance: 0n,
-      message: 'Cross-chain state is ambiguous',
     },
     {
       name: 'relay under-delivery',
       fund: async () => ({ amountIn: 101n, reference: 'short-fill' }),
       fundedBalance: 99n,
-      message: 'Cross-chain confirmation did not acquire the required balance',
     },
-  ])(
-    '$name prevents credential creation and HTTP retry',
-    async ({ fund, fundedBalance, message }) => {
-      let requests = 0
-      let credentials = 0
-      let balance = 0n
-      const payer = '0x0000000000000000000000000000000000000004' as Address
-      const baseUsdcc = usdc.addresses[base.id]
-      if (!baseUsdcc) throw new Error('Base USDC is not defined')
-      const { origin } = await listen((request, response) => {
-        requests++
-        const paymentRequired = {
-          accepts: [
-            {
-              amount: '100',
-              asset: baseUsdcc,
-              extra: {},
-              maxTimeoutSeconds: 60,
-              network: `eip155:${base.id}`,
-              payTo: '0x0000000000000000000000000000000000000002',
-              scheme: 'exact',
-            },
-          ],
-          resource: { url: `http://${request.headers.host}${request.url}` },
-          x402Version: 2,
-        } satisfies PaymentRequired
-        response
-          .writeHead(402, { 'payment-required': encodePaymentRequiredHeader(paymentRequired) })
-          .end()
-      })
-      const scheme = {
-        scheme: 'exact',
-        async createPaymentPayload(x402Version) {
-          credentials++
-          return { x402Version, payload: { proof: 'must-not-be-created' } }
-        },
-      } satisfies SchemeNetworkClient
-      const client = x402Client.fromConfig({
-        schemes: [{ client: scheme, network: `eip155:${base.id}` }],
-        spendControls: false,
-      })
-      const fundExactOutput = vi.fn<
-        (request: CrossChainRequest) => Promise<{ amountIn: bigint; reference: string }>
-      >(async () => {
-        const result = await fund()
-        balance = fundedBalance
-        return result
-      })
-      const source = tempoOusdToBaseUsdc({
-        ...fundingState(),
-        relay: {
-          name: 'tempo-base-relay',
-          status: () => ({ status: 'completed' }),
-          quote: (_request) => ({
-            maxAmountIn: 101n,
-            amountOut: _request.amountOut,
-            minAmountOut: _request.amountOut,
-            fees: [],
-            expiresAt: _request.deadline,
-            amountIn: 101n,
+  ])('$name prevents credential creation and HTTP retry', async ({ fund, fundedBalance }) => {
+    let requests = 0
+    let credentials = 0
+    let balance = 0n
+    const payer = '0x0000000000000000000000000000000000000004' as Address
+    const baseUsdcc = usdc.addresses[base.id]
+    if (!baseUsdcc) throw new Error('Base USDC is not defined')
+    const { origin } = await listen((request, response) => {
+      requests++
+      const paymentRequired = {
+        accepts: [
+          {
+            amount: '100',
+            asset: baseUsdcc,
+            extra: {},
+            maxTimeoutSeconds: 60,
+            network: `eip155:${base.id}`,
+            payTo: '0x0000000000000000000000000000000000000002',
+            scheme: 'exact',
+          },
+        ],
+        resource: { url: `http://${request.headers.host}${request.url}` },
+        x402Version: 2,
+      } satisfies PaymentRequired
+      response
+        .writeHead(402, { 'payment-required': encodePaymentRequiredHeader(paymentRequired) })
+        .end()
+    })
+    const scheme = {
+      scheme: 'exact',
+      async createPaymentPayload(x402Version) {
+        credentials++
+        return { x402Version, payload: { proof: 'must-not-be-created' } }
+      },
+    } satisfies SchemeNetworkClient
+    const client = x402Client.fromConfig({
+      schemes: [{ client: scheme, network: `eip155:${base.id}` }],
+      spendControls: false,
+    })
+    const fundExactOutput = vi.fn<
+      (request: CrossChainRequest) => Promise<{ amountIn: bigint; reference: string }>
+    >(async () => {
+      const result = await fund()
+      balance = fundedBalance
+      return result
+    })
+    const source = tempoOusdToBaseUsdc({
+      ...fundingState(),
+      relay: {
+        name: 'tempo-base-relay',
+        status: () => ({ status: 'completed' }),
+        quote: (_request) => ({
+          maxAmountIn: 101n,
+          amountOut: _request.amountOut,
+          minAmountOut: _request.amountOut,
+          fees: [],
+          expiresAt: _request.deadline,
+          amountIn: 101n,
 
-            reference: 'quote-1',
-          }),
-          submit: async ({ request }) => ({
-            reference: (await fundExactOutput(request)).reference,
-            status: 'confirmed',
-          }),
-        },
-        sourceAccount: payer,
-        destinationAccount: payer,
-        readBaseUsdcBalance: async () => balance,
-      })
-      const fetch = x402Fetch(client, { policy: { maxPayment: 100n }, funders: [source] })
+          reference: 'quote-1',
+        }),
+        submit: async ({ request }) => ({
+          reference: (await fundExactOutput(request)).reference,
+          status: 'confirmed',
+        }),
+      },
+      sourceAccount: payer,
+      destinationAccount: payer,
+      readBaseUsdcBalance: async () => balance,
+    })
+    const fetch = x402Fetch(client, {
+      policy: { maxPayment: [{ network: `eip155:${base.id}`, asset: baseUsdcc, amount: 100n }] },
+      funders: [source],
+    })
 
-      await expect(fetch(`${origin}/base-usdc`)).rejects.toThrow(message)
+    const result = fetch.withAttempt('failed-attempt')(`${origin}/base-usdc`)
 
-      expect(fundExactOutput).toHaveBeenCalledOnce()
-      expect(credentials).toBe(0)
-      expect(requests).toBe(1)
-    },
-  )
+    await expect(result).rejects.toBeInstanceOf(FundingRecoveryError)
+    await expect(result).rejects.toMatchObject({
+      code: 'RECOVERY_REQUIRED',
+      operationId: 'failed-attempt',
+    })
+
+    expect(fundExactOutput).toHaveBeenCalledOnce()
+    expect(credentials).toBe(0)
+    expect(requests).toBe(1)
+  })
 })

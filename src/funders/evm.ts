@@ -2,11 +2,22 @@ import { type Address, erc20Abi, getAddress } from 'viem'
 import { readContract } from 'viem/actions'
 import { defineToken, type Token } from 'viem/tokens'
 import { failureCause, settleConcurrent } from '../core/concurrent.js'
-import { FundingError, InsufficientFundsError, NoRouteError } from '../core/errors.js'
+import {
+  FundingError,
+  FundingRecoveryError,
+  InsufficientFundsError,
+  NoRouteError,
+} from '../core/errors.js'
 import { addSlippage } from '../core/policy.js'
 import { acquiredReceipt, availableReceipt } from '../core/receipt.js'
 import { nowSeconds, untilDeadline, withTimeout } from '../core/time.js'
-import { assertQuoteOptions, isTokenDecimals } from '../core/validate.js'
+import {
+  assertQuoteOptions,
+  assetKey,
+  isEvmAddress,
+  isEvmNetwork,
+  isTokenDecimals,
+} from '../core/validate.js'
 import type {
   EvmClient,
   EvmFundOptions,
@@ -20,6 +31,7 @@ import type { PaymentRequirement } from '../interfaces/payment.js'
 
 const defaultConcurrency = 4
 const defaultTimeoutMs = 10_000
+const executionModes: readonly unknown[] = ['bounded', 'provider-managed']
 
 type Resolved = Readonly<{
   chainId: number
@@ -43,19 +55,27 @@ type Candidate = Readonly<{
   maxAmountIn: bigint
 }>
 
-/** Creates a stable, frozen snapshot of a caller-owned route. */
-export function evmRoute<const route extends EvmRoute>(route: route): route {
+/** Validates a caller-owned route and returns a frozen snapshot of its route fields. */
+export function evmRoute(route: EvmRoute): EvmRoute {
+  if (typeof route.name !== 'string' || !route.name.trim())
+    throw configuration('EVM route name must be a non-empty string')
+  if (route.executionMode !== undefined && !executionModes.includes(route.executionMode))
+    throw configuration('EVM route executionMode must be bounded or provider-managed')
+  if (typeof route.quote !== 'function' || typeof route.execute !== 'function')
+    throw configuration('EVM route quote and execute must be functions')
   return Object.freeze({
-    ...route,
-    executionMode: route.executionMode ?? 'bounded',
-    // Copies prototype getters too, so class-based routes keep their name.
+    // Reads prototype getters too, so class-based routes keep their name.
     name: route.name,
-    execute: route.execute.bind(route),
+    executionMode: route.executionMode ?? 'bounded',
     quote: route.quote.bind(route),
-  }) as route
+    execute: route.execute.bind(route),
+  })
 }
 
-/** Creates a funder that acquires exact EVM payment assets through caller-trusted routes. */
+/**
+ * Creates a funder that acquires exact EVM payment assets through caller-trusted routes. It does
+ * not enforce `maxFundingSpend`, so payment funding rejects that policy before calling it.
+ */
 export function evmFund(options: EvmFundOptions): Funder {
   validateOptions(options)
   const configured = optionsSnapshot(options)
@@ -75,14 +95,12 @@ export function evmFund(options: EvmFundOptions): Funder {
     },
     async prepare(requirement, context) {
       context.signal.throwIfAborted()
-      if (context.policy.maxFundingSpend)
-        throw new FundingError('EVM funder does not support maxFundingSpend')
       const resolved = resolveRequirement(requirement, configured.outputs)
-      if (!resolved) throw new FundingError('EVM payment token is not configured')
+      if (!resolved) throw configuration('EVM payment token is not configured')
       const client = await configured.client(resolved.chainId)
-      if (!client) throw new FundingError(`No Viem client configured for chain ${resolved.chainId}`)
+      if (!client) throw configuration(`No Viem client configured for chain ${resolved.chainId}`)
       const account = configured.account ?? client.account?.address
-      if (!account) throw new FundingError('An EVM account address is required')
+      if (!account) throw configuration('An EVM account address is required')
       // Stryker disable next-line MethodExpression: any consistent case fold yields equal lock keys
       const key = `${resolved.chainId}:${account.toLowerCase()}`
       return withLock(locks, key, () =>
@@ -106,9 +124,10 @@ async function acquire(acquisition: Acquisition): Promise<PaymentPreparation> {
   const selected = await selectCandidate(acquisition, amountOut, deadline)
   const result = await selected.route.execute(
     Object.freeze({
+      account,
+      attemptId: context.attemptId,
       chainId: resolved.chainId,
       client,
-      account,
       tokenIn: selected.tokenIn,
       tokenOut: resolved.token,
       amountOut,
@@ -119,18 +138,31 @@ async function acquire(acquisition: Acquisition): Promise<PaymentPreparation> {
       signal: context.signal,
     }),
   )
-  const fundedBalance = await balanceOf(options, client, account, resolved.token)
+  // The route has executed, so funds may have moved even if verification fails.
+  const recovery = (detail: Readonly<{ cause?: unknown; message?: string }>) =>
+    new FundingRecoveryError(context.attemptId, {
+      ...detail,
+      ...(result?.reference ? { reference: result.reference } : {}),
+    })
+  const fundedBalance = await balanceOf(options, client, account, resolved.token).catch(
+    (cause: unknown) => {
+      throw recovery({ cause })
+    },
+  )
   if (fundedBalance < requirement.amount)
-    throw new FundingError('Route completed without acquiring the required payment balance')
+    throw recovery({
+      message: `Route completed without acquiring the required payment balance; reconcile operation ${context.attemptId} before retrying`,
+    })
   return Object.freeze({
     funding: acquiredReceipt({
       route: selected.route.name,
-      network: requirement.network,
-      assetIn: selected.tokenIn.address,
-      assetOut: resolved.token.address,
-      amountOut,
-      quotedAmountIn: selected.quote.amountIn,
-      amountIn: result?.amountIn,
+      input: {
+        network: requirement.network,
+        asset: selected.tokenIn.address,
+        quotedAmount: selected.quote.amountIn,
+        amount: result?.amountIn,
+      },
+      output: { network: requirement.network, asset: resolved.token.address, amount: amountOut },
       reference: result?.reference,
     }),
   })
@@ -142,7 +174,7 @@ async function selectCandidate(
   amountOut: bigint,
   deadline: number,
 ): Promise<Candidate> {
-  const { options, context, client, resolved } = acquisition
+  const { options, context, client, account, resolved } = acquisition
   const slippageBps = context.policy.maxSlippageBps
   const jobs = (await fundedInputs(acquisition)).flatMap(({ balance, tokenIn }) =>
     options.routes.map((route) => ({ balance, route, tokenIn })),
@@ -154,6 +186,8 @@ async function selectCandidate(
       const quoted = await quoteRoute(
         route,
         {
+          account,
+          attemptId: context.attemptId,
           amountOut,
           chainId: resolved.chainId,
           client,
@@ -198,7 +232,7 @@ async function fundedInputs(
   const target = resolved.token
   const eligible = resolveTokens(options.inputs, resolved.chainId).filter(
     (token) =>
-      token.address.toLowerCase() !== target.address.toLowerCase() &&
+      token.address !== target.address &&
       (!context.policy.sameCurrencyOnly ||
         (!!token.currency && token.currency.toUpperCase() === target.currency?.toUpperCase())),
   )
@@ -256,12 +290,13 @@ function resolveRequirement(
   requirement: PaymentRequirement,
   tokens: readonly Token[],
 ): Resolved | undefined {
-  const match = /^eip155:(\d+)$/.exec(requirement.network)
-  if (!match) return undefined
-  const chainId = Number(match[1])
-  if (!Number.isSafeInteger(chainId) || chainId <= 0) return undefined
+  const { network } = requirement
+  if (!isEvmNetwork(network)) return undefined
+  const chainId = Number(network.slice('eip155:'.length))
+  if (!Number.isSafeInteger(chainId)) return undefined
+  const key = assetKey(requirement)
   const token = resolveTokens(tokens, chainId).find(
-    (candidate) => candidate.address.toLowerCase() === requirement.asset.toLowerCase(),
+    (candidate) => assetKey({ network, asset: candidate.address }) === key,
   )
   return token ? { chainId, token } : undefined
 }
@@ -330,13 +365,15 @@ async function withLock<value>(
 }
 
 function validateOptions(options: EvmFundOptions): void {
-  if (options.outputs.length === 0) throw new FundingError('At least one payment token is required')
-  if (options.inputs.length === 0) throw new FundingError('At least one source token is required')
-  if (options.routes.length === 0) throw new FundingError('At least one trusted route is required')
+  if (options.outputs.length === 0) throw configuration('At least one payment token is required')
+  if (options.inputs.length === 0) throw configuration('At least one source token is required')
+  if (options.routes.length === 0) throw configuration('At least one trusted route is required')
   assertQuoteOptions(options)
   for (const token of [...options.outputs, ...options.inputs]) {
     if (!isTokenDecimals(token.decimals))
-      throw new FundingError('Token decimals must be an integer from 0 to 255')
+      throw configuration('Token decimals must be an integer from 0 to 255')
+    if (!Object.values(token.addresses).every(isEvmAddress))
+      throw configuration('Token addresses must be EVM addresses')
   }
 }
 
@@ -362,4 +399,8 @@ function tokenSnapshot(token: Token): Token {
   // Stryker disable next-line CallExpression: defense in depth; routes get resolved copies
   Object.freeze(snapshot)
   return snapshot
+}
+
+function configuration(message: string): FundingError {
+  return new FundingError(message, { code: 'INVALID_CONFIGURATION' })
 }

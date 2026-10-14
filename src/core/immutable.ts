@@ -8,14 +8,11 @@ function snapshot<value>(input: value, seen: WeakMap<object, unknown>): value {
   const existing = seen.get(input)
   if (existing) return existing as value
 
-  if (Array.isArray(input)) {
-    const copy: unknown[] = []
-    seen.set(input, copy)
-    for (const item of input) copy.push(snapshot(item, seen))
-    return Object.freeze(copy) as value
-  }
-
-  const copy = Object.create(Object.getPrototypeOf(input)) as Record<PropertyKey, unknown>
+  // Arrays keep their length and holes; like objects, only enumerable data properties are copied,
+  // so accessors never run.
+  const copy = (
+    Array.isArray(input) ? new Array(input.length) : Object.create(Object.getPrototypeOf(input))
+  ) as Record<PropertyKey, unknown>
   seen.set(input, copy)
   const descriptors = Object.getOwnPropertyDescriptors(input) as Record<
     PropertyKey,

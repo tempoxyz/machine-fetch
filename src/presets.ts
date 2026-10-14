@@ -1,11 +1,12 @@
 import { type Address, getAddress } from 'viem'
-import { base } from 'viem/chains'
+import { base, tempo } from 'viem/chains'
 import { defineToken, ousd, type Token, usdc } from 'viem/tokens'
+import { FundingError } from './core/errors.js'
+import { isEvmAddress } from './core/validate.js'
 import type { EvmAccount } from './interfaces/cross-chain.js'
 
 const baseUsdcAddress = getAddress(usdc.addresses[base.id])
-const tempoChainId = 4217
-const tempoOusdAddress = getAddress(ousd.addresses[tempoChainId])
+const tempoOusdAddress = getAddress(ousd.addresses[tempo.id])
 
 /** Returns Base USDC metadata without enabling any route or provider. */
 export function baseUsdcToken(): Token {
@@ -24,23 +25,29 @@ export function baseUsdcToken(): Token {
 /** Creates the canonical Tempo OUSD side of a relay operation. */
 export function tempoOusd(account: Address): EvmAccount {
   return Object.freeze({
-    account: getAddress(account),
+    account: accountAddress(account),
     asset: tempoOusdAddress,
-    chainId: tempoChainId,
+    chainId: tempo.id,
     currency: 'USD',
     decimals: 6,
-    network: `eip155:${tempoChainId}`,
+    network: `eip155:${tempo.id}`,
   })
 }
 
 /** Creates the canonical Base USDC side of a relay operation. */
 export function baseUsdc(account: Address): EvmAccount {
   return Object.freeze({
-    account: getAddress(account),
+    account: accountAddress(account),
     asset: baseUsdcAddress,
     chainId: base.id,
     currency: 'USD',
     decimals: 6,
     network: `eip155:${base.id}`,
   })
+}
+
+function accountAddress(account: Address): Address {
+  if (!isEvmAddress(account))
+    throw new FundingError('Account must be an EVM address', { code: 'INVALID_CONFIGURATION' })
+  return getAddress(account)
 }

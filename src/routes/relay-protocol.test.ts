@@ -1,10 +1,15 @@
+import fc from 'fast-check'
 import type { Address } from 'viem'
-import { describe, expect, test, vi } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import { FundingError } from '../core/errors.js'
-import type { CrossChainRequest } from '../interfaces/evm.js'
-
+import type { BoundedCrossChainQuote, CrossChainRequest } from '../interfaces/cross-chain.js'
 import { baseUsdc, tempoOusd } from '../presets.js'
-import { type RelayApiQuote, type RelayProtocolOptions, relayProtocol } from './relay-protocol.js'
+import {
+  type RelayApiQuote,
+  type RelayProtocolLimits,
+  type RelayProtocolOptions,
+  relayProtocol,
+} from './relay-protocol.js'
 
 const account = '0x0000000000000000000000000000000000000001' as Address
 const ousd = '0x0000000000000000000000000000000000000002' as Address
@@ -22,7 +27,9 @@ const request: CrossChainRequest = {
   signal: new AbortController().signal,
   to: destination,
 }
+const limits: RelayProtocolLimits = { maxAmountIn: 105n, fees: [], expiresAt: request.deadline }
 
+/** A valid quote whose steps set every typed field, plus provider-specific extras. */
 function providerQuote(): RelayApiQuote {
   return {
     details: {
@@ -31,18 +38,46 @@ function providerQuote(): RelayApiQuote {
       recipient: destination.account,
       sender: source.account,
     },
-    steps: [{ requestId: 'relay-request' }],
+    steps: [
+      {
+        id: 'deposit',
+        kind: 'transaction',
+        requestId: 'relay-request',
+        depositAddress: recipient,
+        items: [
+          {
+            status: 'incomplete',
+            check: { endpoint: '/intents/status', method: 'GET' },
+            data: { chainId: source.chainId, data: '0x', from: account, to: ousd, value: '0' },
+          },
+        ],
+        extension: { provider: true },
+      },
+    ],
+    protocol: { v2: { orderId: '0x01' } },
   }
 }
 
-/** A valid provider quote with selected fields replaced; `undefined` drops a field. */
-function quoteWith(details: Record<string, unknown>, rest: Record<string, unknown> = {}): unknown {
-  const value = providerQuote()
-  return { ...value, ...rest, details: { ...value.details, ...details } }
+type Path = readonly (string | number)[]
+
+/** The valid quote with one nested field replaced; `undefined` deletes it. */
+function quoteWith(path: Path, value: unknown): unknown {
+  const copy = structuredClone(providerQuote()) as unknown as Record<string | number, unknown>
+  let parent = copy
+  for (const key of path.slice(0, -1)) parent = parent[key] as Record<string | number, unknown>
+  const last = path.at(-1) as string | number
+  if (value === undefined) delete parent[last]
+  else parent[last] = value
+  return copy
 }
 
-function response(quote: unknown, status = 200): Response {
-  return new Response(JSON.stringify(quote), {
+/** Raw response text, for bodies that are not JSON. */
+class Text {
+  constructor(readonly value: string) {}
+}
+
+function response(body: unknown, status = 200): Response {
+  return new Response(body instanceof Text ? body.value : JSON.stringify(body), {
     headers: { 'content-type': 'application/json' },
     status,
   })
@@ -65,30 +100,71 @@ function requestBody() {
   }
 }
 
-const defaults: RelayProtocolOptions = {
-  guarantees: () => ({ maxAmountIn: 105n, fees: [], expiresAt: request.deadline }),
-  submit: () => ({ reference: 'transfer' }),
-  status: () => ({ status: 'completed' }),
+/** Callbacks that accept everything, with a provider returning `body`. */
+function route(body: unknown = providerQuote(), overrides: Partial<RelayProtocolOptions> = {}) {
+  const guarantees = vi.fn<RelayProtocolOptions['guarantees']>(() => limits)
+  const submit = vi.fn<RelayProtocolOptions['submit']>(() => ({ reference: 'transfer' }))
+  const status = vi.fn<RelayProtocolOptions['status']>(() => ({ status: 'completed' }))
+  const relay = relayProtocol({
+    guarantees,
+    submit,
+    status,
+    fetch: () => Promise.resolve(response(body)),
+    ...overrides,
+  })
+  return { relay, guarantees, submit, status }
 }
 
-const missingCurrency = 'Relay Protocol quote is missing currency details'
-const changedSourceAsset = 'Relay Protocol quote changed the source asset'
-const changedDestinationAsset = 'Relay Protocol quote changed the destination asset'
-const changedSourceAccount = 'Relay Protocol quote changed the source account'
-const changedDestinationAccount = 'Relay Protocol quote changed the destination account'
-const changedOutput = 'Relay Protocol quote changed the exact output amount'
-const invalidInput = 'Relay Protocol quote has an invalid input amount'
-const missingRequestId = 'Relay Protocol quote has no request ID'
+/** The saved bounded quote the funder would pass back to submit. */
+function savedQuote(overrides: Readonly<Record<string, unknown>> = {}): BoundedCrossChainQuote {
+  return {
+    amountIn: 105n,
+    amountOut: 100n,
+    minAmountOut: 100n,
+    reference: 'relay-request',
+    data: providerQuote(),
+    ...limits,
+    ...overrides,
+  } as BoundedCrossChainQuote
+}
+
+const error = (message: string) => new FundingError(message)
+const missingCurrency = error('Relay Protocol quote is missing currency details')
+const changedSourceAsset = error('Relay Protocol quote changed the source asset')
+const changedDestinationAsset = error('Relay Protocol quote changed the destination asset')
+const changedSourceAccount = error('Relay Protocol quote changed the source account')
+const changedDestinationAccount = error('Relay Protocol quote changed the destination account')
+const changedOutput = error('Relay Protocol quote changed the exact output amount')
+const invalidInput = error('Relay Protocol quote has an invalid input amount')
+const malformedSteps = error('Relay Protocol quote has malformed steps')
+const missingRequestId = error('Relay Protocol quote has no request ID')
+const invalidLimits = error('Relay Protocol spending limits are invalid')
+
+afterEach(() => vi.unstubAllGlobals())
 
 describe('relayProtocol', () => {
+  test.each(['guarantees', 'submit', 'status'] as const)('requires the %s callback', (callback) => {
+    const options = {
+      guarantees: () => limits,
+      submit: () => ({ reference: 'transfer' }),
+      status: () => ({ status: 'completed' as const }),
+      [callback]: undefined,
+    } as unknown as RelayProtocolOptions
+    expect(() => relayProtocol(options)).toThrow(
+      new FundingError('Relay Protocol guarantees, submit, and status callbacks are required', {
+        code: 'INVALID_CONFIGURATION',
+      }),
+    )
+  })
+
   test.each([
     { name: 'default', options: {}, expected: 'relay-protocol' },
     { name: 'custom', options: { name: 'relay-eu' }, expected: 'relay-eu' },
   ])('exposes a frozen bounded route with the $name name', ({ options, expected }) => {
-    const route = relayProtocol({ ...defaults, ...options })
-    expect(route.name).toBe(expected)
-    expect(route.executionMode).toBe('bounded')
-    expect(Object.isFrozen(route)).toBe(true)
+    const { relay } = route(providerQuote(), options)
+    expect(relay.name).toBe(expected)
+    expect(relay.executionMode).toBe('bounded')
+    expect(Object.isFrozen(relay)).toBe(true)
   })
 
   test.each([
@@ -124,7 +200,7 @@ describe('relayProtocol', () => {
     },
   ])('requests an exact-output quote: $name', async ({ options, url, body }) => {
     const fetchQuote = vi.fn<typeof fetch>(() => Promise.resolve(response(providerQuote())))
-    await relayProtocol({ ...defaults, ...options, fetch: fetchQuote }).quote(request)
+    await route(providerQuote(), { ...options, fetch: fetchQuote }).relay.quote(request)
     expect(fetchQuote).toHaveBeenCalledOnce()
     const [calledUrl, init] = fetchQuote.mock.calls[0] ?? []
     expect(calledUrl).toBe(url)
@@ -136,278 +212,455 @@ describe('relayProtocol', () => {
     })
   })
 
-  test('provides persistent Relay quotes and delegates recoverable submission and status', async () => {
-    const guarantees = vi.fn<RelayProtocolOptions['guarantees']>(() => ({
-      maxAmountIn: 106n,
-      expiresAt: request.deadline,
-      fees: [],
-    }))
-    const submit = vi.fn(() => ({ reference: 'transfer' }))
-    const status = vi.fn(() => ({ status: 'completed' as const }))
-    const route = relayProtocol({
-      ...defaults,
-      fetch: () => Promise.resolve(response(providerQuote())),
-      guarantees,
-      submit,
-      status,
-    })
-    const quoted = await route.quote(request)
-    expect(quoted).toEqual({
-      amountIn: 105n,
-      amountOut: 100n,
-      data: providerQuote(),
-      expiresAt: request.deadline,
-      fees: [],
-      maxAmountIn: 106n,
-      minAmountOut: 100n,
-      reference: 'relay-request',
-    })
-    expect(Object.isFrozen(quoted)).toBe(true)
-    expect(guarantees).toHaveBeenCalledExactlyOnceWith(providerQuote(), request)
-    await expect(route.submit({ quote: structuredClone(quoted), request })).resolves.toEqual({
-      reference: 'transfer',
-    })
-    const { signal, ...savedRequest } = request
+  test('snapshots options and binds callbacks at construction', async () => {
+    const fetchQuote = vi.fn<typeof fetch>(() => Promise.resolve(response(providerQuote())))
+    const options = {
+      fetch: fetchQuote,
+      url: 'https://relay.example',
+      reference: 'bound',
+      guarantees: () => limits,
+      submit(this: { reference: string }) {
+        return { reference: this.reference }
+      },
+      status(this: { reference: string }) {
+        return { status: 'completed' as const, reference: this.reference }
+      },
+    }
+    const relay = relayProtocol(options)
+    options.url = 'https://other.example'
+    options.guarantees = () => {
+      throw new Error('replaced')
+    }
+    const quoted = await relay.quote(request)
+    expect(fetchQuote.mock.calls[0]?.[0]).toBe('https://relay.example/quote/v2')
+    await expect(relay.submit({ quote: quoted, request })).resolves.toEqual({ reference: 'bound' })
+    const { signal, ...saved } = request
     const operation = {
-      id: request.id,
-      route: route.name,
+      id: 'operation',
+      route: relay.name,
       requirementKey: 'key',
-      request: savedRequest,
+      request: saved,
       quote: quoted,
     }
-    expect(await route.status(operation, { signal })).toEqual({ status: 'completed' })
-    expect(status).toHaveBeenCalledWith(operation, { signal })
+    expect(await relay.status(operation, { signal })).toEqual({
+      status: 'completed',
+      reference: 'bound',
+    })
   })
 
-  test('requests and validates exact output before explicit execution', async () => {
-    const submit = vi.fn<RelayProtocolOptions['submit']>(() => ({
-      reference: 'confirmed',
-      status: 'confirmed',
-    }))
-    const provider = relayProtocol({
-      ...defaults,
-      submit,
-      fetch: () => Promise.resolve(response(providerQuote())),
-    })
-
-    const quoted = await provider.quote(request)
-    await expect(provider.submit({ quote: quoted, request })).resolves.toEqual({
-      reference: 'confirmed',
-      status: 'confirmed',
-    })
-    expect(submit).toHaveBeenCalledExactlyOnceWith(providerQuote(), request)
-    expect(Object.isFrozen(submit.mock.calls[0]?.[0])).toBe(true)
-    expect(Object.isFrozen(submit.mock.calls[0]?.[0].details)).toBe(true)
-  })
-
-  test.each([
-    {
-      name: 'case-insensitive destination asset',
-      quote: quoteWith({
-        currencyOut: {
-          amount: '100',
-          currency: { ...destinationCurrency, address: destination.asset.toLowerCase() },
-        },
-      }),
+  test('quotes a bounded, frozen quote from the provider and the guarantees callback', async () => {
+    const fees = [
+      {
+        network: source.network,
+        asset: '0x0000000000000000000000000000000000000000',
+        amount: 2n,
+        kind: 'gas' as const,
+        includedInAmountIn: false,
+      },
+    ]
+    const { relay, guarantees } = route()
+    guarantees.mockReturnValue({ maxAmountIn: 106n, fees, expiresAt: 1_999_999_999 })
+    const quoted = await relay.quote(request)
+    expect(quoted).toStrictEqual({
       amountIn: 105n,
+      data: providerQuote(),
       reference: 'relay-request',
-    },
-    {
-      name: 'minimum input amount',
-      quote: quoteWith({ currencyIn: { amount: '1', currency: sourceCurrency } }),
-      amountIn: 1n,
-      reference: 'relay-request',
-    },
-    {
-      name: 'first step with a request ID',
-      quote: quoteWith(
-        {},
-        { steps: [{ id: 'approve' }, { requestId: 'deposit' }, { requestId: 'later' }] },
-      ),
-      amountIn: 105n,
-      reference: 'deposit',
-    },
-  ])('accepts a valid quote: $name', async ({ quote, amountIn, reference }) => {
-    const provider = relayProtocol({
-      ...defaults,
-      fetch: () => Promise.resolve(response(quote)),
+      amountOut: 100n,
+      minAmountOut: 100n,
+      maxAmountIn: 106n,
+      fees,
+      expiresAt: 1_999_999_999,
     })
-    await expect(provider.quote(request)).resolves.toMatchObject({ amountIn, reference })
+    expect(Object.isFrozen(quoted)).toBe(true)
+    expect(Object.isFrozen(quoted.data)).toBe(true)
+    expect(Object.isFrozen(quoted.fees)).toBe(true)
+    expect(guarantees).toHaveBeenCalledExactlyOnceWith({ quote: providerQuote(), request })
+    expect(Object.isFrozen(guarantees.mock.calls[0]?.[0].quote.details)).toBe(true)
   })
 
-  test.each([
-    { name: 'details', quote: { steps: providerQuote().steps }, message: missingCurrency },
-    {
-      name: 'null details',
-      quote: { ...providerQuote(), details: null },
-      message: missingCurrency,
-    },
-    {
-      name: 'source currency',
-      quote: quoteWith({ currencyIn: { amount: '105' } }),
-      message: missingCurrency,
-    },
-    {
-      name: 'destination amount details',
-      quote: quoteWith({ currencyOut: undefined }),
-      message: missingCurrency,
-    },
-    {
-      name: 'destination currency',
-      quote: quoteWith({ currencyOut: { amount: '100' } }),
-      message: missingCurrency,
-    },
-    {
-      name: 'source chain',
-      quote: quoteWith({
-        currencyIn: { amount: '105', currency: { ...sourceCurrency, chainId: 1 } },
-      }),
-      message: changedSourceAsset,
-    },
-    {
-      name: 'source asset address',
-      quote: quoteWith({
-        currencyIn: { amount: '105', currency: { ...sourceCurrency, address: destination.asset } },
-      }),
-      message: changedSourceAsset,
-    },
-    {
-      name: 'source asset without an address',
-      quote: quoteWith({
-        currencyIn: { amount: '105', currency: { chainId: source.chainId } },
-      }),
-      message: changedSourceAsset,
-    },
-    {
-      name: 'destination chain',
-      quote: quoteWith({
-        currencyOut: { amount: '100', currency: { ...destinationCurrency, chainId: 1 } },
-      }),
-      message: changedDestinationAsset,
-    },
-    {
-      name: 'destination asset address',
-      quote: quoteWith({
-        currencyOut: { amount: '100', currency: { ...destinationCurrency, address: ousd } },
-      }),
-      message: changedDestinationAsset,
-    },
-    {
-      name: 'destination asset without an address',
-      quote: quoteWith({
-        currencyOut: { amount: '100', currency: { chainId: destination.chainId } },
-      }),
-      message: changedDestinationAsset,
-    },
-    { name: 'source account', quote: quoteWith({ sender: ousd }), message: changedSourceAccount },
-    {
-      name: 'missing source account',
-      quote: quoteWith({ sender: undefined }),
-      message: changedSourceAccount,
-    },
-    {
-      name: 'destination account',
-      quote: quoteWith({ recipient: ousd }),
-      message: changedDestinationAccount,
-    },
-    {
-      name: 'missing destination account',
-      quote: quoteWith({ recipient: undefined }),
-      message: changedDestinationAccount,
-    },
-    ...['99', '101', '0100', undefined].map((amount) => ({
-      name: `output amount ${amount}`,
-      quote: quoteWith({ currencyOut: { amount, currency: destinationCurrency } }),
-      message: changedOutput,
-    })),
-    ...[undefined, '', 'zero', '0', '00', '-1', '1.5', '0x69', 'x105', '105x', ' 105'].map(
-      (amount) => ({
-        name: `input amount ${JSON.stringify(amount)}`,
-        quote: quoteWith({ currencyIn: { amount, currency: sourceCurrency } }),
-        message: invalidInput,
-      }),
-    ),
-    { name: 'steps', quote: quoteWith({}, { steps: undefined }), message: missingRequestId },
-    { name: 'empty steps', quote: quoteWith({}, { steps: [] }), message: missingRequestId },
-    { name: 'request ID', quote: quoteWith({}, { steps: [{}] }), message: missingRequestId },
-    {
-      name: 'empty request ID',
-      quote: quoteWith({}, { steps: [{ requestId: '' }] }),
-      message: missingRequestId,
-    },
-  ])('rejects changed or missing $name', async ({ quote, message }) => {
-    const guarantees = vi.fn(defaults.guarantees)
-    const provider = relayProtocol({
-      ...defaults,
-      guarantees,
-      fetch: () => Promise.resolve(response(quote)),
-    })
-    await expect(provider.quote(request)).rejects.toThrow(new FundingError(message))
-    expect(guarantees).not.toHaveBeenCalled()
-  })
-
-  test.each([400, 429, 503])('rejects HTTP %i quote responses', async (status) => {
-    const guarantees = vi.fn(defaults.guarantees)
-    const failed = relayProtocol({
-      ...defaults,
-      guarantees,
-      fetch: () => Promise.resolve(response(providerQuote(), status)),
-    })
-    await expect(failed.quote(request)).rejects.toThrow(
-      new FundingError(`Relay Protocol quote request failed with HTTP ${status}`),
-    )
-    expect(guarantees).not.toHaveBeenCalled()
-  })
-
-  test.each([
-    { name: 'foreign', data: {}, message: missingCurrency },
-    { name: 'changed', data: quoteWith({ sender: ousd }), message: changedSourceAccount },
-  ])('revalidates a $name saved quote before submission', async ({ data, message }) => {
-    const submit = vi.fn(defaults.submit)
-    const provider = relayProtocol({
-      ...defaults,
-      submit,
-      fetch: () => Promise.resolve(response(providerQuote())),
-    })
-    const quoted = await provider.quote(request)
+  test('submits the revalidated saved quote with its validated limits', async () => {
+    const { relay, submit } = route()
+    const data = providerQuote()
     await expect(
-      provider.submit({ quote: { ...quoted, data: data as RelayApiQuote }, request }),
-    ).rejects.toThrow(new FundingError(message))
+      relay.submit({ quote: savedQuote({ data, maxAmountIn: 106n }), request }),
+    ).resolves.toEqual({ reference: 'transfer' })
+    const input = submit.mock.calls[0]?.[0]
+    expect(input).toStrictEqual({
+      quote: providerQuote(),
+      limits: { ...limits, maxAmountIn: 106n },
+      request,
+    })
+    expect(Object.isFrozen(input?.quote)).toBe(true)
+    expect(Object.isFrozen(input?.limits)).toBe(true)
+    expect(Object.isFrozen(data)).toBe(false)
+  })
+
+  test.each([
+    { name: 'equal to', maxAmountIn: 105n, submitted: true },
+    { name: 'below', maxAmountIn: 104n, submitted: false },
+  ])(
+    'submits only when the provider input is within its maximum: $name',
+    async ({ maxAmountIn, submitted }) => {
+      const { relay, submit } = route()
+      const result = relay.submit({ quote: savedQuote({ maxAmountIn }), request })
+      if (submitted) await expect(result).resolves.toEqual({ reference: 'transfer' })
+      else
+        await expect(result).rejects.toStrictEqual(
+          error('Relay Protocol quote exceeds its maximum input'),
+        )
+      expect(submit).toHaveBeenCalledTimes(submitted ? 1 : 0)
+    },
+  )
+
+  const invalidLimitFields: readonly Readonly<Record<string, unknown>>[] = [
+    { maxAmountIn: undefined },
+    { maxAmountIn: 105 },
+    { fees: undefined },
+    { fees: { length: 0 } },
+    { expiresAt: undefined },
+    { expiresAt: 1.5 },
+    { expiresAt: 2_000_000_000n },
+  ]
+
+  test.each<unknown>([
+    undefined,
+    null,
+    5,
+    ...invalidLimitFields.map((fields) => ({ ...limits, ...fields })),
+  ])('rejects guarantees returning %o', async (value) => {
+    const guarantees = (() => value) as unknown as RelayProtocolOptions['guarantees']
+    await expect(route(providerQuote(), { guarantees }).relay.quote(request)).rejects.toStrictEqual(
+      invalidLimits,
+    )
+  })
+
+  test.each(invalidLimitFields)('rejects submitting a saved quote with %o', async (fields) => {
+    const { relay, submit } = route()
+    await expect(relay.submit({ quote: savedQuote(fields), request })).rejects.toStrictEqual(
+      invalidLimits,
+    )
+    expect(submit).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    { name: 'foreign', data: {}, error: missingCurrency },
+    { name: 'missing', data: undefined, error: error('Relay Protocol quote must be an object') },
+    { name: 'changed', data: quoteWith(['details', 'sender'], ousd), error: changedSourceAccount },
+  ])('revalidates a $name saved quote before submission', async ({ data, error }) => {
+    const { relay, submit } = route()
+    await expect(relay.submit({ quote: savedQuote({ data }), request })).rejects.toStrictEqual(
+      error,
+    )
     expect(submit).not.toHaveBeenCalled()
   })
 
   test('does not submit after cancellation', async () => {
-    const submit = vi.fn(defaults.submit)
-    const provider = relayProtocol({
-      ...defaults,
-      submit,
-      fetch: () => Promise.resolve(response(providerQuote())),
-    })
-    const quoted = await provider.quote(request)
-    const controller = new AbortController()
+    const { relay, submit } = route()
     const reason = new Error('stopped')
-    controller.abort(reason)
     await expect(
-      provider.submit({ quote: quoted, request: { ...request, signal: controller.signal } }),
+      relay.submit({
+        quote: savedQuote(),
+        request: { ...request, signal: AbortSignal.abort(reason) },
+      }),
     ).rejects.toBe(reason)
     expect(submit).not.toHaveBeenCalled()
   })
 
-  test('uses global fetch and quote reference defaults', async () => {
+  test('uses global fetch by default', async () => {
     const fetchQuote = vi.fn<typeof fetch>(() => Promise.resolve(response(providerQuote())))
     vi.stubGlobal('fetch', fetchQuote)
-    try {
-      const provider = relayProtocol({ ...defaults, submit: () => ({ reference: 'transfer' }) })
-      const quoted = await provider.quote(request)
-      expect(fetchQuote).toHaveBeenCalledExactlyOnceWith(
-        'https://api.relay.link/quote/v2',
-        expect.objectContaining({ method: 'POST' }),
-      )
-      await expect(provider.submit({ quote: quoted, request })).resolves.toEqual({
-        reference: 'transfer',
+    const relay = relayProtocol({
+      guarantees: () => limits,
+      submit: () => ({ reference: 'transfer' }),
+      status: () => ({ status: 'completed' }),
+    })
+    await expect(relay.quote(request)).resolves.toMatchObject({ amountIn: 105n })
+    expect(fetchQuote).toHaveBeenCalledExactlyOnceWith(
+      'https://api.relay.link/quote/v2',
+      expect.objectContaining({ method: 'POST' }),
+    )
+  })
+})
+
+describe('provider quote parsing', () => {
+  test.each<{ name: string; quote: unknown; amountIn?: bigint; reference?: string }>([
+    {
+      name: 'case-insensitive addresses',
+      quote: quoteWith(['details'], {
+        ...providerQuote().details,
+        currencyIn: {
+          amount: '105',
+          currency: { ...sourceCurrency, address: ousd.toUpperCase().replace('0X', '0x') },
+        },
+        currencyOut: {
+          amount: '100',
+          currency: { ...destinationCurrency, address: destination.asset.toLowerCase() },
+        },
+        sender: account.toLowerCase(),
+        recipient: recipient.toLowerCase(),
+      }),
+    },
+    {
+      name: 'the minimum input amount',
+      quote: quoteWith(['details', 'currencyIn', 'amount'], '1'),
+      amountIn: 1n,
+    },
+    {
+      name: 'the first step with a request ID',
+      quote: quoteWith(
+        ['steps'],
+        [{ id: 'approve' }, { requestId: '' }, { requestId: 'deposit' }, { requestId: 'later' }],
+      ),
+      reference: 'deposit',
+    },
+    {
+      name: 'steps with only optional fields absent',
+      quote: quoteWith(
+        ['steps'],
+        [{ requestId: 'relay-request', items: [{}, { check: {}, data: {} }] }],
+      ),
+    },
+    { name: 'no items', quote: quoteWith(['steps', 0, 'items'], []) },
+    { name: 'unknown provider fields', quote: quoteWith(['details', 'rate'], '1.05') },
+  ])(
+    'accepts a valid quote with $name',
+    async ({ quote, amountIn = 105n, reference = 'relay-request' }) => {
+      const { relay, guarantees } = route(quote)
+      await expect(relay.quote(request)).resolves.toMatchObject({
+        amountIn,
+        reference,
+        data: quote,
       })
-    } finally {
-      vi.unstubAllGlobals()
-    }
+      expect(guarantees).toHaveBeenCalledOnce()
+    },
+  )
+
+  const shapeFields: readonly { path: Path; value: unknown }[] = [
+    ...['id', 'kind', 'requestId', 'depositAddress'].map((field) => ({
+      path: ['steps', 0, field],
+      value: 1,
+    })),
+    ...[{}, 'items', [null], [5], [[]]].map((value) => ({ path: ['steps', 0, 'items'], value })),
+    { path: ['steps', 0, 'items', 0, 'status'], value: 1 },
+    ...['check', [], null].map((value) => ({ path: ['steps', 0, 'items', 0, 'check'], value })),
+    { path: ['steps', 0, 'items', 0, 'check', 'endpoint'], value: 1 },
+    { path: ['steps', 0, 'items', 0, 'check', 'method'], value: 1 },
+    ...['data', []].map((value) => ({ path: ['steps', 0, 'items', 0, 'data'], value })),
+    { path: ['steps', 0, 'items', 0, 'data', 'chainId'], value: '4217' },
+    ...['data', 'from', 'to', 'value'].map((field) => ({
+      path: ['steps', 0, 'items', 0, 'data', field],
+      value: 1,
+    })),
+    ...[null, {}, 'steps', 5].map((value) => ({ path: ['steps'], value })),
+    ...[null, 5, 'step', []].map((value) => ({ path: ['steps', 0], value })),
+  ]
+
+  test.each<{ name: string; quote: unknown; error: FundingError }>([
+    ...[null, [], 'quote', 5].map((quote) => ({
+      name: `body ${JSON.stringify(quote)}`,
+      quote,
+      error: error('Relay Protocol quote must be an object'),
+    })),
+    ...[undefined, null, [], 'details'].map((value) => ({
+      name: `details ${JSON.stringify(value)}`,
+      quote: quoteWith(['details'], value),
+      error: missingCurrency,
+    })),
+    ...(['currencyIn', 'currencyOut'] as const).flatMap((side) =>
+      [undefined, null, 'amount'].flatMap((value) => [
+        {
+          name: `${side} ${JSON.stringify(value)}`,
+          quote: quoteWith(['details', side], value),
+          error: missingCurrency,
+        },
+        {
+          name: `${side} currency ${JSON.stringify(value)}`,
+          quote: quoteWith(['details', side, 'currency'], value),
+          error: missingCurrency,
+        },
+      ]),
+    ),
+    ...(
+      [
+        ['currencyIn', changedSourceAsset],
+        ['currencyOut', changedDestinationAsset],
+      ] as const
+    ).flatMap(([side, failure]) =>
+      [
+        { field: 'chainId', value: 1 },
+        {
+          field: 'chainId',
+          value: String(side === 'currencyIn' ? source.chainId : destination.chainId),
+        },
+        { field: 'address', value: side === 'currencyIn' ? destination.asset : ousd },
+        { field: 'address', value: undefined },
+        { field: 'address', value: 2 },
+        { field: 'address', value: [side === 'currencyIn' ? ousd : destination.asset] },
+      ].map(({ field, value }) => ({
+        name: `${side} ${field} ${JSON.stringify(value)}`,
+        quote: quoteWith(['details', side, 'currency', field], value),
+        error: failure,
+      })),
+    ),
+    ...(
+      [
+        ['sender', changedSourceAccount],
+        ['recipient', changedDestinationAccount],
+      ] as const
+    ).flatMap(([field, failure]) =>
+      [ousd, undefined, 1, [field === 'sender' ? account : recipient]].map((value) => ({
+        name: `${field} ${JSON.stringify(value)}`,
+        quote: quoteWith(['details', field], value),
+        error: failure,
+      })),
+    ),
+    ...['99', '101', '0100', ' 100', '1e2', undefined, 100].map((amount) => ({
+      name: `output amount ${JSON.stringify(amount)}`,
+      quote: quoteWith(['details', 'currencyOut', 'amount'], amount),
+      error: changedOutput,
+    })),
+    ...[
+      undefined,
+      '',
+      'zero',
+      '0',
+      '00',
+      '0105',
+      '-1',
+      '1.5',
+      '0x69',
+      'x105',
+      '105x',
+      ' 105',
+      105,
+    ].map((amount) => ({
+      name: `input amount ${JSON.stringify(amount)}`,
+      quote: quoteWith(['details', 'currencyIn', 'amount'], amount),
+      error: invalidInput,
+    })),
+    ...shapeFields.map(({ path, value }) => ({
+      name: `${path.join('.')} ${JSON.stringify(value)}`,
+      quote: quoteWith(path, value),
+      error: malformedSteps,
+    })),
+    ...[undefined, [], [{}], [{ requestId: '' }]].map((steps) => ({
+      name: `steps ${JSON.stringify(steps)}`,
+      quote: quoteWith(['steps'], steps),
+      error: missingRequestId,
+    })),
+  ])('rejects $name', async ({ quote, error }) => {
+    const { relay, guarantees } = route(quote)
+    await expect(relay.quote(request)).rejects.toStrictEqual(error)
+    expect(guarantees).not.toHaveBeenCalled()
+  })
+
+  test.each([400, 429, 503])('rejects HTTP %i quote responses', async (status) => {
+    const guarantees = vi.fn(() => limits)
+    const failed = relayProtocol({
+      guarantees,
+      submit: () => ({ reference: 'transfer' }),
+      status: () => ({ status: 'completed' }),
+      fetch: () => Promise.resolve(response(providerQuote(), status)),
+    })
+    await expect(failed.quote(request)).rejects.toStrictEqual(
+      error(`Relay Protocol quote request failed with HTTP ${status}`),
+    )
+    expect(guarantees).not.toHaveBeenCalled()
+  })
+
+  test('rejects a response that is not JSON, preserving the parse failure', async () => {
+    const failure = await Promise.resolve(route(new Text('{broken')).relay.quote(request)).catch(
+      (cause: unknown) => cause,
+    )
+    expect(failure).toStrictEqual(
+      new FundingError('Relay Protocol quote response is not JSON', {
+        cause: (failure as Error).cause,
+      }),
+    )
+    expect((failure as Error).cause).toBeInstanceOf(SyntaxError)
+  })
+
+  /** Replaces one field of a valid quote, at any depth, with arbitrary JSON. */
+  const mutated = fc
+    .tuple(
+      fc.constantFrom<Path>(
+        [],
+        ['details'],
+        ['details', 'currencyIn'],
+        ['details', 'currencyIn', 'amount'],
+        ['details', 'currencyIn', 'currency'],
+        ['details', 'currencyIn', 'currency', 'address'],
+        ['details', 'currencyIn', 'currency', 'chainId'],
+        ['details', 'currencyOut'],
+        ['details', 'currencyOut', 'amount'],
+        ['details', 'currencyOut', 'currency', 'address'],
+        ['details', 'sender'],
+        ['details', 'recipient'],
+        ['steps'],
+        ['steps', 0],
+        ['steps', 0, 'requestId'],
+        ['steps', 0, 'items'],
+        ['steps', 0, 'items', 0],
+        ['steps', 0, 'items', 0, 'check'],
+        ['steps', 0, 'items', 0, 'data'],
+        ['steps', 0, 'items', 0, 'data', 'chainId'],
+      ),
+      fc.jsonValue(),
+    )
+    .map(([path, value]) => (path.length === 0 ? value : quoteWith(path, value)))
+
+  test('every JSON response either parses into a validated quote or fails with FundingError', async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.oneof(
+          fc.jsonValue(),
+          mutated,
+          fc.string().map((text) => new Text(text)),
+        ),
+        async (body) => {
+          const { relay } = route(body)
+          const outcome = await Promise.resolve(relay.quote(request)).then(
+            (quote) => ({ quote }),
+            (error: unknown) => ({ error }),
+          )
+          if ('error' in outcome) {
+            expect(outcome.error).toBeInstanceOf(FundingError)
+            return
+          }
+          const { details } = outcome.quote.data as RelayApiQuote
+          expect(outcome.quote.amountIn).toBe(BigInt(details.currencyIn.amount))
+          expect(details.currencyOut.amount).toBe('100')
+          expect(outcome.quote.reference).toEqual(expect.any(String))
+          // A parsed quote also passes revalidation before submission.
+          await expect(
+            relay.submit({
+              quote: { ...outcome.quote, maxAmountIn: outcome.quote.amountIn },
+              request,
+            }),
+          ).resolves.toEqual({ reference: 'transfer' })
+        },
+      ),
+      { numRuns: 300 },
+    )
+  })
+
+  test('every saved quote either submits or fails with FundingError', async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.oneof(fc.jsonValue(), mutated), async (data) => {
+        const { relay, submit } = route()
+        const outcome = await Promise.resolve(
+          relay.submit({ quote: savedQuote({ data }), request }),
+        ).then(
+          () => undefined,
+          (error: unknown) => error,
+        )
+        if (outcome === undefined) expect(submit).toHaveBeenCalledOnce()
+        else {
+          expect(outcome).toBeInstanceOf(FundingError)
+          expect(submit).not.toHaveBeenCalled()
+        }
+      }),
+      { numRuns: 300 },
+    )
   })
 })

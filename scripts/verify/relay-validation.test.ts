@@ -34,6 +34,13 @@ const request: CrossChainRequest = {
     decimals: 6,
   },
 }
+/** Quote details matching `request`; validation reads only the source amount. */
+const details = {
+  currencyIn: { amount: '105', currency: { address: token, chainId: 4217 } },
+  currencyOut: { amount: '100', currency: { address: output, chainId: 8453 } },
+  recipient: payer,
+  sender: payer,
+}
 function item<T>(values: readonly T[], index = 0): T {
   const value = values[index]
   assert(value !== undefined)
@@ -86,7 +93,7 @@ function fixture() {
     }),
   }
   return {
-    details: { currencyIn: { amount: '105' } },
+    details,
     protocol: { v2: { orderId, orderData: order, paymentDetails: { depository } } },
     steps: [
       {
@@ -238,7 +245,7 @@ describe('live Relay executor validation', () => {
         args: [address, tampered ? 106n : 105n],
       })
       const quote = {
-        details: { currencyIn: { amount: '105' } },
+        details,
         steps: [
           {
             depositAddress: address,

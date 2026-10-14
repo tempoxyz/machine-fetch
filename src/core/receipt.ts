@@ -1,32 +1,35 @@
-import type { FundingReceipt } from '../interfaces/funder.js'
+import type { AcquiredReceipt, AvailableReceipt } from '../interfaces/funder.js'
 
 /** Receipt for a payment asset that was already held. */
-export function availableReceipt(network: string, asset: string, amount: bigint): FundingReceipt {
-  return Object.freeze({ status: 'available', network, assetOut: asset, amountOut: amount })
+export function availableReceipt(network: string, asset: string, amount: bigint): AvailableReceipt {
+  return Object.freeze({ status: 'available', network, asset, amount })
 }
 
-/** Receipt for an acquisition; `amountIn` appears only when actual spend was reported. */
+/** Receipt for an acquisition; `input.amount` appears only when actual spend was reported. */
 export function acquiredReceipt(
   acquisition: Readonly<{
     route: string
-    network: string
-    assetIn: string
-    assetOut: string
-    amountOut: bigint
-    quotedAmountIn: bigint
-    amountIn?: bigint | undefined
+    input: Readonly<{
+      network: string
+      asset: string
+      quotedAmount: bigint
+      amount?: bigint | undefined
+    }>
+    output: Readonly<{ network: string; asset: string; amount: bigint }>
     reference?: string | undefined
   }>,
-): FundingReceipt {
+): AcquiredReceipt {
+  const { input, output } = acquisition
   return Object.freeze({
-    route: acquisition.route,
     status: 'acquired',
-    network: acquisition.network,
-    assetIn: acquisition.assetIn,
-    quotedAmountIn: acquisition.quotedAmountIn,
-    ...(acquisition.amountIn !== undefined ? { amountIn: acquisition.amountIn } : {}),
-    assetOut: acquisition.assetOut,
-    amountOut: acquisition.amountOut,
+    route: acquisition.route,
+    input: Object.freeze({
+      network: input.network,
+      asset: input.asset,
+      quotedAmount: input.quotedAmount,
+      ...(input.amount !== undefined ? { amount: input.amount } : {}),
+    }),
+    output: Object.freeze({ network: output.network, asset: output.asset, amount: output.amount }),
     ...(acquisition.reference ? { reference: acquisition.reference } : {}),
   })
 }

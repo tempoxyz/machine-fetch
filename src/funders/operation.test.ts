@@ -1,17 +1,24 @@
 import { describe, expect, test, vi } from 'vitest'
 import { storedOperation } from '../../test/fixtures/store.js'
-import { FundingError } from '../core/errors.js'
-import type { CrossChainOperation, CrossChainStatus } from '../interfaces/cross-chain.js'
-import { CrossChainRecoveryError, settleOperation } from './operation.js'
+import { FundingError, FundingRecoveryError } from '../core/errors.js'
+import type {
+  CrossChainOperation,
+  CrossChainRequest,
+  CrossChainRoute,
+  CrossChainStatus,
+} from '../interfaces/cross-chain.js'
+import { recoveryError, settleOperation } from './operation.js'
 
 const { id } = storedOperation
 const signal = new AbortController().signal
 const completed = { status: 'completed' } as const
+const submitted: CrossChainOperation = { ...storedOperation, reference: 'saved' }
 const expired: CrossChainOperation = {
   ...storedOperation,
   quote: { ...storedOperation.quote, expiresAt: 1 },
 }
 const cancelled = new Error('cancelled')
+const noReference = new FundingError('Cross-chain submission has no reference')
 const unsubmittable = [
   {
     name: 'a cancelled claim',
@@ -31,8 +38,10 @@ function harness() {
   const route = {
     name: storedOperation.route,
     quote: vi.fn(),
-    submit: vi.fn(() => ({ reference: 'transfer' })),
-    status: vi.fn((): CrossChainStatus => completed),
+    submit: vi.fn((_input: Readonly<{ quote: unknown; request: CrossChainRequest }>): unknown => ({
+      reference: 'transfer',
+    })),
+    status: vi.fn((_operation: CrossChainOperation): CrossChainStatus => completed),
   }
   const store = {
     get: vi.fn(),
@@ -43,7 +52,7 @@ function harness() {
   const settle = (options: Partial<Parameters<typeof settleOperation>[0]> = {}) =>
     settleOperation({
       operation: storedOperation,
-      route,
+      route: route as unknown as CrossChainRoute,
       store,
       signal,
       submit: false,
@@ -53,41 +62,83 @@ function harness() {
   return { route, store, settle }
 }
 
+/** Matches a rejection exactly, including an absent cause, which toStrictEqual alone ignores. */
+async function rejectsExactly(work: unknown, expected: unknown): Promise<void> {
+  const error = await Promise.resolve(work).catch((failure: unknown) => failure)
+  expect(error).toStrictEqual(expected)
+  expect((error as Error).cause).toStrictEqual((expected as Error).cause)
+}
+
 describe('settleOperation', () => {
   test.each<{
     name: string
     operation?: CrossChainOperation
+    submit?: boolean
     status: CrossChainStatus
     settlement: object
   }>([
-    { name: 'no reported amounts', status: completed, settlement: { reference: id } },
+    { name: 'no reported amounts or reference', status: completed, settlement: {} },
     {
       name: 'a reported input',
       status: { ...completed, amountIn: 99n },
-      settlement: { reference: id, amountIn: 99n },
+      settlement: { amountIn: 99n },
     },
     {
-      name: 'a reported output',
+      name: 'a non-bigint reported input',
+      status: { ...completed, amountIn: 99 as unknown as bigint },
+      settlement: {},
+    },
+    {
+      name: 'a reported output, which receipts do not carry',
       status: { ...completed, amountOut: 101n },
-      settlement: { reference: id, amountOut: 101n },
+      settlement: {},
     },
     {
       name: 'a saved submission reference',
-      operation: { ...storedOperation, reference: 'transfer' },
+      operation: submitted,
       status: completed,
-      settlement: { reference: 'transfer' },
+      settlement: { reference: 'saved' },
     },
-  ])('settles with $name', async ({ operation = storedOperation, status, settlement }) => {
-    const { route, settle } = harness()
-    route.status.mockReturnValue(status)
-    await expect(settle({ operation })).resolves.toStrictEqual(settlement)
+    {
+      name: 'a new submission reference',
+      submit: true,
+      status: { ...completed, amountIn: 98n },
+      settlement: { reference: 'transfer', amountIn: 98n },
+    },
+  ])(
+    'settles with $name',
+    async ({ operation = storedOperation, submit = false, status, settlement }) => {
+      const { route, settle } = harness()
+      route.status.mockReturnValue(status)
+      const result = await settle({ operation, submit })
+      expect(result).toStrictEqual(settlement)
+      expect(Object.isFrozen(result)).toBe(true)
+    },
+  )
+
+  test('submits the claimed quote with the live signal and saves the reference first', async () => {
+    const { route, store, settle } = harness()
+    const controller = new AbortController()
+    route.status.mockImplementation((operation: CrossChainOperation) => {
+      expect(store.setReference).toHaveBeenCalledWith(id, 'transfer')
+      expect(operation.reference).toBe('transfer')
+      return completed
+    })
+    await settle({ submit: true, signal: controller.signal })
+    const [input] = route.submit.mock.calls[0] ?? []
+    if (!input) throw new Error('Expected a submission')
+    const { signal: submittedSignal, ...request } = input.request
+    expect(input.quote).toStrictEqual(storedOperation.quote)
+    expect(submittedSignal).toBe(controller.signal)
+    expect(request).toStrictEqual(storedOperation.request)
+    expect(Object.isFrozen(input.request)).toBe(true)
   })
 
   test.each(unsubmittable)(
     'releases $name before submission and rethrows why',
     async ({ options, reason }) => {
       const { route, store, settle } = harness()
-      await expect(settle({ ...options, submit: true })).rejects.toStrictEqual(reason)
+      await rejectsExactly(settle({ ...options, submit: true }), reason)
       expect(store.release).toHaveBeenCalledWith(id)
       expect(route.submit).not.toHaveBeenCalled()
     },
@@ -102,23 +153,122 @@ describe('settleOperation', () => {
         settle,
       } = harness()
       const error = await rejectionOf(settle({ ...options, store, submit: true }))
-      expect(error).toStrictEqual(new CrossChainRecoveryError(id, { cause: reason }))
+      expect(error).toStrictEqual(new FundingRecoveryError(id, { cause: reason }))
       expect((error as Error).cause).toStrictEqual(reason)
+      expect(route.submit).not.toHaveBeenCalled()
+    },
+  )
+
+  test.each(unsubmittable)(
+    'keeps $name for reconciliation when release fails',
+    async ({ options }) => {
+      const { route, store, settle } = harness()
+      const cause = new Error('storage down')
+      store.release.mockRejectedValue(cause)
+      await rejectsExactly(
+        settle({ ...options, submit: true }),
+        new FundingRecoveryError(id, { cause }),
+      )
       expect(route.submit).not.toHaveBeenCalled()
     },
   )
 
   test('polls an expired claim without releasing it when only reconciling', async () => {
     const { store, settle } = harness()
-    await expect(settle({ operation: expired })).resolves.toStrictEqual({ reference: id })
+    await expect(settle({ operation: expired })).resolves.toStrictEqual({})
     expect(store.release).not.toHaveBeenCalled()
   })
+
+  test('polls pending status at the configured interval', async () => {
+    vi.useFakeTimers()
+    try {
+      const { route, settle } = harness()
+      route.status.mockReturnValueOnce({ status: 'pending' })
+      const settled = settle({ pollIntervalMs: 50 })
+      await vi.advanceTimersByTimeAsync(49)
+      expect(route.status).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(1)
+      await expect(settled).resolves.toStrictEqual({})
+      expect(route.status).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test.each<{ name: string; result: unknown }>([
+    { name: 'no result', result: undefined },
+    { name: 'a null result', result: null },
+    { name: 'a primitive result', result: true },
+    { name: 'no reference', result: {} },
+    { name: 'a non-string reference', result: { reference: 1 } },
+    { name: 'an empty reference', result: { reference: '' } },
+    { name: 'a blank reference', result: { reference: ' ' } },
+  ])('requires reconciliation after a submission with $name', async ({ result }) => {
+    const { route, store, settle } = harness()
+    route.submit.mockReturnValue(result)
+    await rejectsExactly(
+      settle({ submit: true }),
+      new FundingRecoveryError(id, { cause: noReference }),
+    )
+    expect(store.setReference).not.toHaveBeenCalled()
+    expect(route.status).not.toHaveBeenCalled()
+  })
+
+  test.each<{
+    name: string
+    operation?: CrossChainOperation
+    submit: boolean
+    fail: (h: ReturnType<typeof harness>, cause: Error) => void
+    reference?: string
+  }>([
+    {
+      name: 'a failed submission',
+      submit: true,
+      fail: ({ route }, cause) => route.submit.mockRejectedValue(cause),
+    },
+    {
+      name: 'a failed reference write, keeping the returned reference',
+      submit: true,
+      fail: ({ store }, cause) => store.setReference.mockRejectedValue(cause),
+      reference: 'transfer',
+    },
+    {
+      name: 'a failed status poll after submission',
+      submit: true,
+      fail: ({ route }, cause) => route.status.mockRejectedValue(cause),
+      reference: 'transfer',
+    },
+    {
+      name: 'a failed status poll without a reference',
+      submit: false,
+      fail: ({ route }, cause) => route.status.mockRejectedValue(cause),
+    },
+    {
+      name: 'a failed status poll with a saved reference',
+      operation: submitted,
+      submit: false,
+      fail: ({ route }, cause) => route.status.mockRejectedValue(cause),
+      reference: 'saved',
+    },
+  ])(
+    'requires reconciliation after $name',
+    async ({ operation = storedOperation, submit, fail, reference }) => {
+      const h = harness()
+      const cause = new Error('failed')
+      fail(h, cause)
+      await rejectsExactly(
+        h.settle({ operation, submit }),
+        new FundingRecoveryError(id, { cause, ...(reference ? { reference } : {}) }),
+      )
+    },
+  )
 
   test.each<{
     name: string
     submit: boolean
     interrupt: (h: ReturnType<typeof harness>, cancel: () => void) => void
     calls: Readonly<Record<'submit' | 'setReference' | 'status', number>>
+    reference?: string
   }>([
     {
       name: 'before polling',
@@ -135,6 +285,7 @@ describe('settleOperation', () => {
           return { reference: 'late' }
         }),
       calls: { submit: 1, setReference: 1, status: 0 },
+      reference: 'late',
     },
     {
       name: 'during a status poll',
@@ -146,14 +297,25 @@ describe('settleOperation', () => {
         }),
       calls: { submit: 0, setReference: 0, status: 1 },
     },
-  ])('stops after cancellation $name', async ({ submit, interrupt, calls }) => {
+    {
+      name: 'while waiting to poll again',
+      submit: false,
+      interrupt: ({ route }, cancel) =>
+        route.status.mockImplementationOnce(() => {
+          setTimeout(cancel)
+          return { status: 'pending' }
+        }),
+      calls: { submit: 0, setReference: 0, status: 1 },
+    },
+  ])('stops after cancellation $name', async ({ submit, interrupt, calls, reference }) => {
     const h = harness()
     const controller = new AbortController()
     const cause = new Error('cancelled')
     interrupt(h, () => controller.abort(cause))
 
-    await expect(h.settle({ signal: controller.signal, submit })).rejects.toStrictEqual(
-      new CrossChainRecoveryError(id, { cause }),
+    await rejectsExactly(
+      h.settle({ signal: controller.signal, submit, pollIntervalMs: 60_000 }),
+      new FundingRecoveryError(id, { cause, ...(reference && { reference }) }),
     )
     expect({
       submit: h.route.submit.mock.calls.length,
@@ -167,11 +329,26 @@ describe('settleOperation', () => {
     async (status) => {
       const { route, settle } = harness()
       route.status.mockReturnValue({ status })
-      await expect(settle()).rejects.toStrictEqual(
-        new CrossChainRecoveryError(id, {
+      await rejectsExactly(
+        settle({ operation: submitted }),
+        new FundingRecoveryError(id, {
           cause: new FundingError(`Cross-chain operation requires reconciliation: ${status}`),
+          reference: 'saved',
         }),
       )
     },
   )
+})
+
+describe('recoveryError', () => {
+  test.each([
+    { name: 'without a reference', reference: undefined, options: {} },
+    { name: 'with a reference', reference: 'transfer', options: { cause: cancelled } },
+    { name: 'with a message', reference: 'transfer', options: { message: 'custom' } },
+  ])('builds a recovery error $name', ({ reference, options }) => {
+    expect(recoveryError(id, reference, options)).toStrictEqual(
+      new FundingRecoveryError(id, { ...options, ...(reference && { reference }) }),
+    )
+    expect(recoveryError(id, reference, options).reference).toBe(reference)
+  })
 })

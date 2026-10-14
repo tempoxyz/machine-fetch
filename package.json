@@ -95,6 +95,7 @@
     }
   },
   "scripts": {
+    "api:update": "pnpm build && node scripts/api-report.mjs --update",
     "audit": "pnpm audit --prod",
     "build": "node scripts/clean-build.mjs && tsc -p tsconfig.build.json",
     "changeset": "changeset",
@@ -102,6 +103,7 @@
     "changeset:version": "changeset version && pnpm install --lockfile-only && pnpm format",
     "check": "pnpm run \"/^(check:examples|check:format|check:types|check:tests)$/\"",
     "check:examples": "tsc -p examples/tsconfig.json",
+    "check:api": "node scripts/api-report.mjs",
     "check:format": "biome check .",
     "check:package": "node scripts/check-package.mjs",
     "check:tests": "tsc -p test/tsconfig.json",
@@ -150,6 +152,7 @@
   "devDependencies": {
     "@biomejs/biome": "2.5.13",
     "@changesets/cli": "3.0.2",
+    "@microsoft/api-extractor": "7.59.3",
     "@modelcontextprotocol/sdk": "1.31.0",
     "@relay-protocol/settlement-sdk": "0.0.143",
     "@stryker-mutator/core": "10.0.0",
@@ -175,6 +178,7 @@
   "packageManager": "pnpm@10.22.0",
   "pnpm": {
     "overrides": {
+      "@microsoft/api-extractor>@rushstack/ts-command-line": "-",
       "@uniswap/swap-router-contracts>@openzeppelin/contracts": "-",
       "@uniswap/swap-router-contracts>hardhat-watcher": "-",
       "@uniswap/v3-periphery>@openzeppelin/contracts": "-",

@@ -1,12 +1,19 @@
 import { describe, expect, test, vi } from 'vitest'
-import type { PaymentRequirement } from '../interfaces/payment.js'
-import { PaymentPolicyError } from './errors.js'
+import type { Funder, PaymentPlan, PaymentPreparation } from '../interfaces/funder.js'
+import type {
+  MachineFetchEvent,
+  PaymentContext,
+  PaymentRequirement,
+} from '../interfaces/payment.js'
+import { MachineFetchError, PaymentPolicyError } from './errors.js'
 import { resolvePolicy } from './policy.js'
-import { fundPayment, planPayment } from './prepare.js'
+import { createBeforePayment, fundPayment, planPayment } from './prepare.js'
+import { neverAborted } from './time.js'
 
 const asset = `0x${'ab'.repeat(20)}`
 const recipient = `0x${'cd'.repeat(20)}`
 const checksum = (address: string) => `0x${address.slice(2).toUpperCase()}`
+const uuid = /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/
 
 const requirement: PaymentRequirement = {
   protocol: 'x402',
@@ -24,75 +31,199 @@ const solana: PaymentRequirement = {
   asset: 'mint',
   recipient: 'wallet',
 }
-const changed = new PaymentPolicyError('Funder resolution changed the selected payment')
+const receipt = { status: 'available', network: requirement.network, asset, amount: 1n } as const
 
-describe('payment plans', () => {
-  test.each([undefined, {}, { policy: {} }, { policy: { maxPayment: requirement.amount } }])(
-    'accepts omitted or partial policy options %#',
-    async (options) => {
-      const paymentPlan = await planPayment(requirement, options)
-      expect(paymentPlan.policy).toMatchObject({
-        sameCurrencyOnly: true,
-        maxSlippageBps: 100,
-        deadlineSeconds: 30,
-      })
-      expect(paymentPlan.funder).toBeUndefined()
-    },
-  )
+const configuration = (message: string) =>
+  new PaymentPolicyError(message, { code: 'INVALID_CONFIGURATION' })
+const changed = configuration('Funder resolution changed the selected payment')
+const forged = configuration('Payment plans must come from planPayment')
+const unenforced = configuration('Funder does not enforce maxFundingSpend')
 
-  test('rejects an unresolved policy limit before preparing funds', async () => {
+function context(signal: AbortSignal = neverAborted): PaymentContext {
+  return { attemptId: 'attempt-1', signal }
+}
+
+function flush(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve))
+}
+
+describe('planPayment', () => {
+  test.each([
+    undefined,
+    {},
+    { policy: {} },
+    { policy: { maxPayment: [{ network: requirement.network, asset, amount: 100_000n }] } },
+  ])('accepts omitted or partial policy options %#', async (options) => {
+    const paymentPlan = await planPayment(requirement, options)
+
+    expect(paymentPlan.policy).toMatchObject({
+      sameCurrencyOnly: true,
+      maxSlippageBps: 100,
+      deadlineSeconds: 30,
+    })
+    expect(paymentPlan.funder).toBeUndefined()
+  })
+
+  test('rejects invalid policy before resolving funders', async () => {
+    const resolve = vi.fn()
+    await expect(
+      planPayment(requirement, {
+        policy: { maxSlippageBps: -1 },
+        funders: [{ name: 'wallet', resolve, prepare: vi.fn() }],
+      }),
+    ).rejects.toStrictEqual(configuration('maxSlippageBps must be an integer from 0 to 10000'))
+    expect(resolve).not.toHaveBeenCalled()
+  })
+
+  test('rejects a payment over its limit before preparing funds', async () => {
     const prepare = vi.fn()
     await expect(
       planPayment(requirement, {
-        policy: { maxPayment: 0n },
+        policy: { maxPayment: [{ network: requirement.network, asset, amount: 99_999n }] },
         funders: [{ name: 'blocked', prepare }],
       }),
-    ).rejects.toThrow(new PaymentPolicyError('Payment exceeds maxPayment'))
+    ).rejects.toStrictEqual(
+      new PaymentPolicyError('Payment exceeds maxPayment', { code: 'LIMIT_EXCEEDED' }),
+    )
     expect(prepare).not.toHaveBeenCalled()
   })
 
+  test('applies policy to the resolved requirement', async () => {
+    const policy = { maxPayment: { amount: '0.1', currency: 'USD' } }
+    const metadata: Funder = {
+      name: 'metadata',
+      resolve: (selected) => ({ ...selected, currency: 'USD', decimals: 6 }),
+      prepare: () => undefined,
+    }
+
+    await expect(planPayment(requirement, { policy, funders: [metadata] })).resolves.toMatchObject({
+      requirement: { currency: 'USD', decimals: 6 },
+    })
+  })
+
+  const display = { maxPayment: { amount: '0.25', currency: 'USD' } }
+  // The challenge claims 18 decimals, which would let 10^12 units pass a $0.25 cap.
+  const claimed = { ...requirement, amount: 10n ** 12n, currency: 'USD', decimals: 18 }
+  const untrusted = new PaymentPolicyError(
+    'A currency maxPayment requires metadata from a matching funder',
+    { code: 'INVALID_PAYMENT' },
+  )
+
+  test.each<{ name: string; funders: readonly Funder[] }>([
+    { name: 'no funder', funders: [] },
+    {
+      name: 'only declining funders',
+      funders: [{ name: 'declines', resolve: () => undefined, prepare: vi.fn() }],
+    },
+    { name: 'a catch-all funder', funders: [{ name: 'catch-all', prepare: vi.fn() }] },
+  ])('rejects a currency maxPayment with challenge metadata and $name', async ({ funders }) => {
+    await expect(planPayment(claimed, { policy: display, funders })).rejects.toStrictEqual(
+      untrusted,
+    )
+  })
+
+  test('evaluates a currency maxPayment with metadata confirmed by a resolving funder', async () => {
+    const resolve = vi.fn((selected: PaymentRequirement) => selected)
+    const funders = [{ name: 'metadata', resolve, prepare: vi.fn() }]
+
+    await expect(planPayment(claimed, { policy: display, funders })).resolves.toMatchObject({
+      requirement: { decimals: 18 },
+    })
+    expect(resolve).toHaveBeenCalledOnce()
+  })
+
+  test.each<{ name: string; funders: readonly Funder[] }>([
+    { name: 'no funder', funders: [] },
+    { name: 'a catch-all funder', funders: [{ name: 'catch-all', prepare: vi.fn() }] },
+  ])('enforces an asset maxPayment with $name', async ({ funders }) => {
+    const policy = { maxPayment: [{ network: requirement.network, asset, amount: 99_999n }] }
+
+    await expect(planPayment(requirement, { policy, funders })).rejects.toStrictEqual(
+      new PaymentPolicyError('Payment exceeds maxPayment', { code: 'LIMIT_EXCEEDED' }),
+    )
+  })
+
   test('makes direct and funding control flow explicit before execution', async () => {
-    const policy = resolvePolicy({ maxPayment: 100_000n })
+    const policy = resolvePolicy({ maxSlippageBps: 50 })
     const direct = await planPayment(requirement, { policy })
-    expect(direct).toEqual({ requirement, policy })
+    expect(direct).toStrictEqual({ requirement, policy })
     await expect(fundPayment(direct)).resolves.toBeUndefined()
 
     const prepare = vi.fn(() => undefined)
     const funder = { name: 'wallet', prepare }
-    const planned = await planPayment(requirement, {
-      policy,
-      funders: [funder],
-    })
-    expect(planned).toMatchObject({
-      funder: { name: 'wallet' },
-      requirement,
-      policy,
-    })
-    expect(planned.funder).not.toBe(funder)
-    expect(Object.isFrozen(planned.funder)).toBe(true)
-    expect(prepare).not.toHaveBeenCalled()
+    const planned = await planPayment(requirement, { policy, funders: [funder] })
 
-    await fundPayment(planned)
-    expect(prepare).toHaveBeenCalledWith(requirement, { policy, signal: expect.any(AbortSignal) })
+    expect(planned).toMatchObject({ funder: { name: 'wallet' }, requirement, policy })
+    expect(planned.funder).not.toBe(funder)
     expect(Object.isFrozen(planned)).toBe(true)
+    expect(Object.isFrozen(planned.funder)).toBe(true)
     expect(Object.isFrozen(planned.requirement)).toBe(true)
     expect(Object.isFrozen(planned.policy)).toBe(true)
+    expect(prepare).not.toHaveBeenCalled()
   })
 
-  test('captures source methods before returning a plan', async () => {
-    const original = vi.fn(() => undefined)
-    const replacement = vi.fn(() => undefined)
-    const source = { name: 'wallet', prepare: original }
+  test.each<{ name: string; funder: Funder; keys: readonly string[] }>([
+    {
+      name: 'a catch-all funder',
+      funder: { name: 'wallet', prepare: () => undefined },
+      keys: ['name', 'enforcesFundingSpend', 'prepare'],
+    },
+    {
+      name: 'a resolving funder',
+      funder: { name: 'wallet', resolve: (value) => value, prepare: () => undefined },
+      keys: ['name', 'enforcesFundingSpend', 'resolve', 'prepare'],
+    },
+  ])('snapshots only the contract fields of $name', async ({ funder, keys }) => {
     const paymentPlan = await planPayment(requirement, {
-      policy: resolvePolicy(),
-      funders: [source],
+      funders: [{ ...funder, extra: true } as Funder],
     })
+    expect(Object.keys(paymentPlan.funder ?? {})).toEqual(keys)
+  })
+
+  test('captures funder methods bound to their funder before returning a plan', async () => {
+    const original = vi.fn(function (this: unknown) {
+      return this === source ? { funding: receipt } : undefined
+    })
+    const replacement = vi.fn(() => undefined)
+    const source = {
+      name: 'wallet',
+      accepts: true,
+      resolve(this: { accepts: boolean }, selected: PaymentRequirement) {
+        return this.accepts ? selected : undefined
+      },
+      prepare: original,
+    }
+    const paymentPlan = await planPayment(requirement, { funders: [source] })
 
     source.prepare = replacement
-    await fundPayment(paymentPlan)
-
+    await expect(fundPayment(paymentPlan)).resolves.toStrictEqual({ funding: receipt })
     expect(original).toHaveBeenCalledOnce()
     expect(replacement).not.toHaveBeenCalled()
+  })
+
+  test('selects the first funder that resolves the payment', async () => {
+    const first = vi.fn(() => undefined)
+    const paymentPlan = await planPayment(requirement, {
+      funders: [
+        { name: 'declines', resolve: first, prepare: () => undefined },
+        { name: 'selected', resolve: (value) => value, prepare: () => undefined },
+        { name: 'later', prepare: () => undefined },
+      ],
+    })
+
+    expect(first).toHaveBeenCalledOnce()
+    expect(paymentPlan.funder?.name).toBe('selected')
+  })
+
+  test('keeps the selected snapshot when every funder declines', async () => {
+    const paymentPlan = await planPayment(requirement, {
+      funders: [{ name: 'declines', resolve: () => undefined, prepare: () => undefined }],
+    })
+
+    expect(paymentPlan.funder).toBeUndefined()
+    expect(paymentPlan.requirement).toStrictEqual(requirement)
+    expect(paymentPlan.requirement).not.toBe(requirement)
+    expect(Object.isFrozen(paymentPlan.requirement)).toBe(true)
   })
 
   test('keeps the selected snapshot when a funder resolves it unchanged', async () => {
@@ -107,6 +238,31 @@ describe('payment plans', () => {
     expect(paymentPlan.requirement).toBe(selected)
   })
 
+  test('reports malformed challenge decimals as an invalid payment, not a funder change', async () => {
+    await expect(
+      planPayment(
+        { ...requirement, decimals: Number.NaN },
+        { funders: [{ name: 'identity', resolve: (selected) => selected, prepare: vi.fn() }] },
+      ),
+    ).rejects.toStrictEqual(
+      new PaymentPolicyError('Payment decimals must be an integer from 0 to 255', {
+        code: 'INVALID_PAYMENT',
+      }),
+    )
+  })
+
+  test('snapshots a resolved requirement so later mutation cannot change the plan', async () => {
+    const resolved = { ...requirement, currency: 'USD', metadata: { trusted: true } }
+    const paymentPlan = await planPayment(requirement, {
+      funders: [{ name: 'metadata', resolve: () => resolved, prepare: () => undefined }],
+    })
+
+    resolved.currency = 'EUR'
+    resolved.metadata.trusted = false
+    expect(paymentPlan.requirement).toMatchObject({ currency: 'USD', metadata: { trusted: true } })
+    expect(Object.isFrozen(paymentPlan.requirement.metadata)).toBe(true)
+  })
+
   test.each([
     ['protocol', { protocol: 'mpp' }],
     ['method', { method: 'other' }],
@@ -116,15 +272,13 @@ describe('payment plans', () => {
     ['amount', { amount: 1n }],
     ['recipient', { recipient: '0x0000000000000000000000000000000000000003' }],
     ['resource', { resource: 'https://other.example' }],
-  ])('rejects source resolution that changes %s', async (_field, change) => {
+  ])('rejects funder resolution that changes %s', async (_field, change) => {
     const source = {
       name: 'unsafe',
       resolve: () => ({ ...requirement, ...change }),
       prepare: () => undefined,
     }
-    await expect(
-      planPayment(requirement, { policy: resolvePolicy(), funders: [source] }),
-    ).rejects.toThrow(changed)
+    await expect(planPayment(requirement, { funders: [source] })).rejects.toStrictEqual(changed)
   })
 
   test.each<{
@@ -155,6 +309,12 @@ describe('payment plans', () => {
       name: 'accepts unchanged non-EVM identifiers',
       selected: solana,
       resolved: solana,
+      accepted: true,
+    },
+    {
+      name: 'accepts currency in another case',
+      selected: { ...requirement, currency: 'usd' },
+      resolved: { ...requirement, currency: 'USD' },
       accepted: true,
     },
     {
@@ -199,18 +359,20 @@ describe('payment plans', () => {
       resolved: { ...requirement, asset: 'NATIVE' },
       accepted: false,
     },
-    ...['solana:mainnet', 'xeip155:8453', 'eip155:8453x', 'eip155:'].map((network) => ({
-      name: `rejects hex asset case changes on ${network}`,
-      selected: { ...requirement, network },
-      resolved: { ...requirement, network, asset: checksum(asset) },
-      accepted: false,
-    })),
+    ...['solana:mainnet', 'xeip155:8453', 'eip155:8453x', 'eip155:', 'eip155:08453'].map(
+      (network) => ({
+        name: `rejects hex asset case changes on ${network}`,
+        selected: { ...requirement, network },
+        resolved: { ...requirement, network, asset: checksum(asset) },
+        accepted: false,
+      }),
+    ),
   ])('$name', async ({ selected, resolved, accepted }) => {
     const paymentPlan = planPayment(selected, {
       funders: [{ name: 'source', resolve: () => ({ ...resolved }), prepare: () => undefined }],
     })
     if (accepted) expect((await paymentPlan).requirement).toStrictEqual(resolved)
-    else await expect(paymentPlan).rejects.toThrow(changed)
+    else await expect(paymentPlan).rejects.toStrictEqual(changed)
   })
 
   test('allows metadata enrichment', async () => {
@@ -250,13 +412,118 @@ describe('payment plans', () => {
       prepare: () => undefined,
     }
 
-    await expect(
-      planPayment(selected, { policy: resolvePolicy(), funders: [source] }),
-    ).rejects.toThrow(changed)
+    await expect(planPayment(selected, { funders: [source] })).rejects.toStrictEqual(changed)
+  })
+})
+
+describe('opaque plans', () => {
+  const funded = async (prepare: Funder['prepare']) =>
+    planPayment(requirement, { funders: [{ name: 'wallet', prepare }] })
+
+  test.each<{ name: string; forge(plan: PaymentPlan): PaymentPlan }>([
+    { name: 'a spread copy', forge: (plan) => ({ ...plan }) },
+    { name: 'a frozen copy', forge: (plan) => Object.freeze({ ...plan }) },
+    { name: 'an assigned copy', forge: (plan) => Object.assign({}, plan) },
+    { name: 'an object inheriting from a plan', forge: (plan) => Object.create(plan) },
+    {
+      name: 'a copy with a weaker policy',
+      forge: (plan) => ({ ...plan, policy: resolvePolicy({ maxSlippageBps: 10_000 }) }),
+    },
+    {
+      name: 'a hand-built plan',
+      forge: (plan) => ({ requirement, policy: resolvePolicy(), funder: plan.funder as Funder }),
+    },
+    { name: 'null', forge: () => null as unknown as PaymentPlan },
+  ])('rejects $name without funding', async ({ forge }) => {
+    const prepare = vi.fn(() => undefined)
+    const paymentPlan = await funded(prepare)
+
+    await expect(fundPayment(forge(paymentPlan))).rejects.toStrictEqual(forged)
+    expect(prepare).not.toHaveBeenCalled()
+  })
+
+  test('rejects a structured clone of a direct plan', async () => {
+    const paymentPlan = await planPayment(requirement)
+
+    await expect(fundPayment(structuredClone(paymentPlan))).rejects.toStrictEqual(forged)
+    await expect(fundPayment(paymentPlan)).resolves.toBeUndefined()
+  })
+
+  test('funds a real plan every time it is used', async () => {
+    const prepare = vi.fn(() => ({ funding: receipt }))
+    const paymentPlan = await funded(prepare)
+
+    await expect(fundPayment(paymentPlan)).resolves.toStrictEqual({ funding: receipt })
+    await expect(fundPayment(paymentPlan)).resolves.toStrictEqual({ funding: receipt })
+    expect(prepare).toHaveBeenCalledTimes(2)
   })
 })
 
 describe('fundPayment', () => {
+  test.each<{ name: string; context?: Partial<PaymentContext>; attemptId?: string }>([
+    { name: 'no context' },
+    { name: 'an empty context', context: {} },
+    { name: 'only an attempt ID', context: { attemptId: 'attempt-1' }, attemptId: 'attempt-1' },
+  ])('fills a missing attempt ID and signal with $name', async ({ context, attemptId }) => {
+    const prepare = vi.fn(() => undefined)
+    const paymentPlan = await planPayment(requirement, { funders: [{ name: 'wallet', prepare }] })
+
+    await fundPayment(paymentPlan, context)
+
+    expect(prepare).toHaveBeenCalledWith(paymentPlan.requirement, {
+      attemptId: attemptId ?? expect.stringMatching(uuid),
+      policy: paymentPlan.policy,
+      signal: neverAborted,
+    })
+  })
+
+  test.each<{ name: string; attemptId: unknown }>([
+    { name: 'an empty string', attemptId: '' },
+    { name: 'spaces', attemptId: '  ' },
+    { name: 'a number', attemptId: 1 },
+    { name: 'an object', attemptId: { toString: () => 'attempt' } },
+  ])('rejects $name as the attempt ID before funding', async ({ attemptId }) => {
+    const prepare = vi.fn(() => undefined)
+    const paymentPlan = await planPayment(requirement, { funders: [{ name: 'wallet', prepare }] })
+
+    await expect(
+      fundPayment(paymentPlan, { attemptId } as Partial<PaymentContext>),
+    ).rejects.toStrictEqual(
+      new MachineFetchError('Attempt ID must be a non-empty string', {
+        code: 'INVALID_CONFIGURATION',
+      }),
+    )
+    expect(prepare).not.toHaveBeenCalled()
+  })
+
+  test('creates a new attempt ID for each call without one', async () => {
+    const prepare = vi.fn<Funder['prepare']>(() => undefined)
+    const paymentPlan = await planPayment(requirement, { funders: [{ name: 'wallet', prepare }] })
+
+    await fundPayment(paymentPlan)
+    await fundPayment(paymentPlan)
+
+    const [first, second] = prepare.mock.calls.map(([, fundContext]) => fundContext.attemptId)
+    expect(first).not.toBe(second)
+  })
+
+  test('passes the caller context frozen and returns the preparation', async () => {
+    const controller = new AbortController()
+    const prepared = { funding: receipt }
+    const prepare = vi.fn<Funder['prepare']>(() => prepared)
+    const paymentPlan = await planPayment(requirement, { funders: [{ name: 'wallet', prepare }] })
+
+    await expect(fundPayment(paymentPlan, context(controller.signal))).resolves.toBe(prepared)
+    expect(prepare).toHaveBeenCalledOnce()
+    const [, fundContext] = prepare.mock.calls[0] ?? []
+    expect(fundContext).toStrictEqual({
+      attemptId: 'attempt-1',
+      policy: paymentPlan.policy,
+      signal: controller.signal,
+    })
+    expect(Object.isFrozen(fundContext)).toBe(true)
+  })
+
   test.each([
     { name: 'a direct', funded: false },
     { name: 'a funded', funded: true },
@@ -272,20 +539,6 @@ describe('fundPayment', () => {
     expect(prepare).not.toHaveBeenCalled()
   })
 
-  test('passes the caller signal and returns the preparation', async () => {
-    const controller = new AbortController()
-    const prepared = { context: 'credential' }
-    const prepare = vi.fn(() => prepared)
-    const paymentPlan = await planPayment(requirement, { funders: [{ name: 'wallet', prepare }] })
-
-    await expect(fundPayment(paymentPlan, { signal: controller.signal })).resolves.toBe(prepared)
-    expect(prepare).toHaveBeenCalledOnce()
-    expect(prepare).toHaveBeenCalledWith(paymentPlan.requirement, {
-      policy: paymentPlan.policy,
-      signal: controller.signal,
-    })
-  })
-
   test('rejects when the signal aborts during preparation', async () => {
     const controller = new AbortController()
     const paymentPlan = await planPayment(requirement, {
@@ -294,7 +547,7 @@ describe('fundPayment', () => {
           name: 'wallet',
           prepare: () => {
             controller.abort('stop')
-            return { context: 'late' }
+            return { funding: receipt }
           },
         },
       ],
@@ -304,6 +557,7 @@ describe('fundPayment', () => {
   })
 
   test.each([
+    { name: 'an omitted', enforcesFundingSpend: undefined, enforced: false },
     { name: 'an explicit false', enforcesFundingSpend: false, enforced: false },
     { name: 'a non-boolean', enforcesFundingSpend: 'yes' as unknown as boolean, enforced: false },
     { name: 'an explicit true', enforcesFundingSpend: true, enforced: true },
@@ -311,19 +565,217 @@ describe('fundPayment', () => {
     'treats $name maxFundingSpend declaration as enforced: $enforced',
     async ({ enforcesFundingSpend, enforced }) => {
       const prepare = vi.fn(() => undefined)
+      const funder = {
+        name: 'wallet',
+        prepare,
+        ...(enforcesFundingSpend === undefined ? {} : { enforcesFundingSpend }),
+      }
       const paymentPlan = await planPayment(requirement, {
         policy: { maxFundingSpend: [{ network: requirement.network, asset, amount: 1n }] },
-        funders: [{ name: 'wallet', enforcesFundingSpend, prepare }],
+        funders: [funder],
       })
       const funding = fundPayment(paymentPlan)
 
       expect(paymentPlan.funder?.enforcesFundingSpend).toBe(enforced)
       if (enforced) await expect(funding).resolves.toBeUndefined()
-      else
-        await expect(funding).rejects.toThrow(
-          new PaymentPolicyError('Funder does not enforce maxFundingSpend'),
-        )
+      else await expect(funding).rejects.toStrictEqual(unenforced)
       expect(prepare).toHaveBeenCalledTimes(enforced ? 1 : 0)
     },
   )
+
+  test('funds through a funder that does not enforce spend limits when none are set', async () => {
+    const prepare = vi.fn(() => undefined)
+    const paymentPlan = await planPayment(requirement, { funders: [{ name: 'wallet', prepare }] })
+
+    await expect(fundPayment(paymentPlan)).resolves.toBeUndefined()
+    expect(prepare).toHaveBeenCalledOnce()
+  })
+})
+
+describe('createBeforePayment', () => {
+  function pipeline(funders: readonly Funder[], policy = {}) {
+    const events: MachineFetchEvent[] = []
+    const beforePayment = createBeforePayment({
+      funders,
+      policy,
+      onEvent: (event) => {
+        events.push(event)
+      },
+    })
+    return { beforePayment, events }
+  }
+
+  test('threads the attempt ID through funding and every event', async () => {
+    const prepare = vi.fn<Funder['prepare']>(() => ({ funding: receipt }))
+    const resolved = { ...requirement, currency: 'USD', decimals: 6 }
+    const { beforePayment, events } = pipeline([
+      { name: 'wallet', resolve: () => resolved, prepare },
+    ])
+    const controller = new AbortController()
+
+    await expect(
+      beforePayment(requirement, { ...context(controller.signal), extra: true } as PaymentContext),
+    ).resolves.toStrictEqual({ funding: receipt })
+    await flush()
+
+    const [, fundContext] = prepare.mock.calls[0] ?? []
+    expect(fundContext).toStrictEqual({
+      attemptId: 'attempt-1',
+      policy: resolvePolicy(),
+      signal: controller.signal,
+    })
+    expect(events).toStrictEqual([
+      { type: 'payment.challenge', attemptId: 'attempt-1', requirement },
+      {
+        type: 'funding.complete',
+        attemptId: 'attempt-1',
+        funder: 'wallet',
+        requirement: resolved,
+        receipt,
+      },
+      { type: 'payment.ready', attemptId: 'attempt-1', requirement: resolved },
+    ])
+    for (const event of events) expect(Object.isFrozen(event)).toBe(true)
+    expect(events[1]).toMatchObject({ type: 'funding.complete' })
+    if (events[1]?.type === 'funding.complete') {
+      expect(events[1].receipt).not.toBe(receipt)
+      expect(Object.isFrozen(events[1].receipt)).toBe(true)
+    }
+  })
+
+  test.each<{ name: string; funders: readonly Funder[] }>([
+    { name: 'no funder matches', funders: [] },
+    { name: 'the funder reports no funding', funders: [{ name: 'wallet', prepare: () => ({}) }] },
+    { name: 'the funder returns nothing', funders: [{ name: 'wallet', prepare: () => undefined }] },
+  ])('emits no funding event when $name', async ({ funders }) => {
+    const { beforePayment, events } = pipeline(funders)
+
+    await beforePayment(requirement, context())
+    await flush()
+
+    expect(events.map((event) => event.type)).toEqual(['payment.challenge', 'payment.ready'])
+  })
+
+  test.each<{ name: string; funder: Funder; requirement: PaymentRequirement }>([
+    {
+      name: 'planning fails with the challenged requirement',
+      funder: {
+        name: 'wallet',
+        resolve: () => {
+          throw new Error('resolve failed')
+        },
+        prepare: () => undefined,
+      },
+      requirement,
+    },
+    {
+      name: 'preparation fails with the resolved requirement',
+      funder: {
+        name: 'wallet',
+        resolve: (selected) => ({ ...selected, currency: 'USD' }),
+        prepare: () => {
+          throw new Error('prepare failed')
+        },
+      },
+      requirement: { ...requirement, currency: 'USD' },
+    },
+  ])('reports a failure when $name', async ({ funder, requirement: reported }) => {
+    const { beforePayment, events } = pipeline([funder])
+
+    const error = await beforePayment(requirement, context()).catch((cause: unknown) => cause)
+    await flush()
+
+    expect(error).toBeInstanceOf(Error)
+    expect(events).toStrictEqual([
+      { type: 'payment.challenge', attemptId: 'attempt-1', requirement },
+      { type: 'payment.failed', attemptId: 'attempt-1', requirement: reported, error },
+    ])
+  })
+
+  test('replaces a non-Error failure with a bounded generic error', async () => {
+    const { beforePayment, events } = pipeline([
+      {
+        name: 'wallet',
+        prepare: () => {
+          throw 'secret upstream detail'
+        },
+      },
+    ])
+
+    const error = await beforePayment(requirement, context()).catch((cause: unknown) => cause)
+    await flush()
+
+    expect(error).toStrictEqual(new Error('Payment preparation failed'))
+    expect(events[1]).toMatchObject({ type: 'payment.failed', error })
+  })
+
+  test('rejects an aborted request before resolving funders', async () => {
+    const reason = new Error('stop')
+    const resolve = vi.fn()
+    const { beforePayment, events } = pipeline([{ name: 'wallet', resolve, prepare: vi.fn() }])
+
+    await expect(beforePayment(requirement, context(AbortSignal.abort(reason)))).rejects.toBe(
+      reason,
+    )
+    await flush()
+
+    expect(resolve).not.toHaveBeenCalled()
+    expect(events.map((event) => event.type)).toEqual(['payment.challenge', 'payment.failed'])
+  })
+
+  test('rejects a request aborted after funding but before signing', async () => {
+    const reason = new Error('stop')
+    const controller = new AbortController()
+    // The getter runs once funding has returned, standing in for an abort just before signing.
+    const prepared: PaymentPreparation = {
+      get funding() {
+        controller.abort(reason)
+        return receipt
+      },
+    }
+    const { beforePayment, events } = pipeline([{ name: 'wallet', prepare: () => prepared }])
+
+    await expect(beforePayment(requirement, context(controller.signal))).rejects.toBe(reason)
+    await flush()
+
+    expect(events.map((event) => event.type)).toEqual([
+      'payment.challenge',
+      'funding.complete',
+      'payment.ready',
+      'payment.failed',
+    ])
+  })
+
+  test('delivers events without waiting for or failing on observers', async () => {
+    const observed = vi.fn()
+    const beforePayment = createBeforePayment({
+      onEvent: (event) => {
+        observed(event.type)
+        return event.type === 'payment.challenge'
+          ? new Promise<void>(() => undefined)
+          : Promise.reject(new Error('observer failure'))
+      },
+    })
+
+    await expect(beforePayment(requirement, context())).resolves.toBeUndefined()
+    await flush()
+    expect(observed.mock.calls).toEqual([['payment.challenge'], ['payment.ready']])
+  })
+
+  test('snapshots funders and policy when the pipeline is created', async () => {
+    const prepare = vi.fn(() => undefined)
+    const funders: Funder[] = [{ name: 'wallet', prepare }]
+    const policy = { maxSlippageBps: 50 }
+    const beforePayment = createBeforePayment({ funders, policy })
+
+    funders.length = 0
+    policy.maxSlippageBps = 10_000
+    await beforePayment(requirement, context())
+
+    expect(prepare).toHaveBeenCalledWith(expect.anything(), {
+      attemptId: 'attempt-1',
+      policy: resolvePolicy({ maxSlippageBps: 50 }),
+      signal: neverAborted,
+    })
+  })
 })

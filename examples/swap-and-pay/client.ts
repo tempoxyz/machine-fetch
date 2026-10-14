@@ -21,7 +21,7 @@ export async function run(
     funders: [
       tempoDex({
         chainId: wallet.chain.id,
-        inputs: [Addresses.pathUsd],
+        preferredInputs: [Addresses.pathUsd],
         outputs: [usdc],
       }),
     ],

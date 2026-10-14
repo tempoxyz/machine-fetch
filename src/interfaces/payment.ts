@@ -22,52 +22,70 @@ export type PaymentRequirement = Readonly<{
   resource?: string
   /** Reference currency used for display-value limits and same-currency funding. */
   currency?: string
-  /** Number of atomic decimal places used to evaluate display-value limits. */
+  /** Number of atomic decimal places, an integer from 0 to 255, used for display-value limits. */
   decimals?: number
   /** Protocol data may be untrusted. Never include credentials, signatures, or private keys. */
   metadata?: Readonly<Record<string, unknown>>
 }>
 
+/** Identity and cancellation of one paid Fetch call, shared by every hook and funder it reaches. */
+export type PaymentContext = Readonly<{
+  /**
+   * Correlates events and funding work for one Fetch call. Random unless supplied through
+   * {@link MachineFetch.withAttempt}; supply and persist it to recover funding after a crash.
+   */
+  attemptId: string
+  /** Request cancellation; abort does not prove that funds have not moved. */
+  signal: AbortSignal
+}>
+
 /** Hook called immediately before a protocol client creates a credential. */
-export type BeforePayment = (
+export type BeforePayment<context = never> = (
   requirement: PaymentRequirement,
-  context?: Readonly<{ signal?: AbortSignal | undefined }>,
-) => MaybePromise<PaymentPreparation | undefined>
+  context: PaymentContext,
+) => Promise<PaymentPreparation<context> | undefined>
 
 /** A payment client bound to machine-fetch's pre-payment hook. */
 export type BoundPaymentClient = Readonly<{
-  /** Protocol-aware transport that invokes the bound hook before credential creation. */
-  fetch: typeof globalThis.fetch
+  /** Protocol-aware transport; pass `context` to every hook call made for this request. */
+  fetch(
+    input: RequestInfo | URL,
+    init: RequestInit | undefined,
+    context: PaymentContext,
+  ): Promise<Response>
   /** Unwrapped transport that bypasses payment handling and local policy. */
   raw: typeof globalThis.fetch
-  /** Release adapter state when the wrapper is no longer used; do not reuse a disposed wrapper. */
+  /** Release adapter state; afterwards `fetch` must reject without creating credentials. */
   dispose?(): void
 }>
 
-/** Adapter implemented by an MPP, x402, or future payment client. */
-export type PaymentClient = Readonly<{
-  /** Bind the pre-payment hook. Hook rejection must stop signing and propagate to the caller. */
-  bind(options: Readonly<{ beforePayment: BeforePayment }>): BoundPaymentClient
+/**
+ * Adapter implemented by an MPP, x402, or future payment client. `context` is the credential
+ * context type the client accepts from funders; `never` means funders cannot provide one.
+ */
+export type PaymentClient<context = never> = Readonly<{
+  /**
+   * Bind the pre-payment hook. Hook rejection must stop signing and propagate to the caller.
+   * Declared as a property so the credential context type is checked strictly.
+   */
+  bind: (options: Readonly<{ beforePayment: BeforePayment<context> }>) => BoundPaymentClient
 }>
 
-/** Lifecycle event emitted for observability. */
-export type MachineFetchEvent =
-  | Readonly<{ type: 'payment.challenge'; requirement: PaymentRequirement }>
-  | Readonly<{
-      type: 'funding.complete'
-      funder: string
-      requirement: PaymentRequirement
-      receipt: FundingReceipt
-    }>
-  | Readonly<{ type: 'payment.ready'; requirement: PaymentRequirement }>
-  | Readonly<{ type: 'payment.failed'; requirement: PaymentRequirement; error: Error }>
+/** Lifecycle event emitted for observability; `attemptId` correlates events of one Fetch call. */
+export type MachineFetchEvent = Readonly<{ attemptId: string; requirement: PaymentRequirement }> &
+  (
+    | Readonly<{ type: 'payment.challenge' }>
+    | Readonly<{ type: 'funding.complete'; funder: string; receipt: FundingReceipt }>
+    | Readonly<{ type: 'payment.ready' }>
+    | Readonly<{ type: 'payment.failed'; error: Error }>
+  )
 
 /** Options accepted by {@link machineFetch}. */
-export type MachineFetchOptions = Readonly<{
+export type MachineFetchOptions<context = never> = Readonly<{
   /** Protocol adapter responsible for negotiation, signing, and paid retries. */
-  client: PaymentClient
+  client: PaymentClient<context>
   /** Ordered funders; only the first match prepares funds. Defaults to none. */
-  funders?: readonly Funder[] | undefined
+  funders?: readonly Funder<context>[] | undefined
   /** Local limits applied before funding and signing; maxPayment is unset by default. */
   policy?: PaymentPolicy | undefined
   /** Observer called without blocking payment; failures are ignored. Do not log sensitive metadata. */
@@ -77,8 +95,13 @@ export type MachineFetchOptions = Readonly<{
 /** A Fetch-compatible function with an unwrapped escape hatch. */
 export type MachineFetch = {
   (input: RequestInfo | URL, init?: RequestInit): Promise<Response>
+  /**
+   * A Fetch function whose payments use a caller-chosen attempt ID. Persist the ID before calling
+   * so funding interrupted by a crash can be recovered; use one ID per paid request.
+   */
+  withAttempt(attemptId: string): typeof globalThis.fetch
   /** Unwrapped Fetch transport; explicitly bypasses payment handling and policy. */
   readonly raw: typeof globalThis.fetch
-  /** Release adapter state after all requests finish. Do not call this wrapper again. */
+  /** Release adapter state after all requests finish; later calls reject. */
   dispose(): void
 }

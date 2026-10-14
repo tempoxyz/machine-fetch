@@ -1,15 +1,14 @@
-import { type Address, getAddress } from 'viem'
-import { FundingError } from '../core/errors.js'
+import type { Address } from 'viem'
+import { FundingError, FundingRecoveryError } from '../core/errors.js'
 import { nowSeconds, sleep, untilDeadline } from '../core/time.js'
-import { isRecord } from '../core/validate.js'
+import { isEvmAddress, isPositive, isRecord } from '../core/validate.js'
 import { evmRoute } from '../funders/evm.js'
-import type { MaybePromise } from '../interfaces/common.js'
 import type {
   CrossChainRequest,
   CrossChainRoute,
   EstimatedCrossChainQuote,
 } from '../interfaces/cross-chain.js'
-import type { EvmExecuteRequest, EvmQuoteRequest, EvmRoute } from '../interfaces/evm.js'
+import type { EvmQuoteRequest, EvmRoute } from '../interfaces/evm.js'
 
 /** Narrow Privy SDK surface consumed by the adapters. */
 export type PrivyClient = Readonly<{
@@ -79,7 +78,7 @@ export type PrivyWallet = Readonly<{
   address: Address
 }>
 
-/** Shared configuration for Privy-managed swap routes. */
+/** Configuration for Privy-managed swap routes. */
 export type PrivyRouteOptions = Readonly<{
   client: PrivyClient
   wallet: PrivyWallet
@@ -89,20 +88,19 @@ export type PrivyRouteOptions = Readonly<{
   pollIntervalMs?: number
 }>
 
-/** Configuration for same-chain Privy swaps with retry-safe provider idempotency. */
-export type PrivySwapOptions = PrivyRouteOptions &
-  Readonly<{
-    /** Return one stable ID per intended acquisition; reuse it only to recover that acquisition. */
-    operationId(request: EvmExecuteRequest): MaybePromise<string>
-  }>
-
-/** Creates an estimate-only, exact-output EVM route executed as a Privy wallet action. */
-export function privySwap(options: PrivySwapOptions): EvmRoute {
+/**
+ * Creates an estimate-only, exact-output EVM route executed as a Privy wallet action. The request's
+ * `attemptId` is Privy's idempotency key, so retrying an attempt resumes its action rather than
+ * swapping again. Once Privy execution may have started, failures are `FundingRecoveryError`s for
+ * the attempt, with the wallet-action ID as `reference` when it is known.
+ */
+export function privySwap(options: PrivyRouteOptions): EvmRoute {
   const configured = validateOptions(options)
   return evmRoute({
     name: 'privy',
     executionMode: 'provider-managed',
     async quote(request) {
+      assertWallet(request.account, configured.wallet.address)
       const response = await configured.client
         .wallets()
         .swaps()
@@ -117,32 +115,43 @@ export function privySwap(options: PrivySwapOptions): EvmRoute {
       })
     },
     async execute(request) {
-      request.signal.throwIfAborted()
       assertWallet(request.account, configured.wallet.address)
-      const operationId = await configured.operationId(request)
-      if (typeof operationId !== 'string' || !operationId.trim())
-        throw new FundingError('Privy operation ID must be a non-empty string')
-      const action = parseAction(
-        await configured.client
-          .wallets()
-          .swaps()
-          .execute(
-            configured.wallet.id,
-            withAuthorization(configured.authorizationContext, {
-              ...sameChainSwapParameters(request),
-              idempotency_key: operationId,
-            }),
-          ),
-      )
-      validateActionIdentity(action, configured.wallet.id)
-      const completed = await waitForAction(configured, action.id, request.deadline, request.signal)
-      const amounts = validateAction(completed, sameChainTerms(request))
-      return Object.freeze({ amountIn: amounts.amountIn, reference: completed.id })
+      const parameters = withAuthorization(configured.authorizationContext, {
+        ...sameChainSwapParameters(request),
+        idempotency_key: idempotencyKey(request.attemptId),
+      })
+      const swaps = configured.client.wallets().swaps()
+      assertSubmittable(request)
+      // From here on Privy may have started the swap, so every failure requires recovery.
+      let actionId: string
+      try {
+        const action = parseAction(await swaps.execute(configured.wallet.id, parameters))
+        validateActionIdentity(action, configured.wallet.id)
+        actionId = action.id
+      } catch (cause) {
+        throw new FundingRecoveryError(request.attemptId, { cause })
+      }
+      try {
+        const completed = await waitForAction(
+          configured,
+          actionId,
+          request.deadline,
+          request.signal,
+        )
+        const amounts = validateAction(completed, sameChainTerms(request))
+        return Object.freeze({ amountIn: amounts.amountIn, reference: actionId })
+      } catch (cause) {
+        throw new FundingRecoveryError(request.attemptId, { cause, reference: actionId })
+      }
     },
   })
 }
 
-/** Creates a resumable, estimate-only Privy route for cross-network exact-output funding. */
+/**
+ * Creates a resumable, estimate-only Privy route for cross-network exact-output funding. The
+ * request ID is Privy's idempotency key, and every accepted wallet action, even a failed one, is
+ * returned for persistence so its status is reconciled rather than resubmitted.
+ */
 export function privyRoute(options: PrivyRouteOptions): CrossChainRoute<EstimatedCrossChainQuote> {
   const configured = validateOptions(options)
   return Object.freeze({
@@ -167,23 +176,15 @@ export function privyRoute(options: PrivyRouteOptions): CrossChainRoute<Estimate
       })
     },
     async submit({ request }) {
-      request.signal.throwIfAborted()
       assertWallet(request.from.account, configured.wallet.address)
-      const action = parseAction(
-        await configured.client
-          .wallets()
-          .swaps()
-          .execute(
-            configured.wallet.id,
-            withAuthorization(configured.authorizationContext, {
-              ...swapParameters(request),
-              idempotency_key: request.id,
-            }),
-          ),
-      )
+      const parameters = withAuthorization(configured.authorizationContext, {
+        ...swapParameters(request),
+        idempotency_key: idempotencyKey(request.id),
+      })
+      const swaps = configured.client.wallets().swaps()
+      assertSubmittable(request)
+      const action = parseAction(await swaps.execute(configured.wallet.id, parameters))
       validateActionIdentity(action, configured.wallet.id)
-      if (action.status === 'failed' || action.status === 'rejected')
-        throw new FundingError(`Privy swap was ${action.status}`)
       return Object.freeze({ reference: action.id })
     },
     async status(operation, { signal }) {
@@ -225,17 +226,31 @@ type QuoteValues = Readonly<{
   expiresAt: number | undefined
 }>
 
-function validateOptions<const options extends PrivyRouteOptions>(value: options): options {
-  if (!value.wallet.id.trim()) throw new FundingError('Privy wallet ID is required')
-  if (
-    value.pollIntervalMs !== undefined &&
-    (!Number.isFinite(value.pollIntervalMs) || value.pollIntervalMs <= 0)
-  )
-    throw new FundingError('pollIntervalMs must be positive')
-  return Object.freeze({
-    ...value,
-    wallet: Object.freeze({ ...value.wallet, address: getAddress(value.wallet.address) }),
-  }) as options
+function validateOptions(value: PrivyRouteOptions): PrivyRouteOptions {
+  if (typeof value.wallet.id !== 'string' || !value.wallet.id.trim())
+    throw configuration('Privy wallet ID is required')
+  if (!isEvmAddress(value.wallet.address))
+    throw configuration('Privy wallet address must be an EVM address')
+  if (value.pollIntervalMs !== undefined && !isPositive(value.pollIntervalMs))
+    throw configuration('pollIntervalMs must be positive')
+  return Object.freeze({ ...value, wallet: Object.freeze({ ...value.wallet }) })
+}
+
+/** An empty key would let Privy treat a retry as a new swap. */
+function idempotencyKey(id: string): string {
+  if (typeof id !== 'string' || !id.trim())
+    throw configuration('Privy idempotency key must be a non-empty string')
+  return id
+}
+
+/**
+ * Checked synchronously immediately before Privy execute, so no await lets cancellation or the
+ * deadline pass in between.
+ */
+function assertSubmittable(request: Readonly<{ deadline: number; signal: AbortSignal }>): void {
+  request.signal.throwIfAborted()
+  if (request.deadline <= nowSeconds())
+    throw new FundingError('Privy swap deadline expired before execution')
 }
 
 function withAuthorization<const value extends object>(
@@ -390,6 +405,10 @@ function parseAmount(value: unknown, label: string): bigint {
   const amount = BigInt(value)
   if (amount <= 0n) throw new FundingError(`Privy ${label} must be positive`)
   return amount
+}
+
+function configuration(message: string): FundingError {
+  return new FundingError(message, { code: 'INVALID_CONFIGURATION' })
 }
 
 function parseAction(value: unknown): PrivyAction {

@@ -1,14 +1,28 @@
 import { describe, expect, test } from 'vitest'
-import { FundingError } from './errors.js'
+import { FundingError, MachineFetchError } from './errors.js'
 import {
+  assertAttemptId,
   assertQuoteOptions,
+  assetKey,
+  canonicalIdentifier,
   isEvmAddress,
+  isEvmNetwork,
   isPositive,
   isRecord,
   isTokenDecimals,
 } from './validate.js'
 
 const address = `0x${'ab'.repeat(20)}`
+const upper = `0x${'AB'.repeat(20)}`
+
+function thrown(run: () => unknown): unknown {
+  try {
+    run()
+  } catch (error) {
+    return error
+  }
+  throw new Error('Expected a throw')
+}
 
 describe('validate', () => {
   test.each([
@@ -26,8 +40,9 @@ describe('validate', () => {
 
   test.each([
     { name: 'lowercase', value: address, expected: true },
-    { name: 'uppercase hex', value: `0x${'AB'.repeat(20)}`, expected: true },
+    { name: 'uppercase hex', value: upper, expected: true },
     { name: 'checksum case', value: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', expected: true },
+    { name: 'an uppercase 0X prefix', value: `0X${'ab'.repeat(20)}`, expected: false },
     { name: '39 hex digits', value: address.slice(0, -1), expected: false },
     { name: '41 hex digits', value: `${address}a`, expected: false },
     { name: 'a non-hex digit', value: `${address.slice(0, -1)}g`, expected: false },
@@ -37,6 +52,108 @@ describe('validate', () => {
     { name: 'an empty string', value: '', expected: false },
   ])('isEvmAddress with $name is $expected', ({ value, expected }) => {
     expect(isEvmAddress(value)).toBe(expected)
+  })
+
+  test.each([
+    { network: 'eip155:1', expected: true },
+    { network: 'eip155:8453', expected: true },
+    { network: 'eip155:4217', expected: true },
+    { network: 'eip155:0', expected: false },
+    { network: 'eip155:01', expected: false },
+    { network: 'eip155:-1', expected: false },
+    { network: 'eip155:1.5', expected: false },
+    { network: 'eip155:', expected: false },
+    { network: 'eip155:8453x', expected: false },
+    { network: 'eip155:8453\n', expected: false },
+    { network: 'xeip155:8453', expected: false },
+    { network: 'EIP155:8453', expected: false },
+    { network: 'solana:mainnet', expected: false },
+  ])('isEvmNetwork($network) is $expected', ({ network, expected }) => {
+    expect(isEvmNetwork(network)).toBe(expected)
+  })
+
+  test.each([
+    { name: 'an EVM address on an EVM network', network: 'eip155:1', id: upper, expected: address },
+    {
+      name: 'a non-address on an EVM network',
+      network: 'eip155:1',
+      id: 'NATIVE',
+      expected: 'NATIVE',
+    },
+    {
+      name: 'an address on another network',
+      network: 'solana:mainnet',
+      id: upper,
+      expected: upper,
+    },
+    {
+      name: 'an address on a non-canonical chain',
+      network: 'eip155:01',
+      id: upper,
+      expected: upper,
+    },
+    {
+      name: 'an address with a 0X prefix',
+      network: 'eip155:1',
+      id: `0X${'AB'.repeat(20)}`,
+      expected: `0X${'AB'.repeat(20)}`,
+    },
+    { name: 'an absent identifier', network: 'eip155:1', id: undefined, expected: undefined },
+  ])('canonicalIdentifier keeps $name comparable', ({ network, id, expected }) => {
+    expect(canonicalIdentifier(network, id)).toBe(expected)
+  })
+
+  test.each([
+    {
+      name: 'EVM addresses differing only in case',
+      left: { network: 'eip155:1', asset: upper },
+      right: { network: 'eip155:1', asset: address },
+      same: true,
+    },
+    {
+      name: 'one EVM address on different chains',
+      left: { network: 'eip155:1', asset: address },
+      right: { network: 'eip155:8453', asset: address },
+      same: false,
+    },
+    {
+      name: 'non-EVM identifiers differing only in case',
+      left: { network: 'tempo:mainnet', asset: 'PathUSD' },
+      right: { network: 'tempo:mainnet', asset: 'pathusd' },
+      same: false,
+    },
+    {
+      name: 'a delimiter moved between network and asset',
+      left: { network: 'a:b', asset: 'c' },
+      right: { network: 'a', asset: 'b:c' },
+      same: false,
+    },
+  ])('assetKey of $name is equal: $same', ({ left, right, same }) => {
+    expect(assetKey(left) === assetKey(right)).toBe(same)
+  })
+
+  test('assetKey encodes the network and canonical asset', () => {
+    expect(assetKey({ network: 'eip155:1', asset: upper })).toBe(`["eip155:1","${address}"]`)
+  })
+
+  test.each(['attempt-1', 'a', ' padded '])('assertAttemptId accepts %j', (attemptId) => {
+    expect(() => assertAttemptId(attemptId)).not.toThrow()
+  })
+
+  test.each<{ name: string; attemptId: unknown }>([
+    { name: 'an empty string', attemptId: '' },
+    { name: 'spaces', attemptId: '   ' },
+    { name: 'a newline', attemptId: '\n' },
+    { name: 'a number', attemptId: 1 },
+    { name: 'undefined', attemptId: undefined },
+    { name: 'null', attemptId: null },
+    { name: 'an object', attemptId: { toString: () => 'attempt' } },
+  ])('assertAttemptId rejects $name', ({ attemptId }) => {
+    expect(thrown(() => assertAttemptId(attemptId))).toStrictEqual(
+      new MachineFetchError('Attempt ID must be a non-empty string', {
+        code: 'INVALID_CONFIGURATION',
+      }),
+    )
   })
 
   test.each([
@@ -85,6 +202,8 @@ describe('validate', () => {
       message: 'timeoutMs must be a positive number',
     },
   ])('rejects quote options $options', ({ options, message }) => {
-    expect(() => assertQuoteOptions(options)).toThrow(new FundingError(message))
+    expect(thrown(() => assertQuoteOptions(options))).toStrictEqual(
+      new FundingError(message, { code: 'INVALID_CONFIGURATION' }),
+    )
   })
 })

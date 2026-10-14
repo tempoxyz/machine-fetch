@@ -1,7 +1,7 @@
 import type { Address } from 'viem'
 import type { MaybePromise } from './common.js'
 import type { Funder, FundingReceipt } from './funder.js'
-import type { FundingSpend, PaymentPolicy } from './policy.js'
+import type { AssetAmount, FundingPolicy } from './policy.js'
 
 /** Canonical metadata for one account-held EVM asset used by a relay route. */
 export type EvmAccount = Readonly<{
@@ -21,7 +21,10 @@ export type CrossChainRequest = Readonly<{
   deadline: number
   from: EvmAccount
   maxSlippageBps: number
-  /** Stable operation identity shared by quoting and execution. */
+  /**
+   * Operation identity shared by quoting and execution: the attempt ID of the paid request, or the
+   * explicit top-up ID. Use it as the provider idempotency key.
+   */
   id: string
   /** Cooperative cancellation signal; abort does not prove funds have not moved. */
   signal: AbortSignal
@@ -40,7 +43,7 @@ export type CrossChainQuoteBase = Readonly<{
 }>
 
 /** A fee maximum; included fees are already covered by maxAmountIn. */
-export type CrossChainFee = FundingSpend &
+export type CrossChainFee = AssetAmount &
   Readonly<{
     kind: 'provider' | 'gas'
     includedInAmountIn: boolean
@@ -127,8 +130,6 @@ export type CrossChainFundOptions = Readonly<{
   from: EvmAccount
   routes: readonly CrossChainRoute[]
   to: EvmAccount
-  /** Stable identity for this payment attempt; reuse only to recover that same attempt. */
-  operationId(requirementKey: string): string
   /** Maximum simultaneous route quote calls. @default 4 */
   concurrency?: number
   /** Maximum time allowed for one route quote. @default 10000 */
@@ -145,7 +146,7 @@ export type EnsureBalanceOptions = Readonly<{
   target: bigint
   /** Identity shared by quoting and execution; persist it to reconcile ambiguous submission. */
   operationId: string
-  policy?: PaymentPolicy
+  policy?: FundingPolicy
   signal?: AbortSignal
 }>
 

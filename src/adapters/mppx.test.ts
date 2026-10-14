@@ -2,31 +2,38 @@ import { Challenge, Credential, Method, z } from 'mppx'
 import { Mppx } from 'mppx/client'
 import { Types as X402 } from 'mppx/x402'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
-import { PaymentPolicyError } from '../core/errors.js'
-import { CrossChainRecoveryError } from '../funders/operation.js'
+import { FundingRecoveryError, MachineFetchError, PaymentPolicyError } from '../core/errors.js'
+import { availableReceipt } from '../core/receipt.js'
+import { neverAborted } from '../core/time.js'
+import type { FundContext } from '../interfaces/funder.js'
+import type { PaymentContext } from '../interfaces/payment.js'
 import { extension, fromMppx, mppxFetch, mppxRequirement } from './mppx.js'
 
-const paymentMethod = Method.toClient(
-  Method.from({
-    name: 'test',
-    intent: 'charge',
-    schema: {
-      credential: { payload: z.object({ token: z.string() }) },
-      request: z.object({
-        amount: z.string(),
-        currency: z.string(),
-        methodDetails: z.optional(
-          z.object({ chainId: z.optional(z.union([z.number(), z.string()])) }),
-        ),
-      }),
-    },
-  }),
-  {
-    context: z.object({ source: z.string() }),
-    async createCredential({ challenge }) {
-      return Credential.serialize({ challenge, payload: { token: 'paid' } })
-    },
+const testMethod = Method.from({
+  name: 'test',
+  intent: 'charge',
+  schema: {
+    credential: { payload: z.object({ token: z.string() }) },
+    request: z.object({ amount: z.string(), currency: z.string() }),
   },
+})
+
+const paymentMethod = Method.toClient(testMethod, {
+  context: z.object({ source: z.string() }),
+  async createCredential({ challenge }) {
+    return Credential.serialize({ challenge, payload: { token: 'paid' } })
+  },
+})
+
+const funded = { context: { source: 'funded' } }
+
+const invalidAmount = new PaymentPolicyError(
+  'Payment amount must be a canonical non-negative integer string',
+  { code: 'INVALID_PAYMENT' },
+)
+const nonCanonicalNetwork = new PaymentPolicyError(
+  'Payment network must be a canonical eip155:<chainId>',
+  { code: 'INVALID_PAYMENT' },
 )
 
 function challenge(overrides: Partial<Challenge.Challenge> = {}) {
@@ -40,72 +47,133 @@ function challenge(overrides: Partial<Challenge.Challenge> = {}) {
   })
 }
 
-describe('fromMppx', () => {
-  test('keeps concurrent request abort signals separate and stops before signing', async () => {
-    const controller = new AbortController()
-    const seen: AbortSignal[] = []
-    const raw = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const headers = new Headers(
-        init?.headers ?? (input instanceof Request ? input.headers : undefined),
-      )
-      if (headers.has('Authorization')) return new Response('paid')
-      return new Response(null, {
-        status: 402,
-        headers: { 'WWW-Authenticate': Challenge.serialize(challenge()) },
-      })
+function context(attemptId: string, signal = neverAborted): PaymentContext {
+  return Object.freeze({ attemptId, signal })
+}
+
+/** Returns what a synchronous call throws, so its class and code can be compared exactly. */
+function thrown(run: () => unknown): unknown {
+  try {
+    run()
+  } catch (error) {
+    return error
+  }
+  throw new Error('Expected a throw')
+}
+
+function requestHeaders(input: RequestInfo | URL, init?: RequestInit): Headers {
+  return new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+}
+
+/** Challenges unpaid requests for the `amount` query parameter and serves any signed retry. */
+function paywall() {
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (requestHeaders(input, init).has('Authorization')) return new Response('paid')
+    const url = new URL(input instanceof Request ? input.url : String(input))
+    const amount = url.searchParams.get('amount') ?? '100'
+    return new Response(null, {
+      status: 402,
+      headers: {
+        'WWW-Authenticate': Challenge.serialize(
+          challenge({ request: { amount, currency: 'USD' } }),
+        ),
+      },
     })
+  })
+}
+
+function testClient(raw: typeof globalThis.fetch, method: Method.AnyClient = paymentMethod) {
+  return Mppx.create({ methods: [method], fetch: raw, polyfill: false })
+}
+
+describe('fromMppx', () => {
+  test('passes each concurrent request its own payment context', async () => {
+    const seen = new Map<bigint, PaymentContext>()
+    const bound = fromMppx(testClient(paywall())).bind({
+      async beforePayment(requirement, context) {
+        seen.set(requirement.amount, context)
+        await Promise.resolve()
+        return funded
+      },
+    })
+    const contexts = [context('first'), context('second'), context('third')]
+
+    const responses = await Promise.all(
+      contexts.map((context, index) =>
+        bound.fetch(`https://api.example.com/?amount=${index + 1}`, undefined, context),
+      ),
+    )
+
+    expect(await Promise.all(responses.map((response) => response.text()))).toEqual([
+      'paid',
+      'paid',
+      'paid',
+    ])
+    expect(seen.size).toBe(3)
+    for (const [index, context] of contexts.entries())
+      expect(seen.get(BigInt(index + 1))).toBe(context)
+  })
+
+  test('rejects an aborted payment context before any transport call', async () => {
+    const raw = paywall()
+    const beforePayment = vi.fn(async () => funded)
+    const controller = new AbortController()
+    const reason = new Error('stopped')
+    controller.abort(reason)
+
+    await expect(
+      fromMppx(testClient(raw))
+        .bind({ beforePayment })
+        .fetch('https://api.example.com', undefined, context('aborted', controller.signal)),
+    ).rejects.toBe(reason)
+    expect(raw).not.toHaveBeenCalled()
+    expect(beforePayment).not.toHaveBeenCalled()
+  })
+
+  test('funds concurrent Fetch calls under their own attempts and signals', async () => {
+    const controller = new AbortController()
+    const seen: [bigint, string, AbortSignal][] = []
     const fetch = mppxFetch({
       methods: [paymentMethod],
-      fetch: raw,
+      fetch: paywall(),
       funders: [
         {
           name: 'test',
-          prepare(_requirement, context) {
-            if (context.signal) seen.push(context.signal)
+          prepare(requirement, context) {
+            seen.push([requirement.amount, context.attemptId, context.signal])
             if (context.signal === controller.signal) controller.abort(new Error('stopped'))
-            return { context: { source: 'funded' } }
+            return funded
           },
         },
       ],
     })
-    const healthy = new Request('https://api.example.com/healthy')
+    const healthy = new Request('https://api.example.com/?amount=2')
+
     const results = await Promise.allSettled([
-      fetch('https://api.example.com/stopped', { signal: controller.signal }),
-      fetch(healthy),
-    ])
-    expect(results.map((result) => result.status)).toEqual(['rejected', 'fulfilled'])
-    expect(seen).toContain(controller.signal)
-    expect(seen).toContain(healthy.signal)
-    expect(() => fetch('https://api.example.com', { signal: controller.signal })).toThrow('stopped')
-    await expect(
-      fetch(new Request('https://api.example.com/reset', { signal: controller.signal }), {
-        signal: null,
+      fetch.withAttempt('stopped')('https://api.example.com/?amount=1', {
+        signal: controller.signal,
       }),
-    ).resolves.toBeInstanceOf(Response)
+      fetch.withAttempt('healthy')(healthy),
+    ])
+
+    expect(results.map((result) => result.status)).toEqual(['rejected', 'fulfilled'])
+    expect(seen.sort(([left], [right]) => Number(left - right))).toEqual([
+      [1n, 'stopped', controller.signal],
+      [2n, 'healthy', healthy.signal],
+    ])
   })
 
-  test('passes the CLI cancellation context to preparation', async () => {
-    const controller = new AbortController()
-    const prepare = vi.fn(() => ({ context: { source: 'funded' } }))
-    const plugin = extension({ funders: [{ name: 'test', prepare }] })
-    await plugin.preparePayment({ challenge: challenge(), signal: controller.signal })
-    expect(prepare).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ signal: controller.signal }),
-    )
-  })
   test('creates a paid Fetch wrapper directly from Mppx methods', async () => {
     const raw = vi.fn(async () => new Response('ok'))
 
     const fetch = mppxFetch({
       methods: [paymentMethod],
       fetch: raw,
-      policy: { maxPayment: 100n },
+      policy: { maxPayment: [{ network: 'mpp:test', asset: 'USD', amount: 100n }] },
     })
 
     expect(fetch.raw).toBe(raw)
     expect(await (await fetch('https://api.example.com')).text()).toBe('ok')
-
     expect(
       mppxFetch({
         methods: [paymentMethod],
@@ -114,6 +182,42 @@ describe('fromMppx', () => {
         onEvent: () => undefined,
       }).raw,
     ).toBe(raw)
+  })
+
+  test('rejects a payment over maxPayment before credential creation', async () => {
+    const createCredential = vi.fn(paymentMethod.createCredential)
+    const raw = paywall()
+    const fetch = mppxFetch({
+      methods: [{ ...paymentMethod, createCredential }],
+      fetch: raw,
+      policy: { maxPayment: [{ network: 'mpp:test', asset: 'USD', amount: 99n }] },
+    })
+
+    await expect(fetch('https://api.example.com/?amount=100')).rejects.toStrictEqual(
+      new PaymentPolicyError('Payment exceeds maxPayment', { code: 'LIMIT_EXCEEDED' }),
+    )
+    expect(createCredential).not.toHaveBeenCalled()
+    expect(raw).toHaveBeenCalledOnce()
+  })
+
+  test('does not sign when an observer cancels after preparation', async () => {
+    const createCredential = vi.fn(paymentMethod.createCredential)
+    const raw = paywall()
+    const controller = new AbortController()
+    const reason = new Error('cancelled by observer')
+    const fetch = mppxFetch({
+      methods: [{ ...paymentMethod, createCredential }],
+      fetch: raw,
+      onEvent: (event) => {
+        if (event.type === 'payment.ready') controller.abort(reason)
+      },
+    })
+
+    await expect(
+      fetch('https://api.example.com/?amount=100', { signal: controller.signal }),
+    ).rejects.toBe(reason)
+    expect(createCredential).not.toHaveBeenCalled()
+    expect(raw).toHaveBeenCalledOnce()
   })
 
   test('never replaces the global Fetch function', async () => {
@@ -125,84 +229,129 @@ describe('fromMppx', () => {
     const fetch = mppxFetch({ methods: [paymentMethod], fetch: raw })
 
     await fetch('https://api.example.com')
-    await fetch('https://api.example.com', { signal: new AbortController().signal })
 
     expect(globalThis.fetch).toBe(original)
   })
 
   test('reuses the public Mppx methods, transport, and raw fetch', async () => {
     const raw = vi.fn(async () => new Response('ok'))
-    const client = Mppx.create({ methods: [paymentMethod], fetch: raw, polyfill: false })
 
-    const bound = fromMppx(client).bind({ beforePayment: () => undefined })
+    const bound = fromMppx(testClient(raw)).bind({ beforePayment: async () => undefined })
 
-    expect(await (await bound.fetch('https://api.example.com')).text()).toBe('ok')
+    expect(
+      await (await bound.fetch('https://api.example.com', undefined, context('free'))).text(),
+    ).toBe('ok')
     expect(bound.raw).toBe(raw)
+    expect(raw).toHaveBeenCalledOnce()
+  })
+
+  test.each([
+    { name: 'the unpolyfilled default', options: {}, header: true },
+    {
+      name: 'a re-supplied setting',
+      options: { acceptPaymentPolicy: 'never' as const },
+      header: false,
+    },
+  ])('applies $name instead of the original create-time setting', async ({ options, header }) => {
+    const raw = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response('ok'))
+    const client = Mppx.create({
+      methods: [paymentMethod],
+      fetch: raw,
+      polyfill: false,
+      acceptPaymentPolicy: header ? 'never' : 'always',
+    })
+
+    await fromMppx(client, options)
+      .bind({ beforePayment: async () => undefined })
+      .fetch('https://api.example.com', undefined, context('settings'))
+
+    const [input, init] = raw.mock.calls[0] as [RequestInfo | URL, RequestInit | undefined]
+    expect(requestHeaders(input, init).has('Accept-Payment')).toBe(header)
+  })
+
+  test('creates a credential when preparation returns nothing', async () => {
+    const createCredential = vi.fn(
+      async ({ challenge }: { challenge: Challenge.Challenge; context?: unknown }) =>
+        Credential.serialize({ challenge, payload: { token: 'paid' } }),
+    )
+    const method = Method.toClient(testMethod, { createCredential })
+
+    const response = await fromMppx(testClient(paywall(), method))
+      .bind({ beforePayment: async () => undefined })
+      .fetch('https://api.example.com', undefined, context('plain'))
+
+    expect(await response.text()).toBe('paid')
+    expect(createCredential).toHaveBeenCalledOnce()
+    expect(createCredential.mock.calls[0]?.[0].context).toBeUndefined()
   })
 
   test('runs policy before credential creation and forwards source context', async () => {
     const createCredential = vi.fn(paymentMethod.createCredential)
-    const method = { ...paymentMethod, createCredential }
-    const paymentChallenge = challenge()
-    const raw = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-      if (new Headers(init?.headers).has('authorization')) return new Response('paid')
-      return new Response(null, {
-        status: 402,
-        headers: { 'www-authenticate': Challenge.serialize(paymentChallenge) },
-      })
-    })
-    const client = Mppx.create({ methods: [method], fetch: raw, polyfill: false })
-    const beforePayment = vi.fn(() => ({ context: { source: 'wallet' } }))
+    const beforePayment = vi.fn(async () => ({ context: { source: 'wallet' } }))
+    const payment = context('payment')
 
-    const response = await fromMppx(client).bind({ beforePayment }).fetch('https://api.example.com')
+    const response = await fromMppx(testClient(paywall(), { ...paymentMethod, createCredential }))
+      .bind({ beforePayment })
+      .fetch('https://api.example.com', undefined, payment)
 
     expect(await response.text()).toBe('paid')
-    expect(beforePayment).toHaveBeenCalledWith(
+    expect(beforePayment).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ amount: 100n, asset: 'USD', protocol: 'mpp' }),
-      {},
+      payment,
     )
+    expect(beforePayment.mock.calls[0]?.at(1)).toBe(payment)
     expect(createCredential).toHaveBeenCalledWith(
       expect.objectContaining({ context: { source: 'wallet' } }),
     )
   })
 
   test.each([
-    new PaymentPolicyError('blocked by policy'),
-    new CrossChainRecoveryError('operation-1'),
-  ])('preserves typed preparation failure %#', async (failure) => {
+    {
+      name: 'policy rejection',
+      failure: new PaymentPolicyError('blocked', { code: 'LIMIT_EXCEEDED' }),
+    },
+    { name: 'funding recovery', failure: new FundingRecoveryError('operation-1') },
+  ])('preserves the identity of a $name', async ({ failure }) => {
     const createCredential = vi.fn(paymentMethod.createCredential)
-    const paymentChallenge = challenge()
-    const raw = vi.fn(
-      async () =>
-        new Response(null, {
-          status: 402,
-          headers: { 'www-authenticate': Challenge.serialize(paymentChallenge) },
-        }),
-    )
-    const client = Mppx.create({
-      methods: [{ ...paymentMethod, createCredential }],
-      fetch: raw,
-      polyfill: false,
-    })
-    const bound = fromMppx(client).bind({
-      beforePayment: () => {
+    const raw = paywall()
+    const bound = fromMppx(testClient(raw, { ...paymentMethod, createCredential })).bind({
+      beforePayment: async () => {
         throw failure
       },
     })
 
-    await expect(bound.fetch('https://api.example.com')).rejects.toBe(failure)
+    await expect(bound.fetch('https://api.example.com', undefined, context('failed'))).rejects.toBe(
+      failure,
+    )
     expect(createCredential).not.toHaveBeenCalled()
-    expect(raw).toHaveBeenCalledTimes(1)
+    expect(raw).toHaveBeenCalledOnce()
+  })
+
+  test('rejects a malformed challenge before preparation or credential creation', async () => {
+    const createCredential = vi.fn(paymentMethod.createCredential)
+    const beforePayment = vi.fn(async () => funded)
+    const raw = paywall()
+    const bound = fromMppx(testClient(raw, { ...paymentMethod, createCredential })).bind({
+      beforePayment,
+    })
+
+    await expect(
+      bound.fetch('https://api.example.com/?amount=0100', undefined, context('malformed')),
+    ).rejects.toStrictEqual(invalidAmount)
+    expect(beforePayment).not.toHaveBeenCalled()
+    expect(createCredential).not.toHaveBeenCalled()
+    expect(raw).toHaveBeenCalledOnce()
   })
 })
 
 describe('extension', () => {
+  const asset = '0x0000000000000000000000000000000000000001'
   const paymentChallenge = challenge({
     id: `${X402.syntheticChallengeIdPrefix}0`,
     method: X402.paymentMethod,
     request: {
       amount: '100000',
-      asset: '0x0000000000000000000000000000000000000001',
+      asset,
       maxTimeoutSeconds: 60,
       network: 'eip155:8453',
       payTo: '0x0000000000000000000000000000000000000002',
@@ -211,92 +360,126 @@ describe('extension', () => {
   })
 
   test('prepares the selected CLI payment through the shared pipeline', async () => {
-    const events: string[] = []
-    const prepare = vi.fn(() => ({
-      funding: {
-        status: 'acquired' as const,
-        network: 'eip155:8453',
-        assetOut: '0x0000000000000000000000000000000000000001',
-        amountOut: 100000n,
-      },
-    }))
+    const events: [string, string][] = []
+    const receipt = availableReceipt('eip155:8453', asset, 100000n)
+    const prepare = vi.fn((_requirement: unknown, _context: FundContext) => ({ funding: receipt }))
+    const limit = { network: 'eip155:8453', asset, amount: 100000n }
     const cliExtension = extension({
       funders: [{ name: 'tempo-base-relay', prepare }],
-      policy: { maxPayment: 100000n },
+      policy: { maxPayment: [limit] },
       onEvent(event) {
-        events.push(event.type)
+        events.push([event.type, event.attemptId])
       },
     })
 
     await expect(
       cliExtension.preparePayment({ challenge: paymentChallenge }),
     ).resolves.toBeUndefined()
+
     expect(prepare).toHaveBeenCalledWith(
-      expect.objectContaining({
-        amount: 100000n,
-        asset: '0x0000000000000000000000000000000000000001',
-        network: 'eip155:8453',
-        protocol: 'x402',
-      }),
-      expect.objectContaining({
-        policy: expect.objectContaining({ maxPayment: 100000n }),
-      }),
+      expect.objectContaining({ amount: 100000n, asset, network: 'eip155:8453', protocol: 'x402' }),
+      expect.objectContaining({ policy: expect.objectContaining({ maxPayment: [limit] }) }),
     )
-    expect(events).toEqual(['payment.challenge', 'funding.complete', 'payment.ready'])
+    await vi.waitFor(() => expect(events).toHaveLength(3))
+    const attemptId = prepare.mock.calls[0]?.[1].attemptId
+    expect(events).toEqual([
+      ['payment.challenge', attemptId],
+      ['funding.complete', attemptId],
+      ['payment.ready', attemptId],
+    ])
   })
 
   test.each([
-    [undefined, undefined],
-    [{ context: { source: 'relay' } }, { credentialContext: { source: 'relay' } }],
-  ])('maps preparation context to Mppx credential context', async (preparation, expected) => {
-    const cliExtension = extension({
-      funders: [{ name: 'source', prepare: () => preparation }],
-    })
+    { name: 'the host signal', signal: new AbortController().signal },
+    { name: 'a never-aborted signal', signal: undefined },
+  ])('gives each payment a random attempt and $name', async ({ signal }) => {
+    const prepare = vi.fn((..._args: unknown[]) => undefined)
+    const cliExtension = extension({ funders: [{ name: 'source', prepare }] })
+    const input = { challenge: paymentChallenge, ...(signal ? { signal } : {}) }
+
+    await cliExtension.preparePayment(input)
+    await cliExtension.preparePayment(input)
+
+    const contexts = prepare.mock.calls.map((call) => call[1] as PaymentContext)
+    expect(contexts).toHaveLength(2)
+    for (const context of contexts) {
+      expect(context.attemptId).toMatch(
+        /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/,
+      )
+      expect(context.signal).toBe(signal ?? neverAborted)
+    }
+    expect(contexts[0]?.attemptId).not.toBe(contexts[1]?.attemptId)
+  })
+
+  test('stops before funding when the host signal is aborted', async () => {
+    const prepare = vi.fn(() => undefined)
+    const controller = new AbortController()
+    const reason = new Error('cancelled')
+    controller.abort(reason)
+
+    await expect(
+      extension({ funders: [{ name: 'source', prepare }] }).preparePayment({
+        challenge: paymentChallenge,
+        signal: controller.signal,
+      }),
+    ).rejects.toBe(reason)
+    expect(prepare).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    { name: 'no preparation', preparation: undefined, expected: undefined },
+    {
+      name: 'funding without context',
+      preparation: { funding: availableReceipt('eip155:8453', asset, 1n) },
+      expected: undefined,
+    },
+    {
+      name: 'funder context',
+      preparation: { context: { source: 'relay' } },
+      expected: { credentialContext: { source: 'relay' } },
+    },
+  ])('maps $name to Mppx credential context', async ({ preparation, expected }) => {
+    const cliExtension = extension({ funders: [{ name: 'source', prepare: () => preparation }] })
+
     await expect(cliExtension.preparePayment({ challenge: paymentChallenge })).resolves.toEqual(
       expected,
     )
   })
 
-  test('preserves existing object credential context', async () => {
+  test('merges object credential contexts with funder fields taking precedence', async () => {
     const cliExtension = extension({
       funders: [{ name: 'source', prepare: () => ({ context: { source: 'relay' } }) }],
     })
 
-    await expect(
-      cliExtension.preparePayment?.({
-        challenge: paymentChallenge,
-        credentialContext: { channelId: '0x1234' },
-      }),
-    ).resolves.toEqual({
-      credentialContext: { channelId: '0x1234', source: 'relay' },
+    const prepared = await cliExtension.preparePayment({
+      challenge: paymentChallenge,
+      credentialContext: { channelId: '0x1234', source: 'method' },
     })
+
+    expect(prepared).toEqual({ credentialContext: { channelId: '0x1234', source: 'relay' } })
+    expect(Object.isFrozen(prepared)).toBe(true)
+    expect(Object.isFrozen(prepared?.credentialContext)).toBe(true)
   })
 
-  test('preserves existing context when a source explicitly returns no context', async () => {
+  test('preserves existing context when a funder explicitly returns no context', async () => {
     const cliExtension = extension({
       funders: [{ name: 'source', prepare: () => ({ context: undefined }) }],
     })
 
     await expect(
-      cliExtension.preparePayment({
-        challenge: paymentChallenge,
-        credentialContext: 'method',
-      }),
+      cliExtension.preparePayment({ challenge: paymentChallenge, credentialContext: 'method' }),
     ).resolves.toEqual({ credentialContext: 'method' })
   })
 
   test('supports explicit credential context composition', async () => {
-    const compose = vi.fn((current, prepared) => [current, prepared])
+    const compose = vi.fn((current: unknown, prepared: unknown) => [current, prepared])
     const cliExtension = extension({
       compose,
       funders: [{ name: 'source', prepare: () => ({ context: 'relay' }) }],
     })
 
     await expect(
-      cliExtension.preparePayment?.({
-        challenge: paymentChallenge,
-        credentialContext: 'method',
-      }),
+      cliExtension.preparePayment({ challenge: paymentChallenge, credentialContext: 'method' }),
     ).resolves.toEqual({ credentialContext: ['method', 'relay'] })
     expect(compose).toHaveBeenCalledWith('method', 'relay')
   })
@@ -314,64 +497,135 @@ describe('extension', () => {
     await expect(
       cliExtension.preparePayment({ challenge: paymentChallenge, credentialContext: current }),
     ).rejects.toStrictEqual(
-      new TypeError('Cannot combine non-object Mppx credential contexts. Provide compose.'),
+      new MachineFetchError(
+        'Cannot combine non-object Mppx credential contexts. Provide compose.',
+        {
+          code: 'INVALID_CONFIGURATION',
+        },
+      ),
     )
   })
 
-  test('rejects policy violations before a source runs', async () => {
+  test('rejects policy violations before a funder runs', async () => {
     const prepare = vi.fn()
     const cliExtension = extension({
       funders: [{ name: 'source', prepare }],
-      policy: { maxPayment: 99999n },
+      policy: { maxPayment: [{ network: 'eip155:8453', asset, amount: 99999n }] },
     })
 
-    await expect(cliExtension.preparePayment({ challenge: paymentChallenge })).rejects.toThrow(
-      'Payment exceeds maxPayment',
+    await expect(
+      cliExtension.preparePayment({ challenge: paymentChallenge }),
+    ).rejects.toStrictEqual(
+      new PaymentPolicyError('Payment exceeds maxPayment', { code: 'LIMIT_EXCEEDED' }),
     )
     expect(prepare).not.toHaveBeenCalled()
   })
 })
 
 describe('mppxRequirement', () => {
+  function tempo(request: Record<string, unknown>) {
+    return challenge({
+      method: 'tempo',
+      request: {
+        amount: '1000',
+        currency: '0x0000000000000000000000000000000000000001',
+        recipient: '0x0000000000000000000000000000000000000002',
+        ...request,
+      },
+    })
+  }
+
   test.each([
-    { name: 'number', chainId: 42431, network: 'eip155:42431' },
-    { name: 'bigint', chainId: 42431n, network: 'eip155:42431' },
-    { name: 'decimal string', chainId: '42431', network: 'eip155:42431' },
-    { name: 'non-numeric string', chainId: 'invalid', network: 'mpp:tempo' },
-    { name: 'prefixed decimal string', chainId: 'x42431', network: 'mpp:tempo' },
-    { name: 'suffixed decimal string', chainId: '42431x', network: 'mpp:tempo' },
-    { name: 'array', chainId: [42431], network: 'mpp:tempo' },
-  ])('normalizes a native $name chain identifier', ({ chainId, network }) => {
-    expect(
-      mppxRequirement(
-        challenge({
-          method: 'tempo',
-          request: {
-            amount: '1000',
-            currency: '0x0000000000000000000000000000000000000001',
-            recipient: '0x0000000000000000000000000000000000000002',
-            methodDetails: { chainId, decimals: 6 },
-          },
-        }),
-      ),
-    ).toMatchObject({ protocol: 'mpp', network, amount: 1000n, decimals: 6 })
+    {
+      name: 'method chain ID',
+      request: { methodDetails: { chainId: 42431, decimals: 6 } },
+      network: 'eip155:42431',
+    },
+    { name: 'top-level chain ID', request: { chainId: 1 }, network: 'eip155:1' },
+    {
+      name: 'largest safe chain ID',
+      request: { chainId: Number.MAX_SAFE_INTEGER },
+      network: `eip155:${Number.MAX_SAFE_INTEGER}`,
+    },
+    {
+      name: 'agreeing network and chain IDs',
+      request: { network: 'eip155:8453', chainId: 8453, methodDetails: { chainId: 8453 } },
+      network: 'eip155:8453',
+    },
+    {
+      name: 'chain ID before a method network ID',
+      request: { methodDetails: { chainId: 4217, networkId: 'profile' } },
+      network: 'eip155:4217',
+    },
+    { name: 'explicit network', request: { network: 'custom:1' }, network: 'custom:1' },
+    { name: 'absence of any network', request: {}, network: 'mpp:tempo' },
+  ])('derives the network from the $name', ({ request, network }) => {
+    expect(mppxRequirement(tempo(request)).network).toBe(network)
   })
 
-  test('prefers explicit network and top-level metadata', () => {
-    expect(
-      mppxRequirement(
-        challenge({
-          request: {
-            amount: '25',
-            currency: 'usd',
-            currencyCode: 'dollar',
-            decimals: 2,
-            network: 'custom:1',
-            methodDetails: { chainId: 1, decimals: 6 },
-          },
-        }),
-      ),
-    ).toMatchObject({ network: 'custom:1', currency: 'dollar', decimals: 2 })
+  test.each([
+    { name: 'zero', chainId: 0 },
+    { name: 'negative', chainId: -1 },
+    { name: 'fractional', chainId: 1.5 },
+    { name: 'unsafe', chainId: Number.MAX_SAFE_INTEGER + 1 },
+    { name: 'NaN', chainId: Number.NaN },
+    { name: 'infinite', chainId: Number.POSITIVE_INFINITY },
+    { name: 'decimal string', chainId: '42431' },
+    { name: 'bigint', chainId: 42431n },
+    { name: 'array', chainId: [42431] },
+    { name: 'null', chainId: null },
+  ])('rejects a $name chain ID wherever it appears', ({ chainId }) => {
+    const expected = new PaymentPolicyError('Payment chain ID must be a positive safe integer', {
+      code: 'INVALID_PAYMENT',
+    })
+    expect(thrown(() => mppxRequirement(tempo({ methodDetails: { chainId } })))).toStrictEqual(
+      expected,
+    )
+    expect(thrown(() => mppxRequirement(tempo({ chainId })))).toStrictEqual(expected)
+  })
+
+  test.each([
+    { name: 'a network and a chain ID', request: { network: 'eip155:1', chainId: 8453 } },
+    {
+      name: 'a network and a method chain ID',
+      request: { network: 'custom:1', methodDetails: { chainId: 1 } },
+    },
+    { name: 'two chain IDs', request: { chainId: 1, methodDetails: { chainId: 8453 } } },
+  ])('rejects $name that disagree', ({ request }) => {
+    expect(thrown(() => mppxRequirement(tempo(request)))).toStrictEqual(
+      new PaymentPolicyError('Mppx payment challenge names conflicting networks', {
+        code: 'INVALID_PAYMENT',
+      }),
+    )
+  })
+
+  test.each(['eip155:', 'eip155:0', 'eip155:08453', 'eip155:8453x'])(
+    'rejects the non-canonical EVM network %s',
+    (network) => {
+      expect(thrown(() => mppxRequirement(tempo({ network })))).toStrictEqual(nonCanonicalNetwork)
+    },
+  )
+
+  test.each([
+    { name: 'leading-zero', request: { amount: '0100', currency: 'USD' } },
+    { name: 'decimal', request: { amount: '1.5', currency: 'USD' } },
+    { name: 'negative', request: { amount: '-1', currency: 'USD' } },
+    { name: 'empty', request: { amount: '', currency: 'USD' } },
+    { name: 'numeric', request: { amount: 100, currency: 'USD' } },
+    { name: 'missing', request: { currency: 'USD' } },
+    { name: 'numeric alias', request: { maxAmountRequired: 100, asset: '0x2' } },
+  ])('rejects a $name amount', ({ request }) => {
+    expect(thrown(() => mppxRequirement(challenge({ request })))).toStrictEqual(invalidAmount)
+  })
+
+  test.each([
+    { name: 'missing', request: { amount: '1' } },
+    { name: 'empty', request: { amount: '1', currency: '' } },
+    { name: 'mistyped', request: { amount: '1', currency: 1, asset: 2 } },
+  ])('rejects a $name asset', ({ request }) => {
+    expect(thrown(() => mppxRequirement(challenge({ request })))).toStrictEqual(
+      new PaymentPolicyError('Mppx payment challenge has no asset', { code: 'INVALID_PAYMENT' }),
+    )
   })
 
   test.each([
@@ -398,7 +652,7 @@ describe('mppxRequirement', () => {
       expected: { asset: 'USD', amount: 1n, recipient: '0x1' },
     },
     {
-      name: 'mistyped fields as absent',
+      name: 'mistyped optional fields as absent',
       request: {
         amount: '3',
         currency: 'USD',
@@ -410,6 +664,17 @@ describe('mppxRequirement', () => {
         methodDetails: { decimals: 2 },
       },
       expected: { asset: 'USD', amount: 3n, recipient: '0x3', decimals: 2 },
+    },
+    {
+      name: 'top-level metadata over method details',
+      request: {
+        amount: '0',
+        currency: 'usd',
+        currencyCode: 'dollar',
+        decimals: 2,
+        methodDetails: { decimals: 6 },
+      },
+      expected: { asset: 'usd', amount: 0n, currency: 'dollar', decimals: 2 },
     },
     {
       name: 'requests without optional fields',
@@ -428,6 +693,12 @@ describe('mppxRequirement', () => {
     })
   })
 
+  test('returns a frozen requirement', () => {
+    const requirement = mppxRequirement(challenge())
+    expect(Object.isFrozen(requirement)).toBe(true)
+    expect(Object.isFrozen(requirement.metadata)).toBe(true)
+  })
+
   test.each([
     {
       name: 'a method network ID and uppercase currency',
@@ -438,6 +709,12 @@ describe('mppxRequirement', () => {
     {
       name: 'an empty method network ID',
       request: { amount: '25', currency: 'usd', methodDetails: { networkId: '' } },
+      network: 'mpp:stripe',
+      currency: 'USD',
+    },
+    {
+      name: 'a mistyped method network ID',
+      request: { amount: '25', currency: 'usd', methodDetails: { networkId: 1 } },
       network: 'mpp:stripe',
       currency: 'USD',
     },
@@ -453,61 +730,72 @@ describe('mppxRequirement', () => {
     expect(requirement.currency).toBe(currency)
   })
 
-  test('uses Mppx x402 constants and schema', () => {
-    expect(
-      mppxRequirement(
-        challenge({
-          id: `${X402.syntheticChallengeIdPrefix}0`,
-          method: X402.paymentMethod,
-          request: {
-            amount: '1',
-            asset: '0x1',
-            maxTimeoutSeconds: 60,
-            network: 'eip155:8453',
-            payTo: '0x2',
-            resource: { url: 'https://api.example.com/data' },
-            scheme: 'exact',
-          },
-        }),
-      ),
-    ).toMatchObject({
-      protocol: 'x402',
-      method: 'exact',
-      intent: 'charge',
-      network: 'eip155:8453',
-      resource: 'https://api.example.com/data',
-      metadata: { x402Version: 2 },
+  describe('Mppx x402', () => {
+    function x402(request: Record<string, unknown>) {
+      return challenge({
+        id: `${X402.syntheticChallengeIdPrefix}0`,
+        method: X402.paymentMethod,
+        request: {
+          amount: '1',
+          asset: '0x1',
+          maxTimeoutSeconds: 60,
+          network: 'eip155:8453',
+          payTo: '0x2',
+          scheme: 'exact',
+          ...request,
+        },
+      })
+    }
+
+    test('uses Mppx x402 constants and schema', () => {
+      const requirement = mppxRequirement(
+        x402({ extra: { name: 'USDC' }, resource: { url: 'https://api.example.com/data' } }),
+      )
+      expect(requirement).toStrictEqual({
+        protocol: 'x402',
+        method: 'exact',
+        intent: 'charge',
+        network: 'eip155:8453',
+        asset: '0x1',
+        amount: 1n,
+        recipient: '0x2',
+        resource: 'https://api.example.com/data',
+        metadata: { extra: { name: 'USDC' }, x402Version: 2 },
+      })
+      expect(Object.isFrozen(requirement)).toBe(true)
     })
-  })
 
-  test('falls back to the challenge realm for x402 resources', () => {
-    expect(
-      mppxRequirement(
-        challenge({
-          id: `${X402.syntheticChallengeIdPrefix}0`,
-          request: {
-            amount: '1',
-            asset: '0x1',
-            maxTimeoutSeconds: 60,
-            network: 'eip155:8453',
-            payTo: '0x2',
-            scheme: 'exact',
-          },
+    test.each([
+      { name: 'no resource', request: {} },
+      { name: 'a resource without a URL', request: { resource: { description: 'data' } } },
+    ])('falls back to the challenge realm with $name', ({ request }) => {
+      expect(mppxRequirement(x402(request)).resource).toBe('api.example.com')
+    })
+
+    test.each([
+      { name: 'an empty request', request: { amount: undefined, scheme: undefined } },
+      { name: 'a decimal amount', request: { amount: '1.5' } },
+      { name: 'a non-EVM network', request: { network: 'solana:mainnet' } },
+    ])('rejects $name through the Mppx schema', ({ request }) => {
+      const error = thrown(() => mppxRequirement(x402(request)))
+      expect(error).toStrictEqual(
+        new PaymentPolicyError('Invalid Mppx x402 payment challenge', {
+          code: 'INVALID_PAYMENT',
+          cause: X402.PaymentRequirementsSchema.safeParse(x402(request).request).error,
         }),
-      ).resource,
-    ).toBe('api.example.com')
-  })
+      )
+      expect((error as Error).cause).toBeDefined()
+    })
 
-  test.each([
-    [{}, 'Unsupported Mppx payment challenge'],
-    [{ amount: '1' }, 'Unsupported Mppx payment challenge'],
-  ])('rejects incomplete native requests', (request, message) => {
-    expect(() => mppxRequirement(challenge({ request }))).toThrow(message)
-  })
-
-  test('rejects malformed synthetic x402 requests through the Mppx schema', () => {
-    expect(() =>
-      mppxRequirement(challenge({ id: `${X402.syntheticChallengeIdPrefix}0`, request: {} })),
-    ).toThrow()
+    test.each([
+      { name: 'leading-zero amount', request: { amount: '0100' }, error: invalidAmount },
+      {
+        name: 'leading-zero chain ID',
+        request: { network: 'eip155:08453' },
+        error: nonCanonicalNetwork,
+      },
+    ])('rejects a $name that the Mppx schema allows', ({ request, error }) => {
+      expect(thrown(() => mppxRequirement(x402(request)))).toStrictEqual(error)
+    })
   })
 })
