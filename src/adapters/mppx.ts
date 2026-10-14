@@ -1,9 +1,11 @@
 import type { Challenge } from 'mppx'
 import { Mppx, type Transport } from 'mppx/client'
 import { Types as X402 } from 'mppx/x402'
+import { MachineFetchError } from '../core/errors.js'
 import { immutableSnapshot } from '../core/immutable.js'
 import { machineFetch } from '../core/machine-fetch.js'
 import { createBeforePayment } from '../core/prepare.js'
+import { neverAborted } from '../core/time.js'
 import { isRecord } from '../core/validate.js'
 import type { MaybePromise } from '../interfaces/common.js'
 import type {
@@ -12,7 +14,12 @@ import type {
   PaymentClient,
   PaymentRequirement,
 } from '../interfaces/payment.js'
-import { requestSignal, x402PaymentRequirement } from './shared.js'
+import {
+  invalidPayment,
+  parseAtomicAmount,
+  parseNetwork,
+  x402PaymentRequirement,
+} from './shared.js'
 
 /** Mppx CLI payment-extension contract. */
 export type MppxExtension = Readonly<{
@@ -25,9 +32,9 @@ export type MppxExtension = Readonly<{
   ): MaybePromise<Readonly<{ credentialContext?: unknown }> | undefined>
 }>
 
-/** Machine-fetch options accepted by {@link extension}. */
+/** Machine-fetch options accepted by {@link extension}; funders may return any Mppx context. */
 export type MppxExtensionOptions = Readonly<
-  Omit<MachineFetchOptions, 'client'> & {
+  Omit<MachineFetchOptions<unknown>, 'client'> & {
     /** Combines existing method context with context returned by a funder. */
     compose?(current: unknown, prepared: unknown): unknown
   }
@@ -43,7 +50,10 @@ export type MppxClient<
   transport: transport
 }>
 
-/** Mppx create-time settings that cannot be recovered from an existing client. */
+/**
+ * Mppx create-time settings that an existing client does not expose: `attestation`,
+ * `acceptPaymentPolicy`, `maxPaymentRetries`, `orderChallenges`, and `paymentPreferences`.
+ */
 export type FromMppxOptions<
   methods extends Mppx.Methods = Mppx.Methods,
   transport extends Transport.AnyTransport = Transport.Transport,
@@ -54,13 +64,13 @@ export type FromMppxOptions<
   >
 >
 
-/** Mppx and machine-fetch options for the direct Fetch wrapper. */
+/** Mppx and machine-fetch options for the direct Fetch wrapper; funders may return Mppx context. */
 export type MppxFetchOptions<
   methods extends Mppx.Methods = Mppx.Methods,
   transport extends Transport.AnyTransport = Transport.Transport,
 > = Readonly<
   Omit<Mppx.create.Config<methods, transport>, 'onChallenge' | 'polyfill'> &
-    Omit<MachineFetchOptions, 'client'>
+    Omit<MachineFetchOptions<unknown>, 'client'>
 >
 
 /** Creates a paid Fetch function from Mppx methods and machine-fetch policy. */
@@ -78,8 +88,11 @@ export function mppxFetch<
 }
 
 /**
- * Adapts an existing Mppx client, reusing its methods, transport, and raw fetch.
- * Re-supply create-time settings in options; original event listeners are not transferred.
+ * Adapts an existing Mppx client, reusing its methods, transport, and raw fetch. Mppx does not
+ * expose its other create-time settings, so supply `attestation`, `acceptPaymentPolicy`,
+ * `maxPaymentRetries`, `orderChallenges`, and `paymentPreferences` again in `options`; omitted
+ * settings take Mppx's defaults for an unpolyfilled client, so `acceptPaymentPolicy` defaults to
+ * `'always'`. The client's `onChallenge` and event handlers are not used.
  */
 export function fromMppx<
   const methods extends Mppx.Methods,
@@ -87,7 +100,7 @@ export function fromMppx<
 >(
   client: MppxClient<methods, transport>,
   options: FromMppxOptions<methods, transport> = {},
-): PaymentClient {
+): PaymentClient<unknown> {
   return createMppxPayment({
     methods: client.methods,
     transport: client.transport,
@@ -96,13 +109,19 @@ export function fromMppx<
   })
 }
 
-/** Creates an Mppx CLI extension backed by machine-fetch policy and funders. */
+/**
+ * Creates an Mppx CLI extension backed by machine-fetch policy and funders. Each payment gets a
+ * random attempt ID and the host's signal, when it supplies one.
+ */
 export function extension(options: MppxExtensionOptions = {}): MppxExtension {
   const { compose, ...machineFetchOptions } = options
   const beforePayment = createBeforePayment(machineFetchOptions)
   return Object.freeze({
     async preparePayment({ challenge, credentialContext, signal }) {
-      const prepared = await beforePayment(mppxRequirement(challenge), { signal })
+      const prepared = await beforePayment(
+        mppxRequirement(challenge),
+        Object.freeze({ attemptId: crypto.randomUUID(), signal: signal ?? neverAborted }),
+      )
       if (!prepared || !Object.hasOwn(prepared, 'context')) return
       if (credentialContext === undefined)
         return Object.freeze({ credentialContext: prepared.context })
@@ -115,7 +134,10 @@ export function extension(options: MppxExtensionOptions = {}): MppxExtension {
         return Object.freeze({
           credentialContext: Object.freeze({ ...credentialContext, ...prepared.context }),
         })
-      throw new TypeError('Cannot combine non-object Mppx credential contexts. Provide compose.')
+      throw new MachineFetchError(
+        'Cannot combine non-object Mppx credential contexts. Provide compose.',
+        { code: 'INVALID_CONFIGURATION' },
+      )
     },
   })
 }
@@ -123,29 +145,30 @@ export function extension(options: MppxExtensionOptions = {}): MppxExtension {
 function createMppxPayment<
   const methods extends Mppx.Methods,
   const transport extends Transport.AnyTransport,
->(config: Omit<Mppx.create.Config<methods, transport>, 'onChallenge' | 'polyfill'>): PaymentClient {
+>(
+  config: Omit<Mppx.create.Config<methods, transport>, 'onChallenge' | 'polyfill'>,
+): PaymentClient<unknown> {
   return Object.freeze({
     bind({ beforePayment }) {
-      // Mppx event listeners are observational and intentionally swallow listener errors. A new
-      // wrapper with onChallenge keeps policy rejection fail-closed before credential creation.
-      const wrap = (signal?: AbortSignal) =>
-        Mppx.create({
-          ...config,
-          polyfill: false,
-          async onChallenge(challenge, { createCredential }) {
-            signal?.throwIfAborted()
-            const prepared = await beforePayment(mppxRequirement(challenge), { signal })
-            signal?.throwIfAborted()
-            return createCredential(prepared?.context as never)
-          },
-        })
-      const wrapped = wrap()
-      const fetch: typeof globalThis.fetch = (input, init) => {
-        const signal = requestSignal(input, init)
-        signal?.throwIfAborted()
-        return (signal ? wrap(signal) : wrapped).fetch(input, init)
-      }
-      return Object.freeze({ fetch, raw: wrapped.rawFetch })
+      const raw = Mppx.create({ ...config, polyfill: false }).rawFetch
+      return Object.freeze({
+        // Mppx event listeners are observational and swallow listener errors. A request-local
+        // wrapper with onChallenge keeps policy rejection fail-closed before credential creation
+        // and hands the hook this request's payment context.
+        async fetch(input, init, context) {
+          context.signal.throwIfAborted()
+          return Mppx.create({
+            ...config,
+            fetch: raw,
+            polyfill: false,
+            async onChallenge(challenge, { createCredential }) {
+              const prepared = await beforePayment(mppxRequirement(challenge), context)
+              return createCredential(prepared?.context as never)
+            },
+          }).fetch(input, init)
+        },
+        raw,
+      })
     },
   })
 }
@@ -159,14 +182,7 @@ export function mppxRequirement(challenge: Challenge.Challenge): PaymentRequirem
   const request = challenge.request
   const methodDetails = recordField(request, 'methodDetails')
   const asset = stringField(request, 'currency') ?? stringField(request, 'asset')
-  const amount = stringField(request, 'amount') ?? stringField(request, 'maxAmountRequired')
-  const network =
-    stringField(request, 'network') ??
-    networkFromChainId(request.chainId) ??
-    networkFromChainId(methodDetails?.chainId) ??
-    networkFromId(challenge.method, methodDetails?.networkId) ??
-    `mpp:${challenge.method}`
-  if (!asset || !amount) throw new TypeError('Unsupported Mppx payment challenge')
+  if (!asset) throw invalidPayment('Mppx payment challenge has no asset')
   const recipient = stringField(request, 'recipient') ?? stringField(request, 'payTo')
   const decimals = numberField(request, 'decimals') ?? numberField(methodDetails ?? {}, 'decimals')
   const currency =
@@ -176,9 +192,9 @@ export function mppxRequirement(challenge: Challenge.Challenge): PaymentRequirem
     protocol: 'mpp',
     method: challenge.method,
     intent: challenge.intent,
-    network,
+    network: nativeNetwork(challenge.method, request, methodDetails),
     asset,
-    amount: BigInt(amount),
+    amount: parseAtomicAmount(request.amount ?? request.maxAmountRequired),
     ...(recipient ? { recipient } : {}),
     resource: challenge.realm,
     ...(decimals !== undefined ? { decimals } : {}),
@@ -188,10 +204,42 @@ export function mppxRequirement(challenge: Challenge.Challenge): PaymentRequirem
 }
 
 function normalizeX402Challenge(challenge: Challenge.Challenge): PaymentRequirement {
-  const request = X402.PaymentRequirementsSchema.parse(challenge.request)
+  const parsed = X402.PaymentRequirementsSchema.safeParse(challenge.request)
+  if (!parsed.success) throw invalidPayment('Invalid Mppx x402 payment challenge', parsed.error)
   const resource = stringField(recordField(challenge.request, 'resource') ?? {}, 'url')
   // Mppx translates only x402 v2 challenges.
-  return immutableSnapshot(x402PaymentRequirement(request, resource ?? challenge.realm, 2))
+  return immutableSnapshot(x402PaymentRequirement(parsed.data, resource ?? challenge.realm, 2))
+}
+
+/**
+ * The network a native method signs on. A method may name it several ways, and they must agree:
+ * policy and funders would otherwise see a different network than the one that is paid.
+ */
+function nativeNetwork(
+  method: string,
+  request: Readonly<Record<string, unknown>>,
+  methodDetails: Readonly<Record<string, unknown>> | undefined,
+): string {
+  const named = [
+    stringField(request, 'network'),
+    chainNetwork(request.chainId),
+    chainNetwork(methodDetails?.chainId),
+  ].filter((network) => network !== undefined)
+  const [network = networkFromId(method, methodDetails?.networkId) ?? `mpp:${method}`] = named
+  if (named.some((other) => other !== network))
+    throw invalidPayment('Mppx payment challenge names conflicting networks')
+  return parseNetwork(network)
+}
+
+function chainNetwork(chainId: unknown): string | undefined {
+  if (chainId === undefined) return undefined
+  if (!Number.isSafeInteger(chainId) || (chainId as number) <= 0)
+    throw invalidPayment('Payment chain ID must be a positive safe integer')
+  return `eip155:${chainId}`
+}
+
+function networkFromId(method: string, value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? `${method}:${value}` : undefined
 }
 
 function stringField(value: Readonly<Record<string, unknown>>, key: string): string | undefined {
@@ -208,14 +256,4 @@ function recordField(
 ): Readonly<Record<string, unknown>> | undefined {
   const field = value[key]
   return isRecord(field) ? field : undefined
-}
-
-function networkFromChainId(value: unknown): string | undefined {
-  if (typeof value === 'number' || typeof value === 'bigint') return `eip155:${value}`
-  if (typeof value === 'string' && /^\d+$/.test(value)) return `eip155:${value}`
-  return undefined
-}
-
-function networkFromId(method: string, value: unknown): string | undefined {
-  return typeof value === 'string' && value.length > 0 ? `${method}:${value}` : undefined
 }

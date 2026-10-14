@@ -9,9 +9,9 @@ import { usdc } from 'viem/tokens'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { tempoOusdToBaseUsdc } from '../../examples/tempo-base-relay.js'
 import { fundingState } from '../../test/fixtures/cross-chain.js'
+import { PaymentPolicyError } from '../core/errors.js'
 import type { CrossChainRequest } from '../interfaces/evm.js'
 import { tempoOusd } from '../presets.js'
-
 import { mppxFetch } from './mppx.js'
 
 const servers: Server[] = []
@@ -74,19 +74,29 @@ describe('Mppx live HTTP integration', () => {
       response.writeHead(402, { 'www-authenticate': Challenge.serialize(paymentChallenge) }).end()
     })
     const prepare = vi.fn(() => undefined)
+    const events: [string, string][] = []
     const fetch = mppxFetch({
       methods: [clientMethod('test')],
-      policy: { maxPayment: 100n },
+      policy: { maxPayment: [{ network: 'mpp:test', asset: 'OUSD', amount: 100n }] },
       funders: [{ name: 'tempo-ousd', prepare }],
+      onEvent(event) {
+        events.push([event.type, event.attemptId])
+      },
     })
 
-    const response = await fetch(`${origin}/weather`)
+    const response = await fetch.withAttempt('live-attempt')(`${origin}/weather`)
 
     expect(await response.text()).toBe('paid with OUSD')
     expect(requests).toBe(2)
     expect(prepare).toHaveBeenCalledWith(
       expect.objectContaining({ asset: 'OUSD', protocol: 'mpp' }),
-      expect.anything(),
+      expect.objectContaining({ attemptId: 'live-attempt' }),
+    )
+    await vi.waitFor(() =>
+      expect(events).toEqual([
+        ['payment.challenge', 'live-attempt'],
+        ['payment.ready', 'live-attempt'],
+      ]),
     )
   })
 
@@ -105,10 +115,12 @@ describe('Mppx live HTTP integration', () => {
     })
     const fetch = mppxFetch({
       methods: [clientMethod('test')],
-      policy: { maxPayment: 100n },
+      policy: { maxPayment: [{ network: 'mpp:test', asset: 'OUSD', amount: 100n }] },
     })
 
-    await expect(fetch(`${origin}/weather`)).rejects.toThrow('maxPayment')
+    await expect(fetch(`${origin}/weather`)).rejects.toStrictEqual(
+      new PaymentPolicyError('Payment exceeds maxPayment', { code: 'LIMIT_EXCEEDED' }),
+    )
     expect(requests).toBe(1)
   })
 
@@ -153,6 +165,7 @@ describe('Mppx live HTTP integration', () => {
     >(async (request) => {
       steps.push('relay')
       expect(request).toMatchObject({
+        id: 'live-attempt',
         from: { network: `eip155:${tempo.id}`, asset: ousd, account: payer },
         to: {
           network: `eip155:${base.id}`,
@@ -195,7 +208,7 @@ describe('Mppx live HTTP integration', () => {
     })
     const fetch = mppxFetch({
       methods: [clientMethod(X402.paymentMethod, () => steps.push('credential'))],
-      policy: { maxPayment: 100n },
+      policy: { maxPayment: [{ network: `eip155:${base.id}`, asset: baseUsdcc, amount: 100n }] },
       funders: [source],
       onEvent(event) {
         if (event.type === 'payment.challenge')
@@ -203,7 +216,7 @@ describe('Mppx live HTTP integration', () => {
       },
     })
 
-    const response = await fetch(`${origin}/tempo-ousd`)
+    const response = await fetch.withAttempt('live-attempt')(`${origin}/tempo-ousd`)
 
     expect(await response.text()).toBe('paid over x402')
     expect(requests).toBe(2)
