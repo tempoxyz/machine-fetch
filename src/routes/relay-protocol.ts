@@ -1,9 +1,9 @@
 import { FundingError } from '../core/errors.js'
 import { immutableSnapshot } from '../core/immutable.js'
+import { isRecord } from '../core/validate.js'
 import type { MaybePromise } from '../interfaces/common.js'
 import type {
   BoundedCrossChainQuote,
-  CrossChainQuoteBase,
   CrossChainRequest,
   CrossChainRoute,
 } from '../interfaces/cross-chain.js'
@@ -21,7 +21,7 @@ type RelayTx = Readonly<Record<string, unknown>> &
 /** One executable or checkable item in a Relay Protocol step. */
 type RelayItem = Readonly<Record<string, unknown>> &
   Readonly<{
-    check?: Readonly<{ endpoint?: string; method?: string }>
+    check?: Readonly<Record<string, unknown>> & Readonly<{ endpoint?: string; method?: string }>
     data?: RelayTx
     status?: string
   }>
@@ -36,22 +36,32 @@ type RelayStep = Readonly<Record<string, unknown>> &
     depositAddress?: string
   }>
 
-/** Relevant, validated fields plus provider-specific data from a Relay Protocol quote response. */
-export type RelayApiQuote = Readonly<Record<string, unknown>> &
+/** A source or destination amount in a Relay Protocol quote. */
+type RelayProtocolCurrencyAmount = Readonly<Record<string, unknown>> &
   Readonly<{
-    details?: Readonly<{
-      currencyIn?: RelayProtocolCurrencyAmount
-      currencyOut?: RelayProtocolCurrencyAmount
-      recipient?: string
-      sender?: string
-    }>
-    steps?: readonly RelayStep[]
+    /** Canonical decimal integer string in atomic units. */
+    amount: string
+    currency: Readonly<Record<string, unknown>> & Readonly<{ address: string; chainId: number }>
   }>
 
-type RelayProtocolCurrencyAmount = Readonly<{
-  amount?: string
-  currency?: Readonly<{ address?: string; chainId?: number }>
-}>
+/**
+ * A parsed Relay Protocol quote response. Typed fields are validated, and `details` matches the
+ * request; other provider-specific fields are untrusted.
+ */
+export type RelayApiQuote = Readonly<Record<string, unknown>> &
+  Readonly<{
+    details: Readonly<Record<string, unknown>> &
+      Readonly<{
+        currencyIn: RelayProtocolCurrencyAmount
+        currencyOut: RelayProtocolCurrencyAmount
+        recipient: string
+        sender: string
+      }>
+    steps: readonly RelayStep[]
+  }>
+
+/** Executable spending bounds; `submit` must enforce them against the signed wallet actions. */
+export type RelayProtocolLimits = Pick<BoundedCrossChainQuote, 'maxAmountIn' | 'fees' | 'expiresAt'>
 
 /** Provider endpoint and quote settings. */
 type RelayQuoteOptions = Readonly<{
@@ -70,49 +80,86 @@ export type RelayProtocolOptions = RelayQuoteOptions &
   Readonly<{
     /** Validate executable source debits, gas maxima, and quote validity before submission. */
     guarantees(
-      quote: RelayApiQuote,
-      request: CrossChainRequest,
-    ): MaybePromise<Pick<BoundedCrossChainQuote, 'maxAmountIn' | 'fees' | 'expiresAt'>>
-    submit(quote: RelayApiQuote, request: CrossChainRequest): MaybePromise<{ reference: string }>
+      input: Readonly<{ quote: RelayApiQuote; request: CrossChainRequest }>,
+    ): MaybePromise<RelayProtocolLimits>
+    /** Sign and submit the revalidated quote within the saved `limits`. */
+    submit(
+      input: Readonly<{
+        quote: RelayApiQuote
+        limits: RelayProtocolLimits
+        request: CrossChainRequest
+      }>,
+    ): MaybePromise<{ reference: string }>
     /** Recover via operation.quote.reference even when no submission reference was saved. */
     status: CrossChainRoute<BoundedCrossChainQuote>['status']
   }>
+
+type Parsed = Readonly<{ quote: RelayApiQuote; amountIn: bigint; reference: string }>
+
+/** Field types of Relay steps; nested objects describe records and one-element arrays lists. */
+type Shape = Readonly<{ [field: string]: 'string' | 'number' | Shape | readonly [Shape] }>
+
+const stepShape: Shape = {
+  id: 'string',
+  kind: 'string',
+  requestId: 'string',
+  depositAddress: 'string',
+  items: [
+    {
+      status: 'string',
+      check: { endpoint: 'string', method: 'string' },
+      data: { chainId: 'number', data: 'string', from: 'string', to: 'string', value: 'string' },
+    },
+  ],
+}
 
 /** Creates a resumable Relay route with application-supplied signing and status lookup. */
 export function relayProtocol(
   options: RelayProtocolOptions,
 ): CrossChainRoute<BoundedCrossChainQuote> {
+  if (
+    typeof options.guarantees !== 'function' ||
+    typeof options.submit !== 'function' ||
+    typeof options.status !== 'function'
+  )
+    throw new FundingError('Relay Protocol guarantees, submit, and status callbacks are required', {
+      code: 'INVALID_CONFIGURATION',
+    })
+  const guarantees = options.guarantees.bind(options)
+  const submit = options.submit.bind(options)
+  const quoteOptions: RelayQuoteOptions = Object.freeze({ ...options })
   return Object.freeze({
     name: options.name ?? 'relay-protocol',
     executionMode: 'bounded',
     async quote(request) {
-      const { amountIn, data, reference } = await fetchRelayQuote(options, request)
-      const { maxAmountIn, fees, expiresAt } = await options.guarantees(data, request)
+      const { quote, amountIn, reference } = await fetchRelayQuote(quoteOptions, request)
+      const limits = limitsOf(await guarantees({ quote, request }))
+      // The funder validates these bounds against the quote and policy before claiming.
       return immutableSnapshot({
         amountIn,
-        data,
+        data: quote,
         reference,
         amountOut: request.amountOut,
         minAmountOut: request.amountOut,
-        maxAmountIn,
-        fees,
-        expiresAt,
+        ...limits,
       })
     },
     async submit({ quote, request }) {
       request.signal.throwIfAborted()
-      const providerQuote = quote.data as RelayApiQuote
-      validateProviderQuote(providerQuote, request)
-      return options.submit(providerQuote, request)
+      const limits = limitsOf(quote)
+      const parsed = parseQuote(immutableSnapshot(quote.data), request)
+      if (parsed.amountIn > limits.maxAmountIn)
+        throw new FundingError('Relay Protocol quote exceeds its maximum input')
+      return submit({ quote: parsed.quote, limits, request })
     },
-    status: (operation, context) => options.status(operation, context),
+    status: options.status.bind(options),
   })
 }
 
 async function fetchRelayQuote(
   options: RelayQuoteOptions,
   request: CrossChainRequest,
-): Promise<CrossChainQuoteBase & Readonly<{ data: RelayApiQuote }>> {
+): Promise<Parsed> {
   const fetchQuote = options.fetch ?? globalThis.fetch
   const url = (options.url ?? 'https://api.relay.link').replace(/\/$/, '')
   const response = await fetchQuote(`${url}/quote/v2`, {
@@ -137,35 +184,95 @@ async function fetchRelayQuote(
   })
   if (!response.ok)
     throw new FundingError(`Relay Protocol quote request failed with HTTP ${response.status}`)
-  const providerQuote = immutableSnapshot((await response.json()) as RelayApiQuote)
-  const amountIn = validateProviderQuote(providerQuote, request)
-  const reference = providerQuote.steps?.find((step) => step.requestId)?.requestId
-  if (!reference) throw new FundingError('Relay Protocol quote has no request ID')
-  return Object.freeze({ amountIn, data: providerQuote, reference })
+  let body: unknown
+  try {
+    body = await response.json()
+  } catch (cause) {
+    throw new FundingError('Relay Protocol quote response is not JSON', { cause })
+  }
+  return parseQuote(immutableSnapshot(body), request)
 }
 
-function validateProviderQuote(quote: RelayApiQuote, request: CrossChainRequest): bigint {
-  const input = quote.details?.currencyIn
-  const output = quote.details?.currencyOut
-  if (!input?.currency || !output?.currency)
+/**
+ * Strictly parses an untrusted provider quote against the request it must fulfil. Every typed field
+ * is checked before use, so malformed data fails with FundingError rather than a TypeError.
+ */
+function parseQuote(value: unknown, request: CrossChainRequest): Parsed {
+  if (!isRecord(value)) throw new FundingError('Relay Protocol quote must be an object')
+  const details = isRecord(value.details) ? value.details : {}
+  const { currencyIn: input, currencyOut: output, sender, recipient } = details
+  if (
+    !isRecord(input) ||
+    !isRecord(output) ||
+    !isRecord(input.currency) ||
+    !isRecord(output.currency)
+  )
     throw new FundingError('Relay Protocol quote is missing currency details')
   if (
     input.currency.chainId !== request.from.chainId ||
-    input.currency.address?.toLowerCase() !== request.from.asset.toLowerCase()
+    !sameAddress(input.currency.address, request.from.asset)
   )
     throw new FundingError('Relay Protocol quote changed the source asset')
   if (
     output.currency.chainId !== request.to.chainId ||
-    output.currency.address?.toLowerCase() !== request.to.asset.toLowerCase()
+    !sameAddress(output.currency.address, request.to.asset)
   )
     throw new FundingError('Relay Protocol quote changed the destination asset')
-  if (quote.details?.sender?.toLowerCase() !== request.from.account.toLowerCase())
+  if (!sameAddress(sender, request.from.account))
     throw new FundingError('Relay Protocol quote changed the source account')
-  if (quote.details?.recipient?.toLowerCase() !== request.to.account.toLowerCase())
+  if (!sameAddress(recipient, request.to.account))
     throw new FundingError('Relay Protocol quote changed the destination account')
   if (output.amount !== request.amountOut.toString())
     throw new FundingError('Relay Protocol quote changed the exact output amount')
-  if (!input.amount || !/^\d+$/.test(input.amount) || BigInt(input.amount) <= 0n)
+  if (typeof input.amount !== 'string' || !/^[1-9]\d*$/.test(input.amount))
     throw new FundingError('Relay Protocol quote has an invalid input amount')
-  return BigInt(input.amount)
+  if (!conforms(value, { steps: [stepShape] }))
+    throw new FundingError('Relay Protocol quote has malformed steps')
+  const steps = value.steps as readonly RelayStep[] | undefined
+  const reference = steps?.find((step) => step.requestId)?.requestId
+  if (!reference) throw new FundingError('Relay Protocol quote has no request ID')
+  return Object.freeze({
+    quote: value as RelayApiQuote,
+    amountIn: BigInt(input.amount),
+    reference,
+  })
+}
+
+/** Spending bounds with the types execution relies on; fee details are validated by the funder. */
+function limitsOf(value: unknown): RelayProtocolLimits {
+  if (
+    !isRecord(value) ||
+    typeof value.maxAmountIn !== 'bigint' ||
+    !Array.isArray(value.fees) ||
+    !Number.isSafeInteger(value.expiresAt)
+  )
+    throw new FundingError('Relay Protocol spending limits are invalid')
+  return Object.freeze({
+    maxAmountIn: value.maxAmountIn,
+    fees: value.fees,
+    expiresAt: value.expiresAt as number,
+  })
+}
+
+/** Whether every present field of `value` has the type its shape declares. */
+function conforms(value: unknown, shape: Shape): boolean {
+  return (
+    isRecord(value) &&
+    Object.entries(shape).every(([field, expected]) => {
+      const actual = value[field]
+      if (actual === undefined) return true
+      if (typeof expected === 'string') return typeof actual === expected
+      if (isList(expected))
+        return Array.isArray(actual) && actual.every((item) => conforms(item, expected[0]))
+      return conforms(actual, expected)
+    })
+  )
+}
+
+function isList(shape: Shape | readonly [Shape]): shape is readonly [Shape] {
+  return Array.isArray(shape)
+}
+
+function sameAddress(value: unknown, expected: string): boolean {
+  return typeof value === 'string' && value.toLowerCase() === expected.toLowerCase()
 }
