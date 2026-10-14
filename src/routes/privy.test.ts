@@ -2,7 +2,8 @@ import fc from 'fast-check'
 import type { Address } from 'viem'
 import { defineToken } from 'viem/tokens'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { FundingError, FundingRecoveryError } from '../core/errors.js'
+import { FundingError, FundingRecoveryError, NoRouteError } from '../core/errors.js'
+import { crossChainFund } from '../funders/cross-chain.js'
 import { evmFund } from '../funders/evm.js'
 import type {
   CrossChainOperation,
@@ -15,6 +16,7 @@ import type {
 import type { FundContext } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
 import { baseUsdc, tempoOusd } from '../presets.js'
+import { memoryStore } from '../stores/memory.js'
 import {
   type PrivyAction,
   type PrivyClient,
@@ -1048,5 +1050,73 @@ describe('privyRoute', () => {
       ),
       { numRuns: 200 },
     )
+  })
+})
+
+describe('privyRoute with crossChainFund', () => {
+  test('funds under the attempt ID, persists the action ID, and reports actual spend', async () => {
+    const request = relayRequest()
+    const { from, to } = request
+    let balance = 0n
+    const privy = mockPrivy({
+      quote: relayQuote(request, { expires_at: Math.floor(Date.now() / 1_000) + 60 }),
+    })
+    privy.get.mockImplementation(async () => {
+      balance = 100n
+      return relayAction(request)
+    })
+    const operations = memoryStore()
+    const options = {
+      from,
+      to,
+      routes: [privyRoute({ client: privy.client, wallet })],
+      balance: () => balance,
+      pollIntervalMs: 1,
+    }
+    const requirement: PaymentRequirement = {
+      protocol: 'x402',
+      method: 'exact',
+      intent: 'charge',
+      network: to.network,
+      asset: to.asset,
+      amount: 100n,
+    }
+
+    await expect(
+      crossChainFund({ ...options, operations }).prepare(requirement, {
+        attemptId,
+        policy,
+        signal,
+      }),
+    ).resolves.toStrictEqual({
+      funding: {
+        status: 'acquired',
+        route: 'privy',
+        input: { network: from.network, asset: from.asset, quotedAmount: 50n, amount: 52n },
+        output: { network: to.network, asset: to.asset, amount: 100n },
+        reference: 'action-id',
+      },
+    })
+    expect((await operations.get(attemptId))?.reference).toBe('action-id')
+    expect(privy.execute).toHaveBeenCalledExactlyOnceWith(
+      wallet.id,
+      expect.objectContaining({ idempotency_key: attemptId }),
+    )
+
+    // Provider-managed routes cannot bound the debit, so a spending cap makes them ineligible.
+    await expect(
+      crossChainFund({ ...options, balance: () => 0n, operations: memoryStore() }).prepare(
+        requirement,
+        {
+          attemptId: 'capped-attempt',
+          signal,
+          policy: {
+            ...policy,
+            maxFundingSpend: [{ network: from.network, asset: from.asset, amount: 1_000n }],
+          },
+        },
+      ),
+    ).rejects.toBeInstanceOf(NoRouteError)
+    expect(privy.execute).toHaveBeenCalledOnce()
   })
 })
