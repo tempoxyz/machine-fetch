@@ -1,7 +1,7 @@
 import fc from 'fast-check'
 import type { Address } from 'viem'
 import { expect, test } from 'vitest'
-import { FundingError } from '../core/errors.js'
+import { FundingError, FundingRecoveryError } from '../core/errors.js'
 import { resolvePolicy } from '../core/policy.js'
 import type {
   BoundedCrossChainQuote,
@@ -10,7 +10,7 @@ import type {
 } from '../interfaces/cross-chain.js'
 import { baseUsdc, tempoOusd } from '../presets.js'
 import { memoryStore } from '../stores/memory.js'
-import { CrossChainRecoveryError, crossChainFund } from './cross-chain.js'
+import { crossChainFund } from './cross-chain.js'
 
 const account: Address = '0x0000000000000000000000000000000000000001'
 const from = { ...tempoOusd(account), asset: '0x0000000000000000000000000000000000000002' as const }
@@ -88,7 +88,6 @@ function world(scheduler: fc.Scheduler, faults: readonly boolean[]) {
         ],
         balance: () => step('balance', () => (submissions ? 100n : 0n)),
         operations: store,
-        operationId: () => 'operation',
       })
     },
   }
@@ -114,7 +113,7 @@ test('concurrent workers under arbitrary interleavings, faults, and cancellation
                   .then(() => controller.abort(new Error('cancelled')))
               return shared
                 .worker(() => submitted.add(worker))
-                .prepare(requirement, { policy, signal: controller.signal })
+                .prepare(requirement, { attemptId: 'operation', policy, signal: controller.signal })
             }),
           ),
         )
@@ -124,8 +123,13 @@ test('concurrent workers under arbitrary interleavings, faults, and cancellation
         outcomes.forEach((outcome, worker) => {
           if (outcome.status === 'fulfilled') expect(shared.submissions()).toBe(1)
           // Only an error that demands reconciliation may follow this worker's own submission.
-          else if (!(outcome.reason instanceof CrossChainRecoveryError))
-            expect(submitted.has(worker)).toBe(false)
+          else if (outcome.reason instanceof FundingRecoveryError)
+            expect(outcome.reason).toMatchObject({
+              code: 'RECOVERY_REQUIRED',
+              operationId: 'operation',
+              reference: expect.toBeOneOf([undefined, 'transfer']),
+            })
+          else expect(submitted.has(worker)).toBe(false)
         })
         const saved = await shared.backing.get('operation')
         if (shared.submissions()) expect(saved).toBeDefined()
@@ -144,13 +148,15 @@ test('concurrent workers under arbitrary interleavings, faults, and cancellation
           ],
           balance: () => (shared.submissions() ? 100n : 0n),
           operations: shared.backing,
-          operationId: () => 'operation',
         }).recover('operation')
         if (!saved)
           await expect(recovery).rejects.toThrow(new FundingError('Unknown funding operation'))
         else if (shared.submissions())
-          await expect(recovery).resolves.toMatchObject({ status: 'acquired', amountOut: 100n })
-        else await expect(recovery).rejects.toBeInstanceOf(CrossChainRecoveryError)
+          await expect(recovery).resolves.toMatchObject({
+            status: 'acquired',
+            output: { amount: 100n },
+          })
+        else await expect(recovery).rejects.toBeInstanceOf(FundingRecoveryError)
       },
     ),
     { numRuns: 300 },

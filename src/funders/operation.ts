@@ -1,30 +1,20 @@
-import { FundingError } from '../core/errors.js'
+import { FundingError, FundingRecoveryError } from '../core/errors.js'
 import { immutableSnapshot } from '../core/immutable.js'
 import { nowSeconds, sleep } from '../core/time.js'
+import { isRecord } from '../core/validate.js'
 import type {
   CrossChainOperation,
   CrossChainOperationStore,
   CrossChainRoute,
 } from '../interfaces/cross-chain.js'
 
-/** Relay submission may have moved funds and must be reconciled before retrying. */
-export class CrossChainRecoveryError extends FundingError {
-  override readonly name: string = 'CrossChainRecoveryError'
-  /** Identity of the ambiguous funding operation; reconcile it before submitting another. */
-  readonly operationId: string
-
-  constructor(operationId: string, options: Readonly<{ cause?: unknown; message?: string }> = {}) {
-    super(
-      options.message ??
-        `Cross-chain state is ambiguous; reconcile operation ${operationId} before retrying`,
-      { cause: options.cause },
-    )
-    this.operationId = operationId
-  }
-}
-
 /** Terminal provider completion of a settled operation. */
-export type Settlement = Readonly<{ reference: string; amountIn?: bigint; amountOut?: bigint }>
+export type Settlement = Readonly<{
+  /** Provider submission reference, when one was returned now or saved earlier. */
+  reference?: string
+  /** Actual source spend, when the provider reports it. */
+  amountIn?: bigint
+}>
 
 /**
  * Submits only a newly claimed operation, then waits for provider completion. A claimed operation
@@ -43,6 +33,7 @@ export async function settleOperation(
 ): Promise<Settlement> {
   let operation = immutableSnapshot(options.operation)
   const { route, store, signal } = options
+  let reference = operation.reference
   if (options.submit) {
     // Checked synchronously before submit, so no await can let the quote expire in between.
     const failure = unsubmittable(operation, signal)
@@ -51,30 +42,44 @@ export async function settleOperation(
   try {
     if (options.submit) {
       const request = Object.freeze({ ...operation.request, signal })
-      const result = await route.submit({ quote: operation.quote, request })
-      if (!result.reference.trim())
+      const result: unknown = await route.submit({ quote: operation.quote, request })
+      const submitted = isRecord(result) ? result.reference : undefined
+      if (typeof submitted !== 'string' || !submitted.trim())
         throw new FundingError('Cross-chain submission has no reference')
+      reference = submitted
       // Persist even if cancellation arrived while the provider accepted the transfer.
-      await store.setReference(operation.id, result.reference)
-      operation = immutableSnapshot({ ...operation, reference: result.reference })
+      await store.setReference(operation.id, submitted)
+      operation = immutableSnapshot({ ...operation, reference: submitted })
     }
     while (true) {
       signal.throwIfAborted()
       const result = await route.status(operation, { signal })
       signal.throwIfAborted()
       if (result.status === 'completed')
-        return {
-          reference: operation.reference ?? operation.id,
-          ...(result.amountIn !== undefined ? { amountIn: result.amountIn } : {}),
-          ...(result.amountOut !== undefined ? { amountOut: result.amountOut } : {}),
-        }
+        return Object.freeze({
+          ...(reference === undefined ? {} : { reference }),
+          ...(typeof result.amountIn === 'bigint' ? { amountIn: result.amountIn } : {}),
+        })
       if (result.status !== 'pending')
         throw new FundingError(`Cross-chain operation requires reconciliation: ${result.status}`)
       await sleep(options.pollIntervalMs, signal)
     }
   } catch (cause) {
-    throw new CrossChainRecoveryError(operation.id, { cause })
+    throw recoveryError(operation.id, reference, { cause })
   }
+}
+
+/** Funds may have moved for an operation; carries its provider reference when one is known. */
+export function recoveryError(
+  operationId: string,
+  reference: string | undefined,
+  options: Readonly<{ cause?: unknown; message?: string }> = {},
+): FundingRecoveryError {
+  return new FundingRecoveryError(
+    operationId,
+    // Stryker disable next-line ConditionalExpression: an explicit undefined reference is stored exactly like an omitted one
+    reference === undefined ? options : { ...options, reference },
+  )
 }
 
 /** Why a claimed operation must not be submitted now, if anything. */
@@ -94,11 +99,11 @@ async function releaseUnsubmitted(
   store: CrossChainOperationStore,
   failure: Readonly<{ reason: unknown }>,
 ): Promise<never> {
-  if (!store.release) throw new CrossChainRecoveryError(operation.id, { cause: failure.reason })
+  if (!store.release) throw new FundingRecoveryError(operation.id, { cause: failure.reason })
   try {
     await store.release(operation.id)
   } catch (cause) {
-    throw new CrossChainRecoveryError(operation.id, { cause })
+    throw new FundingRecoveryError(operation.id, { cause })
   }
   throw failure.reason
 }
