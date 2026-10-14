@@ -73,6 +73,15 @@ test('corruption and filesystem errors are not treated as absent state', async (
     cause: expect.any(SyntaxError),
   })
   expect(await store.claim(operation)).toBe(false)
+  const { quote: _quote, ...incomplete } = operation
+  fs.writeFileSync(join(path, record), serialize(incomplete as typeof operation))
+  await expect(store.get(operation.id)).rejects.toStrictEqual(
+    new OperationStoreError('Invalid operation record'),
+  )
+  await expect(store.setReference(operation.id, 'tx')).rejects.toStrictEqual(
+    new OperationStoreError('Invalid operation record'),
+  )
+  expect(await store.claim(operation)).toBe(false)
   fs.unlinkSync(join(path, record))
   fs.mkdirSync(join(path, record))
   await expect(store.get(operation.id)).rejects.toThrow(OperationStoreError)

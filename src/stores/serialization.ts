@@ -1,4 +1,5 @@
 import { OperationStoreError } from '../core/errors.js'
+import { isEvmAddress, isRecord, isTokenDecimals } from '../core/validate.js'
 import type { CrossChainOperation, CrossChainOperationStore } from '../interfaces/cross-chain.js'
 
 const prefix = '~machine-fetch:'
@@ -20,9 +21,9 @@ export function serialize(operation: CrossChainOperation): string {
   })
 }
 
-/** Corrupt or incompatible records fail closed instead of appearing absent. */
+/** Corrupt, incompatible, or incomplete records fail closed instead of appearing absent. */
 export function deserialize(serialized: string, id: string): CrossChainOperation {
-  let record: { version?: unknown; operation?: CrossChainOperation } | null
+  let record: unknown
   try {
     record = JSON.parse(serialized, (_key, value) => {
       if (typeof value !== 'string') return value
@@ -34,7 +35,7 @@ export function deserialize(serialized: string, id: string): CrossChainOperation
   } catch (cause) {
     throw new OperationStoreError('Invalid operation record', { cause })
   }
-  if (record?.version !== 1 || record.operation?.id !== id)
+  if (!isRecord(record) || record.version !== 1 || !isOperation(record.operation, id))
     throw new OperationStoreError('Invalid operation record')
   return record.operation
 }
@@ -79,4 +80,77 @@ export function guardStore(store: Required<CrossChainOperationStore>): CrossChai
     setReference: guarded(store.setReference),
     release: guarded(store.release),
   })
+}
+
+/** Whether a parsed record has the complete operation schema for `id`. */
+function isOperation(value: unknown, id: string): value is CrossChainOperation {
+  return (
+    isRecord(value) &&
+    value.id === id &&
+    isText(id) &&
+    isText(value.route) &&
+    isText(value.requirementKey) &&
+    isRequest(value.request, id) &&
+    isQuote(value.quote) &&
+    (value.reference === undefined || isReference(value.reference))
+  )
+}
+
+function isRequest(value: unknown, id: string): boolean {
+  return (
+    isRecord(value) &&
+    value.id === id &&
+    typeof value.amountOut === 'bigint' &&
+    Number.isSafeInteger(value.deadline) &&
+    Number.isInteger(value.maxSlippageBps) &&
+    isAccount(value.from) &&
+    isAccount(value.to)
+  )
+}
+
+function isAccount(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.account === 'string' &&
+    isEvmAddress(value.account) &&
+    typeof value.asset === 'string' &&
+    isEvmAddress(value.asset) &&
+    Number.isSafeInteger(value.chainId) &&
+    (value.chainId as number) > 0 &&
+    value.network === `eip155:${value.chainId}` &&
+    isText(value.currency) &&
+    isTokenDecimals(value.decimals as number)
+  )
+}
+
+function isQuote(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.amountIn === 'bigint' &&
+    isText(value.reference) &&
+    Number.isSafeInteger(value.expiresAt) &&
+    typeof value.amountOut === 'bigint' &&
+    typeof value.minAmountOut === 'bigint' &&
+    (value.maxAmountIn === undefined || typeof value.maxAmountIn === 'bigint') &&
+    (value.fees === undefined || (Array.isArray(value.fees) && value.fees.every(isFee)))
+  )
+}
+
+function isFee(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    isText(value.network) &&
+    isText(value.asset) &&
+    typeof value.amount === 'bigint' &&
+    (value.kind === 'provider' || value.kind === 'gas') &&
+    typeof value.includedInAmountIn === 'boolean'
+  )
+}
+
+function isReference(value: unknown): boolean {
+  return typeof value === 'string' && value.trim() !== '' && !value.includes('\u0000')
+}
+
+function isText(value: unknown): value is string {
+  return typeof value === 'string' && value !== ''
 }

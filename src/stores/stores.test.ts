@@ -5,7 +5,7 @@ import fc from 'fast-check'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { browserStorage, storedOperation as operation } from '../../test/fixtures/store.js'
 import { OperationStoreError } from '../core/errors.js'
-import type { CrossChainOperation } from '../interfaces/cross-chain.js'
+import type { BoundedCrossChainQuote, CrossChainOperation } from '../interfaces/cross-chain.js'
 import { fileStore } from './file.js'
 import { localStorageStore } from './local-storage.js'
 import { memoryStore } from './memory.js'
@@ -160,43 +160,223 @@ test('browser storage failures stop claims and preserve existing state on refere
   expect(await store.get(operation.id)).toEqual(operation)
 })
 
-test('browser corruption is never interpreted as a missing record', async () => {
-  const options = browserStorage()
-  options.values.set(JSON.stringify(['machine-fetch:operations', operation.id]), '{broken')
-  const store = localStorageStore(options)
-  await expect(store.get(operation.id)).rejects.toMatchObject({
-    name: 'OperationStoreError',
-    cause: expect.any(SyntaxError),
-  })
-  expect(await store.claim(operation)).toBe(false)
-  await expect(store.setReference(operation.id, 'tx')).rejects.toThrow()
+const invalidRecord = new OperationStoreError('Invalid operation record')
+const thrown = (work: () => unknown) => {
+  try {
+    work()
+  } catch (error) {
+    return error
+  }
+  throw new Error('Expected a synchronous failure')
+}
+
+/** Copies the fixture and replaces one nested field; `undefined` deletes it. */
+function corrupt(path: readonly (string | number)[], value: unknown): string {
+  const copy = structuredClone(operation) as unknown as Record<string | number, unknown>
+  let parent = copy
+  for (const key of path.slice(0, -1)) parent = parent[key] as Record<string | number, unknown>
+  const last = path.at(-1) as string | number
+  if (value === undefined) delete parent[last]
+  else parent[last] = value
+  return serialize(copy as unknown as CrossChainOperation)
+}
+
+const address = operation.request.from.account
+/** Accounts differing from a valid one in the given fields; `undefined` deletes a field. */
+const corruptAccount = (side: 'from' | 'to') =>
+  [
+    { account: 'invalid' },
+    { account: 1 },
+    { account: [address] },
+    { asset: '0x1' },
+    { asset: [address] },
+    ...[0, -1, 1.5, 2 ** 53].map((chainId) => ({ chainId, network: `eip155:${chainId}` })),
+    { chainId: String(operation.request[side].chainId) },
+    { network: 'eip155:1' },
+    { network: undefined },
+    { currency: '' },
+    { currency: 1 },
+    { decimals: 256 },
+    { decimals: '6' },
+    { decimals: undefined },
+  ].map((changes) => ({
+    path: ['request', side],
+    value: Object.fromEntries(
+      Object.entries({ ...operation.request[side], ...changes }).filter(
+        ([, value]) => value !== undefined,
+      ),
+    ),
+  }))
+const fee = (field: string, value: unknown) => ({
+  path: ['quote', 'fees'],
+  value: [
+    {
+      network: 'eip155:4217',
+      asset: address,
+      amount: 1n,
+      kind: 'gas',
+      includedInAmountIn: false,
+      [field]: value,
+    },
+  ],
+})
+
+test.each<{ path: readonly (string | number)[]; value: unknown }>([
+  { path: ['id'], value: 'other' },
+  { path: ['id'], value: 1 },
+  ...[undefined, '', 1].flatMap((value) => [
+    { path: ['route'], value },
+    { path: ['requirementKey'], value },
+  ]),
+  ...[undefined, null, [], 'request'].map((value) => ({ path: ['request'], value })),
+  { path: ['request', 'id'], value: 'other' },
+  { path: ['request', 'id'], value: undefined },
+  ...[undefined, 100, '100'].map((value) => ({ path: ['request', 'amountOut'], value })),
+  ...[undefined, 1.5, '2000000000', 2 ** 53].map((value) => ({
+    path: ['request', 'deadline'],
+    value,
+  })),
+  ...[undefined, 1.5, '50'].map((value) => ({ path: ['request', 'maxSlippageBps'], value })),
+  ...[undefined, null].flatMap((value) => [
+    { path: ['request', 'from'], value },
+    { path: ['request', 'to'], value },
+  ]),
+  ...corruptAccount('from'),
+  ...corruptAccount('to'),
+  ...[undefined, null, [], 'quote'].map((value) => ({ path: ['quote'], value })),
+  ...[undefined, 101].map((value) => ({ path: ['quote', 'amountIn'], value })),
+  ...[undefined, '', 1].map((value) => ({ path: ['quote', 'reference'], value })),
+  ...[undefined, 1.5, '2000000000', 2 ** 53].map((value) => ({
+    path: ['quote', 'expiresAt'],
+    value,
+  })),
+  ...[undefined, 100].flatMap((value) => [
+    { path: ['quote', 'amountOut'], value },
+    { path: ['quote', 'minAmountOut'], value },
+  ]),
+  { path: ['quote', 'maxAmountIn'], value: 101 },
+  ...[null, 'none', { length: 0 }, [null]].map((value) => ({ path: ['quote', 'fees'], value })),
+  fee('network', ''),
+  fee('network', 1),
+  fee('asset', ''),
+  fee('asset', undefined),
+  fee('amount', 1),
+  fee('kind', 'bridge'),
+  fee('includedInAmountIn', 'false'),
+  ...['', ' ', 'tx\u0000', 1, null].map((value) => ({ path: ['reference'], value })),
+])('rejects a corrupt operation record with $path set to $value', ({ path, value }) => {
+  expect(thrown(() => deserialize(corrupt(path, value), operation.id))).toStrictEqual(invalidRecord)
 })
 
 test.each([
   'null',
+  '[]',
+  '"operation"',
   '{}',
+  '[1,{}]',
   '{"version":2}',
+  '{"version":"1"}',
   '{"version":1}',
   '{"version":1,"operation":null}',
+  '{"version":1,"operation":[]}',
   '{"version":1,"operation":{"id":"other"}}',
-])('rejects incompatible persisted records: %s', (value) => {
-  expect(() => deserialize(value, operation.id)).toThrow(
-    new OperationStoreError('Invalid operation record'),
+  serialize(operation).replace('"version":1', '"version":2'),
+])('rejects an incompatible record: %s', (value) => {
+  expect(thrown(() => deserialize(value, operation.id))).toStrictEqual(invalidRecord)
+})
+
+test.each([
+  { name: 'malformed JSON', value: '{broken' },
+  {
+    name: 'a malformed bigint tag',
+    value: serialize(operation).replace('~machine-fetch:bigint:100', '~machine-fetch:bigint:1x'),
+  },
+])('rejects $name, preserving the parse failure', ({ value }) => {
+  const error = thrown(() => deserialize(value, operation.id))
+  expect(error).toStrictEqual(
+    new OperationStoreError('Invalid operation record', { cause: (error as Error).cause }),
   )
+  expect((error as Error).cause).toBeInstanceOf(SyntaxError)
+})
+
+test('rejects every record for an empty ID', () => {
+  const empty = { ...operation, id: '', request: { ...operation.request, id: '' } }
+  expect(thrown(() => deserialize(serialize(empty), ''))).toStrictEqual(invalidRecord)
+})
+
+test.each<{ name: string; changes: Readonly<Record<string, unknown>> }>([
+  { name: 'a bounded quote', changes: {} },
+  {
+    name: 'an estimate without bounds',
+    changes: {
+      quote: { ...operation.quote, maxAmountIn: undefined, fees: undefined },
+    },
+  },
+  {
+    name: 'itemized fees of each kind',
+    changes: {
+      quote: {
+        ...operation.quote,
+        fees: (['provider', 'gas'] as const).map((kind) => ({
+          network: 'eip155:4217',
+          asset: address,
+          amount: 0n,
+          kind,
+          includedInAmountIn: kind === 'provider',
+        })),
+      },
+    },
+  },
+  { name: 'a submission reference', changes: { reference: 'released' } },
+  { name: 'unknown fields', changes: { extension: { nested: 1n } } },
+])('accepts a complete operation record with $name', ({ changes }) => {
+  const expected = { ...operation, ...changes } as CrossChainOperation
+  expect(deserialize(serialize(expected), operation.id)).toEqual(expected)
 })
 
 test('reads and writes the versioned, tagged record format', () => {
-  const tagged = {
-    id: 'operation',
-    amount: -5n,
-    tag: '~machine-fetch:bigint:5',
-    text: 'bigint:5',
-  } as unknown as CrossChainOperation
-  const record =
-    '{"version":1,"operation":{"id":"operation","amount":"~machine-fetch:bigint:-5",' +
-    '"tag":"~machine-fetch:string:~machine-fetch:bigint:5","text":"bigint:5"}}'
-  expect(serialize(tagged)).toBe(record)
-  expect(deserialize(record, 'operation')).toStrictEqual(tagged)
+  const tagged: CrossChainOperation = {
+    ...operation,
+    quote: {
+      ...operation.quote,
+      data: { amount: -5n, tag: '~machine-fetch:bigint:5', text: 'bigint:5' },
+    },
+  }
+  const record = JSON.parse(serialize(tagged))
+  expect(record).toMatchObject({
+    version: 1,
+    operation: {
+      request: { amountOut: '~machine-fetch:bigint:100' },
+      quote: {
+        amountIn: '~machine-fetch:bigint:101',
+        data: {
+          amount: '~machine-fetch:bigint:-5',
+          tag: '~machine-fetch:string:~machine-fetch:bigint:5',
+          text: 'bigint:5',
+        },
+      },
+    },
+  })
+  expect(deserialize(serialize(tagged), tagged.id)).toStrictEqual(tagged)
+})
+
+test.each([
+  { name: 'malformed JSON', value: '{broken', cause: expect.any(SyntaxError) },
+  {
+    name: 'an incomplete operation',
+    value: corrupt(['quote', 'amountIn'], undefined),
+    cause: undefined,
+  },
+])('browser $name is never interpreted as a missing record', async ({ value, cause }) => {
+  const options = browserStorage()
+  options.values.set(JSON.stringify(['machine-fetch:operations', operation.id]), value)
+  const store = localStorageStore(options)
+  const failure = { ...invalidRecord, message: invalidRecord.message, cause }
+  await expect(store.get(operation.id)).rejects.toMatchObject(failure)
+  await expect(store.get(operation.id)).rejects.toBeInstanceOf(OperationStoreError)
+  expect(await store.claim(operation)).toBe(false)
+  await expect(store.setReference(operation.id, 'tx')).rejects.toMatchObject(failure)
+  await expect(store.release?.(operation.id)).rejects.toMatchObject(failure)
 })
 
 const prefix = '~machine-fetch:'
@@ -223,28 +403,74 @@ const { data } = fc.letrec<{ data: unknown }>((tie) => ({
     fc.dictionary(text, tie('data'), { maxKeys: 4, noNullPrototype: true }),
   ),
 }))
+const nonEmpty = text.filter((value) => value !== '')
+const reference = text.filter((value) => value.trim() !== '' && !value.includes('\u0000'))
+const fees = fc.array(
+  fc.record(
+    {
+      network: nonEmpty,
+      asset: nonEmpty,
+      amount: fc.bigInt(),
+      kind: fc.constantFrom('provider' as const, 'gas' as const),
+      includedInAmountIn: fc.boolean(),
+    },
+    { noNullPrototype: true },
+  ),
+  { maxLength: 3 },
+)
+/** Valid operations varying every persisted field the schema constrains. */
 const operations = fc
-  .record({ id: text, reference: fc.option(text, { nil: undefined }), amountIn: fc.bigInt(), data })
-  .map(
-    ({ id, reference, amountIn, data }): CrossChainOperation => ({
-      ...operation,
-      id,
-      request: { ...operation.request, id },
-      quote: { ...operation.quote, amountIn, data },
-      ...(reference === undefined ? {} : { reference }),
+  .record({
+    id: nonEmpty,
+    route: nonEmpty,
+    requirementKey: nonEmpty,
+    reference: fc.option(reference, { nil: undefined }),
+    amountOut: fc.bigInt(),
+    deadline: fc.maxSafeInteger(),
+    maxSlippageBps: fc.integer(),
+    amountIn: fc.bigInt(),
+    quoteReference: nonEmpty,
+    expiresAt: fc.maxSafeInteger(),
+    bounds: fc.option(fc.record({ maxAmountIn: fc.bigInt(), fees }, { noNullPrototype: true }), {
+      nil: undefined,
     }),
+    data,
+  })
+  .map(
+    ({ id, reference, amountOut, deadline, maxSlippageBps, quoteReference, bounds, ...rest }) => {
+      const {
+        maxAmountIn: _max,
+        fees: _fees,
+        ...estimate
+      } = operation.quote as BoundedCrossChainQuote
+      return {
+        id,
+        route: rest.route,
+        requirementKey: rest.requirementKey,
+        request: { ...operation.request, id, amountOut, deadline, maxSlippageBps },
+        quote: {
+          ...estimate,
+          amountIn: rest.amountIn,
+          reference: quoteReference,
+          expiresAt: rest.expiresAt,
+          data: rest.data,
+          ...bounds,
+        },
+        ...(reference === undefined ? {} : { reference }),
+      } as CrossChainOperation
+    },
   )
 
-test('round-trips every JSON-compatible operation', () => {
+test('round-trips every valid operation', () => {
   fc.assert(
     fc.property(operations, (generated) => {
       expect(deserialize(serialize(generated), generated.id)).toStrictEqual(generated)
     }),
-    { numRuns: 200 },
+    { numRuns: 300 },
   )
 })
 
-test('either returns or throws OperationStoreError for arbitrary records', () => {
+test('either returns a complete operation or throws OperationStoreError for arbitrary records', () => {
   const records = fc.oneof(
     fc.string(),
     fc.jsonValue().map((value) => JSON.stringify(value)),
@@ -259,18 +485,23 @@ test('either returns or throws OperationStoreError for arbitrary records', () =>
   )
   fc.assert(
     fc.property(records, (record) => {
+      let parsed: CrossChainOperation
       try {
-        deserialize(record, operation.id)
+        parsed = deserialize(record, operation.id)
       } catch (error) {
         expect(error).toBeInstanceOf(OperationStoreError)
+        return
       }
+      expect(parsed.id).toBe(operation.id)
+      // Serialization of a parsed record is stable, so a loaded operation can be saved again.
+      expect(serialize(deserialize(serialize(parsed), operation.id))).toBe(serialize(parsed))
     }),
-    { numRuns: 200 },
+    { numRuns: 300 },
   )
 })
 
 test.each([() => undefined, Symbol('opaque')])('rejects nonserializable provider data', (data) => {
   expect(() => serialize({ ...operation, quote: { ...operation.quote, data } })).toThrow(
-    'JSON serializable',
+    new OperationStoreError('Operation data must be JSON serializable'),
   )
 })
