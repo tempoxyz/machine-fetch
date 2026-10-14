@@ -9,7 +9,7 @@ export function untilDeadline(deadline: number): number {
 }
 
 /** Stands in for an omitted signal, so cancellation paths need no undefined checks. */
-const neverAborted = new AbortController().signal
+export const neverAborted: AbortSignal = new AbortController().signal
 
 /** Resolves after a delay, or rejects with the signal's reason when it aborts first. */
 export function sleep(milliseconds: number, signal = neverAborted): Promise<void> {

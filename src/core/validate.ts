@@ -8,9 +8,34 @@ export function isTokenDecimals(value: number): boolean {
   return Number.isSafeInteger(value) && value >= 0 && value <= maxTokenDecimals
 }
 
-/** Whether a value is a 20-byte hex EVM address, ignoring checksum case. */
+/** Whether a value is a 0x-prefixed 20-byte hex EVM address, ignoring checksum case. */
 export function isEvmAddress(value: string): boolean {
-  return /^0x[\da-f]{40}$/i.test(value)
+  return /^0x[\da-fA-F]{40}$/.test(value)
+}
+
+/** Whether a network is a canonical CAIP-2 EVM chain, `eip155:<chainId>` without leading zeros. */
+export function isEvmNetwork(network: string): network is `eip155:${number}` {
+  return /^eip155:[1-9]\d*$/.test(network)
+}
+
+/**
+ * Comparable form of an asset or account identifier on a network. EVM addresses on EVM networks
+ * compare case-insensitively; every other identifier must match exactly.
+ */
+export function canonicalIdentifier<identifier extends string | undefined>(
+  network: string,
+  identifier: identifier,
+): identifier {
+  return (
+    identifier !== undefined && isEvmNetwork(network) && isEvmAddress(identifier)
+      ? identifier.toLowerCase()
+      : identifier
+  ) as identifier
+}
+
+/** Key identifying an asset on a network, consistent with {@link canonicalIdentifier}. */
+export function assetKey(asset: Readonly<{ network: string; asset: string }>): string {
+  return JSON.stringify([asset.network, canonicalIdentifier(asset.network, asset.asset)])
 }
 
 /** Whether a value is a non-array object. */
@@ -26,9 +51,11 @@ export function assertQuoteOptions(
     options.concurrency !== undefined &&
     (!Number.isInteger(options.concurrency) || options.concurrency <= 0)
   )
-    throw new FundingError('concurrency must be a positive integer')
+    throw new FundingError('concurrency must be a positive integer', {
+      code: 'INVALID_CONFIGURATION',
+    })
   if (options.timeoutMs !== undefined && !isPositive(options.timeoutMs))
-    throw new FundingError('timeoutMs must be a positive number')
+    throw new FundingError('timeoutMs must be a positive number', { code: 'INVALID_CONFIGURATION' })
 }
 
 /** Whether a value is a finite number greater than zero. */

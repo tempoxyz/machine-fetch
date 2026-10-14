@@ -26,6 +26,10 @@ export type EvmQuote = Readonly<{
 
 /** Parameters used to quote an exact target amount. */
 export type EvmQuoteRequest = Readonly<{
+  /** Payer whose funds the route may spend. */
+  account: Address
+  /** Attempt of the paid request being funded; a stable idempotency key for one acquisition. */
+  attemptId: string
   /** Exact shortfall to acquire in atomic units of tokenOut. */
   amountOut: bigint
   chainId: number
@@ -42,8 +46,6 @@ export type EvmQuoteRequest = Readonly<{
 /** Parameters used to execute a previously returned quote. */
 export type EvmExecuteRequest = EvmQuoteRequest &
   Readonly<{
-    /** Payer whose funds the route may spend. */
-    account: Address
     quote: EvmQuote
     /** Maximum atomic input including slippage; bounded execution must enforce it. */
     maxAmountIn: bigint

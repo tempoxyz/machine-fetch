@@ -6,32 +6,35 @@ export type Money = Readonly<{
   currency: string
 }>
 
-/** An asset-denominated maximum debit, including any gas paid in that asset. */
-export type FundingSpend = Readonly<{
-  /** Network on which the funding debit occurs. */
+/** An atomic amount of one asset on one network. EVM addresses match case-insensitively. */
+export type AssetAmount = Readonly<{
   network: string
-  /** Asset being debited, including any gas or approval costs paid in that asset. */
   asset: string
-  /** Maximum non-negative funding debit in atomic units of asset. */
+  /** Non-negative amount in atomic units of asset. */
   amount: bigint
 }>
 
-/** Safety policy applied before any payment credential is created. */
-export type PaymentPolicy = Readonly<{
-  /**
-   * Per-selected-payment ceiling in atomic units or display currency; unset means no ceiling.
-   * Display limits reject payments without matching currency and decimal metadata.
-   */
-  maxPayment?: bigint | Money
-  /** Per-funding-operation ceilings; every debited asset needs a limit. */
-  maxFundingSpend?: readonly FundingSpend[]
+/** Funding controls shared by payment funding and explicit balance replenishment. */
+export type FundingPolicy = Readonly<{
+  /** Per-funding-operation ceilings, including gas; every debited asset needs a limit. */
+  maxFundingSpend?: readonly AssetAmount[]
   /** Restricts funding to matching reference currencies. Custom funders must enforce it. @default true */
   sameCurrencyOnly?: boolean
   /** Maximum funding slippage, an integer from 0 to 10000 basis points. @default 100 */
   maxSlippageBps?: number
-  /** Positive whole seconds for funding deadlines; not a general HTTP/RPC timeout. @default 30 */
+  /** Funding deadline, an integer from 1 to 86400 seconds; not an HTTP/RPC timeout. @default 30 */
   deadlineSeconds?: number
 }>
+
+/** Safety policy applied before any payment credential is created. */
+export type PaymentPolicy = FundingPolicy &
+  Readonly<{
+    /**
+     * Per-payment ceiling; unset means no ceiling. A display amount rejects payments without
+     * matching currency and decimals; asset amounts reject payments in any unlisted asset.
+     */
+    maxPayment?: Money | readonly AssetAmount[]
+  }>
 
 /** Fully resolved policy passed to funders; funding controls carry their defaults. */
 export type ResolvedPaymentPolicy = Pick<PaymentPolicy, 'maxPayment' | 'maxFundingSpend'> &
