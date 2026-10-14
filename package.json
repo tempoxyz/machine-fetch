@@ -178,6 +178,7 @@
   "packageManager": "pnpm@10.22.0",
   "pnpm": {
     "overrides": {
+      "@microsoft/api-extractor>@rushstack/ts-command-line": "-",
       "@uniswap/swap-router-contracts>@openzeppelin/contracts": "-",
       "@uniswap/swap-router-contracts>hardhat-watcher": "-",
       "@uniswap/v3-periphery>@openzeppelin/contracts": "-",
