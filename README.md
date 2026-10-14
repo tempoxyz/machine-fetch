@@ -60,8 +60,9 @@ const fetchPaid = mppxFetch({
 const response = await fetchPaid('https://api.example.com/data')
 ```
 
-`tempoDex()` defaults to pathUSD and USDC on Tempo mainnet. When a swap is needed, it executes
-atomically with the payment. Set `inputs` and `outputs` to use other supported tokens.
+The policy rejects any payment above $0.25 before anything is signed. `tempoDex()` defaults to
+pathUSD and USDC on Tempo mainnet. When a swap is needed, it executes atomically with the payment.
+Set `preferredInputs` and `outputs` to use other supported tokens.
 
 ### Existing x402 client
 
@@ -71,15 +72,23 @@ Wrap your configured client, keeping its registered schemes and hooks:
 import { x402Fetch } from 'machine-fetch/adapters/x402'
 
 const fetchPaid = x402Fetch(client, {
-  policy: { maxPayment: 100_000n },
+  policy: {
+    maxPayment: [
+      { network: 'eip155:8453', asset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', amount: 100_000n },
+    ],
+  },
 })
 
 const response = await fetchPaid('https://api.example.com/data')
 ```
 
-The limit is in the payment token's atomic units: `100_000n` is $0.10 for six-decimal USDC.
-Both wrappers accept standard Fetch arguments. Call `fetchPaid.dispose()` when finished;
-free endpoints work as ordinary Fetch requests.
+The limit is per asset, in atomic units: `100_000n` is $0.10 of Base USDC, and payments in any
+other asset are rejected. Both wrappers accept standard Fetch arguments, and free endpoints work as
+ordinary Fetch requests. Call `fetchPaid.dispose()` when finished; later calls reject.
+
+To make funding resumable after a crash, persist an attempt ID and send the request through
+`fetchPaid.withAttempt(attemptId)`. Errors carry a stable `code`, such as `LIMIT_EXCEEDED`; see
+[crash recovery and typed failures](./docs/INTEGRATIONS.md#recover-funding-after-a-crash).
 
 ## Funding
 
@@ -87,7 +96,7 @@ Add funders to either wrapper's `funders` array. Routes and wallets are configur
 
 | Interface | Use |
 | --- | --- |
-| [`tempoDex`](./docs/API.md#machine-fetchfunderstempo) | Atomic Tempo swaps via the Stablecoin dex |
+| [`tempoDex`](./docs/API.md#machine-fetchfunderstempo) | Atomic Tempo swaps via the Stablecoin DEX (Mppx) |
 | [`evmFund`](./docs/API.md#machine-fetchfundersevm) | Swap ERC-20 tokens before payment via pluggable dexes |
 | [`crossChainFund`](./docs/API.md#machine-fetchfunderscross-chain) | Acquire the payment token on another chain |
 | [`privySwap` / `privyRoute`](./docs/API.md#machine-fetchroutesprivy) | Fund through Privy wallet actions |

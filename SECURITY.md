@@ -7,26 +7,49 @@ Report vulnerabilities privately through GitHub Security Advisories. Do not open
 ## Trust model
 
 `machine-fetch` treats payment challenges and API responses as untrusted input. It enforces local
-policy before asking an upstream client to create a credential.
+policy before asking an upstream client to create a credential. Malformed challenges fail closed:
+amounts must have one canonical decimal spelling, EVM networks and chain IDs must be canonical, and
+decimals must be valid, or the payment is rejected before funding or signing. Configure a
+`maxPayment` ceiling in production. A per-asset ceiling needs no metadata and rejects every
+unlisted asset. A currency ceiling trusts only `currency` and `decimals` returned by a matching
+funder's `resolve`, because a server can misstate them; payments without such metadata are
+rejected. Custom funders must resolve these fields from trusted token configuration, never from
+the challenge.
 
-The EVM funder executes only routes supplied by the application. It never executes a
-router address, calldata, approval target, or transaction supplied by the paid server. Route
+Policy cannot be bypassed after validation. Funder resolution may only add missing metadata, and
+`fundPayment` accepts only plans issued by `planPayment`, so a copied or edited plan cannot carry a
+weaker policy into funding.
+
+The EVM funder executes only routes supplied by the application. It never executes a router
+address, calldata, approval target, or transaction supplied by the paid server. Route
 implementations are trusted code and must independently validate their contracts, approvals,
 quotes, and chain.
 
 The relay source contacts and executes only providers supplied by the application. Named adapters
 are opt-in convenience integrations, not an endorsement or automatic trust grant. Relay quotes are
-untrusted: adapters must validate source and destination accounts, assets, chains, exact output,
-and operation identity. Execution callbacks own wallet signing and must validate every step they
-submit. Never retry through another provider after ambiguous submission; reconcile the stable
-operation ID first.
+untrusted: adapters must strictly parse them and validate source and destination accounts, assets,
+chains, exact output, and operation identity. Execution callbacks own wallet signing, must stay
+within the validated limits, and must validate every step they submit. Never retry through another
+provider after ambiguous submission; reconcile the operation first.
 
-All cross-chain routes require durable atomic operation claims before submission. The store and route
-implementations are trusted application code: keep saved identities immutable and make provider
-status lookup work even when the submission response was lost. A local claim cannot guarantee
-exactly-once effects at an arbitrary provider. Never delete an ambiguous operation to retry it;
-built-in stores release only operations proven unsubmitted. Use `recover(operationId)` for status-only
-reconciliation. Each separate purchase needs a unique persisted operation ID, even for identical terms.
+## Payment attempts and recovery
+
+Each paid request has an attempt ID that funders use as the idempotency key for durable and
+provider-side work: the cross-chain operation ID and the Privy idempotency key. Persist the ID
+before a request whose funding must survive a crash, and retry only that same request under it. One
+attempt funds one payment; never reuse an attempt ID for a different payment, and never fund again
+under a new ID merely because a request failed.
+
+`FundingRecoveryError` (code `RECOVERY_REQUIRED`) means funds may have moved. Reconcile its
+`operationId`, using its `reference` when present, before any new funding. A local claim cannot
+guarantee exactly-once effects at an arbitrary provider.
+
+All cross-chain routes require durable atomic operation claims before submission. The store and
+route implementations are trusted application code: keep saved identities immutable and make
+provider status lookup work even when the submission response was lost. Never delete an ambiguous
+operation to retry it; built-in stores release only operations proven unsubmitted, and reject stored
+records that do not match the operation schema. Use `recover(operationId)` for status-only
+reconciliation.
 
 Funding caps are per-operation, asset-denominated maximum debits, including all gas and approval
 costs. A route must validate those maxima against the transactions it signs; an estimate is not
@@ -39,15 +62,26 @@ Provider-managed routes, including Privy wallet actions, do not enforce machine-
 terminal status, actual amounts, and destination balance. Quotes remain estimates. These routes
 reject `maxFundingSpend`; use a bounded route or provider wallet policy when a pre-execution ceiling
 is required. Persist wallet-action IDs. A lost action ID is ambiguous and must not trigger blind
-resubmission. Same-chain Privy swaps require a stable operation ID: reuse it only to reconcile one
-acquisition, and issue a new ID for each later acquisition.
+resubmission.
 
 Cancellation prevents later library submissions and credential creation when observed, but cannot
 undo transactions already broadcast. Executors must check the signal before each external write.
+`init.signal: null` opts a request out of cancellation entirely.
 
-Configure only trusted origins, networks, and methods on the upstream payment client, and set a
-`maxPayment` ceiling in production. Keep the default same-currency constraint unless explicit
-price-risk handling exists. Prefer narrowly scoped wallet accounts and allowances.
+## Payment clients
+
+Configure only trusted origins, networks, and methods on the upstream payment client. Keep the
+default same-currency constraint unless explicit price-risk handling exists. Prefer narrowly scoped
+wallet accounts and allowances.
+
+Credential context crosses from funders into credential creation, so its type is checked at compile
+time and adapters reject context they cannot use. x402 credentials are built entirely by the
+registered scheme and accept no funder context.
+
+A bound x402 client creates credentials only for requests sent through its binding; any other
+credential creation on that client fails closed instead of skipping policy. After `dispose()`, a
+wrapper or binding rejects every request before contacting the upstream client. `raw` Fetch always
+bypasses payment handling and policy by design.
 
 ## Sensitive data
 
@@ -69,5 +103,5 @@ storage can be cleared or evicted and is accessible to same-origin scripts. `fil
 trusted local POSIX directory, uses private creation modes and atomic immutable publication, and
 is not intended for network filesystems or multiple hosts. Storage and quota errors stop funding;
 there is no automatic volatile fallback. Store public operation metadata only, never credentials
-or keys. Keep operation IDs and records until reconciliation and application retention requirements
-allow removal; clearing a store cannot establish that a transfer failed.
+or keys. Keep attempt and operation IDs and records until reconciliation and application retention
+requirements allow removal; clearing a store cannot establish that a transfer failed.

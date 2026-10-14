@@ -1,65 +1,112 @@
 # Public API
 
-Import chain-neutral types from `machine-fetch/interfaces` and EVM/cross-chain types from `machine-fetch/interfaces/evm`. Runtime entry points use
-`machine-fetch/adapters/*`, `machine-fetch/funders/*`, and `machine-fetch/routes/*`.
-The root exports `machineFetch`, `planPayment`, `fundPayment`, and errors.
+Import chain-neutral types from `machine-fetch/interfaces` and EVM and cross-chain types from
+`machine-fetch/interfaces/evm`. Runtime entry points use `machine-fetch/adapters/*`,
+`machine-fetch/funders/*`, `machine-fetch/routes/*`, and `machine-fetch/stores/*`. The root exports
+`machineFetch`, `planPayment`, `fundPayment`, and the errors.
+
+Every type below is deeply `Readonly` in the published declarations; the signatures omit it for
+brevity. Required behavior is specified in [SPEC.md](../SPEC.md).
 
 ## `machine-fetch`
 
 ### `machineFetch(options)`
 
-Creates a Fetch-compatible function. The protocol adapter observes the selected payment, then
-`machineFetch` resolves metadata, enforces policy, prepares funds, and lets the protocol client
-create its credential.
-
 ```ts
-type MachineFetchOptions = {
-  client: PaymentClient
-  funders?: readonly Funder[]
+function machineFetch<context = never>(options: MachineFetchOptions<context>): MachineFetch
+
+type MachineFetchOptions<context = never> = {
+  client: PaymentClient<context>
+  funders?: readonly Funder<context>[]
   policy?: PaymentPolicy
-  onEvent?(event: MachineFetchEvent): void | Promise<void>
+  onEvent?(event: MachineFetchEvent): MaybePromise<void>
 }
 
 type MachineFetch = {
   (input: RequestInfo | URL, init?: RequestInit): Promise<Response>
+  withAttempt(attemptId: string): typeof globalThis.fetch
   readonly raw: typeof globalThis.fetch
   dispose(): void
 }
+
+type PaymentContext = {
+  attemptId: string
+  signal: AbortSignal
+}
 ```
 
-`raw` is the underlying unwrapped Fetch function. Call `dispose()` when a long-lived x402 adapter
-is no longer needed.
+Each call runs under a new `PaymentContext` with a random UUID. `withAttempt(id)` returns a Fetch
+function whose calls use `id`; it throws `MachineFetchError` with code `INVALID_CONFIGURATION` for
+an empty, blank, or non-string ID. `init.signal: null` opts out of cancellation. `raw` is the
+unwrapped transport. After `dispose()`, every call rejects with code `DISPOSED`.
+
+```ts
+const fetchPaid = machineFetch({ client, funders, policy })
+const response = await fetchPaid.withAttempt(savedAttemptId)('https://api.example.com/data')
+```
 
 ### `PaymentPolicy`
 
 ```ts
-type PaymentPolicy = {
-  maxPayment?: bigint | { amount: string; currency: string }
-  maxFundingSpend?: readonly FundingSpend[]
+type Money = { amount: string; currency: string }
+
+type AssetAmount = { network: string; asset: string; amount: bigint }
+
+type FundingPolicy = {
+  maxFundingSpend?: readonly AssetAmount[]
   sameCurrencyOnly?: boolean // default true
-  maxSlippageBps?: number // default 100
-  deadlineSeconds?: number // default 30
+  maxSlippageBps?: number // integer 0-10000, default 100
+  deadlineSeconds?: number // integer 1-86400, default 30
 }
+
+type PaymentPolicy = FundingPolicy & {
+  maxPayment?: Money | readonly AssetAmount[]
+}
+
+type ResolvedPaymentPolicy = Pick<PaymentPolicy, 'maxPayment' | 'maxFundingSpend'> &
+  Required<Pick<PaymentPolicy, 'sameCurrencyOnly' | 'maxSlippageBps' | 'deadlineSeconds'>>
 ```
 
-Payment policy runs after a payment is selected and metadata is resolved, but before funding or
-signing. A `bigint` ceiling uses the payment asset's atomic units. A currency-denominated ceiling
-fails closed when currency or decimals are unavailable.
+`Money.amount` is a decimal string such as `'0.25'`. A `Money` ceiling applies only to payments
+whose `currency` and `decimals` a matching funder's `resolve` supplied; any other payment is
+rejected. An `AssetAmount` list caps each listed asset in atomic units, applies to every payment,
+and rejects payments in any other asset. See [Policy](../SPEC.md#policy) for
+validation and the error code of each rejection.
+
+```ts
+const policy: PaymentPolicy = {
+  maxPayment: [{ network: 'eip155:8453', asset: baseUsdcAddress, amount: 250_000n }],
+  maxSlippageBps: 50,
+}
+```
 
 ### `PaymentClient`
 
 ```ts
-type PaymentClient = {
-  bind(options: { beforePayment: BeforePayment }): {
-    fetch: typeof globalThis.fetch
-    raw: typeof globalThis.fetch
-    dispose?(): void
-  }
+type PaymentClient<context = never> = {
+  bind: (options: { beforePayment: BeforePayment<context> }) => BoundPaymentClient
 }
+
+type BoundPaymentClient = {
+  fetch(
+    input: RequestInfo | URL,
+    init: RequestInit | undefined,
+    context: PaymentContext,
+  ): Promise<Response>
+  raw: typeof globalThis.fetch
+  dispose?(): void
+}
+
+type BeforePayment<context = never> = (
+  requirement: PaymentRequirement,
+  context: PaymentContext,
+) => Promise<PaymentPreparation<context> | undefined>
 ```
 
-Implement this interface to add another payment protocol. The adapter must invoke
-`beforePayment` after selecting a challenge and immediately before credential creation.
+Implement `PaymentClient` to add another payment protocol. `context` is the credential context the
+client accepts from funders; the default `never` accepts none, and TypeScript then rejects funders
+that return context. The bound `fetch` must pass its `context` argument unchanged to
+`beforePayment`, after selecting a challenge and immediately before credential creation.
 
 ### Common models
 
@@ -76,181 +123,226 @@ type PaymentRequirement = {
   recipient?: string
   resource?: string
   currency?: string
-  decimals?: number
+  decimals?: number // integer 0-255
   metadata?: Readonly<Record<string, unknown>>
 }
 
-type PaymentPreparation = {
-  context?: unknown
+type PaymentPreparation<context = never> = {
+  context?: context
   funding?: FundingReceipt
 }
 
-type FundingReceipt = {
-  route?: string
-  status: 'available' | 'acquired'
+type FundingReceipt = AvailableReceipt | AcquiredReceipt
+
+type AvailableReceipt = {
+  status: 'available'
   network: string
-  assetIn?: string
-  quotedAmountIn?: bigint
-  amountIn?: bigint
-  assetOut: string
-  amountOut: bigint
+  asset: string
+  amount: bigint
+}
+
+type AcquiredReceipt = {
+  status: 'acquired'
+  route: string
+  input: { network: string; asset: string; quotedAmount: bigint; amount?: bigint }
+  output: { network: string; asset: string; amount: bigint }
   reference?: string
 }
 
-type FundContext = {
-  policy: ResolvedPaymentPolicy
-  signal: AbortSignal
-}
-
-type BoundPaymentClient = {
-  fetch: typeof globalThis.fetch
-  raw: typeof globalThis.fetch
-  dispose?(): void
-}
-
-type PaymentPlan = {
-  requirement: PaymentRequirement
-  policy: ResolvedPaymentPolicy
-  funder?: Funder
-}
+type FundContext = PaymentContext & { policy: ResolvedPaymentPolicy }
 ```
 
-`ResolvedPaymentPolicy` has the same optional ceiling as `PaymentPolicy`; its `sameCurrencyOnly`,
-`maxSlippageBps`, and `deadlineSeconds` fields are required after defaults are applied.
-`BeforePayment` is the hook signature connecting a `PaymentClient` to this pipeline. `FundContext`
-always carries a signal; `fundPayment` supplies one when the caller does not.
+`input.amount` appears only when the route or provider reported actual spend. `input.network` is
+the network where the input was spent.
 
 ### `Funder`
 
 ```ts
-type Funder = {
+type Funder<context = never> = {
   name: string
   enforcesFundingSpend?: boolean
-  resolve?(requirement: PaymentRequirement):
-    | PaymentRequirement
-    | undefined
-    | Promise<PaymentRequirement | undefined>
-  prepare(requirement: PaymentRequirement, context: FundContext):
-    | PaymentPreparation
-    | undefined
-    | Promise<PaymentPreparation | undefined>
+  resolve?(requirement: PaymentRequirement): MaybePromise<PaymentRequirement | undefined>
+  prepare(
+    requirement: PaymentRequirement,
+    context: FundContext,
+  ): MaybePromise<PaymentPreparation<context> | undefined>
 }
 ```
 
-`route` identifies the optional concrete executor selected by the funder. Machine-fetch adds the
-selected `Funder.name` to `funding.complete` events.
-`quotedAmountIn` is the quote that selected the route; `amountIn` appears only when the route or
-provider reported actual spend.
+`context` is the credential context type the funder may return. A funder that never returns
+context is a plain `Funder` and fits every payment client. Use the attempt ID in `FundContext` as
+the idempotency key for any durable or provider-side work.
 
-Funders are tried in order. `resolve` returns `undefined` when unsupported. A
-funder without `resolve` is a catch-all. `prepare` may acquire funds and/or return
-protocol-specific credential context.
-
-### `planPayment(requirement, options?)` / `fundPayment(plan, { signal? }?)`
-
-`planPayment` resolves metadata, chooses at most one funder, and enforces policy without
-moving funds. Resolution may add missing currency and decimals or enrich metadata, but cannot change
-the selected protocol, method, intent, network, asset, amount, recipient, resource, or existing
-currency metadata. The returned requirement, policy, and plan are immutable snapshots.
-The options object and its `policy` may be omitted. Options accept partial `PaymentPolicy` values
-and `funders?: readonly Funder[]`; defaults are resolved internally.
+### `planPayment(requirement, options?)` / `fundPayment(plan, context?)`
 
 ```ts
-const paymentPlan = await planPayment(requirement, { policy: { maxPayment: 100_000n } })
+function planPayment<context = never>(
+  requirement: PaymentRequirement,
+  options?: { policy?: PaymentPolicy; funders?: readonly Funder<context>[] },
+): Promise<PaymentPlan<context>>
+
+function fundPayment<context = never>(
+  plan: PaymentPlan<context>,
+  context?: Partial<PaymentContext>,
+): Promise<PaymentPreparation<context> | undefined>
+
+type PaymentPlan<context = never> = {
+  requirement: PaymentRequirement
+  policy: ResolvedPaymentPolicy
+  funder?: Funder<context>
+}
 ```
 
-`fundPayment` runs the plan's funder, if any; a plan without `funder` performs no funding work.
-It rejects a plan whose policy sets `maxFundingSpend` unless the funder declares
-`enforcesFundingSpend`. `BeforePayment` also accepts an
-optional second argument `{ signal? }`, which adapters use to forward request cancellation.
-`machineFetch` composes both; they are exported for adapters and callers that need an inspectable
-control-flow boundary.
+`planPayment` resolves metadata, chooses at most one funder, and enforces policy without moving
+funds. `fundPayment` runs the plan's funder, if any. Plans are opaque: only a plan returned by
+`planPayment` can be funded, and copies or hand-built plans are rejected with
+`INVALID_CONFIGURATION`. A missing `attemptId` becomes a random UUID and a missing `signal` never
+aborts. `machineFetch` composes both steps.
 
 ### Events
 
-`payment.challenge`, `funding.complete`, `payment.ready`, and `payment.failed`. Observers are
-best-effort and asynchronous: they never delay payment, and thrown observer errors are ignored.
-
 ```ts
-type MachineFetchEvent =
-  | { type: 'payment.challenge'; requirement: PaymentRequirement }
-  | {
-      type: 'funding.complete'
-      funder: string
-      requirement: PaymentRequirement
-      receipt: FundingReceipt
-    }
-  | { type: 'payment.ready'; requirement: PaymentRequirement }
-  | { type: 'payment.failed'; requirement: PaymentRequirement; error: Error }
+type MachineFetchEvent = { attemptId: string; requirement: PaymentRequirement } & (
+  | { type: 'payment.challenge' }
+  | { type: 'funding.complete'; funder: string; receipt: FundingReceipt }
+  | { type: 'payment.ready' }
+  | { type: 'payment.failed'; error: Error }
+)
 ```
+
+Observers are best-effort and asynchronous: they never delay payment, and thrown observer errors
+are ignored.
 
 ### Errors
 
-`MachineFetchError`, `PaymentPolicyError`, `FundingError`, `NoRouteError`,
-`InsufficientFundsError`, and `OperationStoreError`. `CrossChainRecoveryError` is exported from
-`machine-fetch/funders/cross-chain`.
+```ts
+type MachineFetchErrorCode =
+  | 'DISPOSED'
+  | 'INVALID_CONFIGURATION'
+  | 'INVALID_PAYMENT'
+  | 'LIMIT_EXCEEDED'
+  | 'FUNDING_FAILED'
+  | 'NO_ROUTE'
+  | 'INSUFFICIENT_FUNDS'
+  | 'RECOVERY_REQUIRED'
+  | 'STORE_FAILED'
 
-Mppx and official x402 Fetch wrappers preserve preparation `Error` instances, including the
-`operationId` on `CrossChainRecoveryError`. Non-Error failures become a generic `Error`.
-The x402 hook throws before signing and outside upstream credential recovery, so recovery hooks
-cannot bypass rejected preparation. See [client integrations](./INTEGRATIONS.md) for typed handling.
+class MachineFetchError extends Error {
+  readonly code: MachineFetchErrorCode
+  constructor(message: string, options: { code: MachineFetchErrorCode; cause?: unknown })
+}
 
-`NoRouteError.cause` preserves a sole route quote failure or aggregates multiple failures.
-`CrossChainRecoveryError` exposes the stable `operationId` and preserves the underlying `cause`
-for diagnostics. Its constructor is `(operationId, { cause?, message? }?)`. Reconcile the operation
-before retrying.
+class PaymentPolicyError extends MachineFetchError {
+  readonly code: 'INVALID_CONFIGURATION' | 'INVALID_PAYMENT' | 'LIMIT_EXCEEDED'
+  constructor(message: string, options: { code: PaymentPolicyError['code']; cause?: unknown })
+}
+
+class FundingError extends MachineFetchError {
+  readonly code:
+    | 'INVALID_CONFIGURATION'
+    | 'FUNDING_FAILED'
+    | 'NO_ROUTE'
+    | 'INSUFFICIENT_FUNDS'
+    | 'RECOVERY_REQUIRED'
+  constructor(message: string, options?: { code?: FundingError['code']; cause?: unknown })
+}
+
+class NoRouteError extends FundingError {
+  readonly code: 'NO_ROUTE'
+  constructor(message: string, options?: { cause?: unknown })
+}
+
+class InsufficientFundsError extends FundingError {
+  readonly code: 'INSUFFICIENT_FUNDS'
+  constructor(message: string, options?: { cause?: unknown })
+}
+
+class FundingRecoveryError extends FundingError {
+  readonly code: 'RECOVERY_REQUIRED'
+  readonly operationId: string
+  readonly reference: string | undefined
+  constructor(
+    operationId: string,
+    options?: { cause?: unknown; message?: string; reference?: string },
+  )
+}
+
+class OperationStoreError extends MachineFetchError {
+  readonly code: 'STORE_FAILED'
+  constructor(message: string, options?: { cause?: unknown })
+}
+```
+
+`FundingError` defaults to `FUNDING_FAILED`. `FundingRecoveryError` defaults its message to one
+naming the operation. [Errors](../SPEC.md#errors) defines when each code is raised. Mppx and
+official x402 Fetch wrappers preserve preparation `Error` instances; non-Error failures become a
+generic `Error`.
 
 ## `machine-fetch/adapters/mppx`
 
 ### `mppxFetch(options)`
 
-Creates a paid Fetch function directly from Mppx methods. It accepts Mppx's create-time options
-plus `policy`, `funders`, and `onEvent`; global Fetch polyfilling is always disabled.
+```ts
+function mppxFetch(options: MppxFetchOptions): MachineFetch
+
+type MppxFetchOptions = Omit<Mppx.create.Config, 'onChallenge' | 'polyfill'> &
+  Omit<MachineFetchOptions<unknown>, 'client'>
+```
+
+Creates a paid Fetch function directly from Mppx methods. Funders may return any Mppx credential
+context. Global Fetch polyfilling is always disabled.
 
 ```ts
 const fetchPaid = mppxFetch({
   methods: [tempo({ account })],
-  funders: [tempoDex({ inputs: [ousd] })],
+  funders: [tempoDex({ preferredInputs: [ousd] })],
   policy: { maxPayment: { amount: '0.25', currency: 'USD' }, maxSlippageBps: 50 },
 })
 ```
 
 ### `fromMppx(client, options?)`
 
-Adapts an existing `Mppx.create(...)` client. It reuses the client's methods, transport, and raw
-Fetch function. Mppx continues to negotiate native MPP and x402, retry requests, and create the
-actual credentials.
+```ts
+function fromMppx(client: MppxClient, options?: FromMppxOptions): PaymentClient<unknown>
+
+type MppxClient = {
+  methods: Mppx.Methods
+  rawFetch: typeof globalThis.fetch
+  transport: Transport.AnyTransport
+}
+
+type FromMppxOptions = Omit<
+  Mppx.create.Config,
+  'fetch' | 'methods' | 'onChallenge' | 'polyfill' | 'transport'
+>
+```
+
+Adapts an existing `Mppx.create(...)` client, reusing its methods, transport, and raw Fetch
+function. Mppx does not expose `attestation`, `acceptPaymentPolicy`, `maxPaymentRetries`,
+`orderChallenges`, or `paymentPreferences` on the returned client; pass them again in `options`.
+The client's `onChallenge` and event handlers are not used; use `onEvent` on the wrapper.
 
 ```ts
-const payment = fromMppx(mppx, {
-  maxPaymentRetries: 3,
-  acceptPaymentPolicy: 'same-origin',
+const fetchPaid = machineFetch({
+  client: fromMppx(mppx, { maxPaymentRetries: 3, acceptPaymentPolicy: 'same-origin' }),
+  policy,
 })
 ```
 
-Mppx does not expose its create-time attestation, payment preferences, challenge ordering, or
-retry configuration on the returned client. Pass any of those settings again in `options`. Event
-handlers registered on the original instance are not transferred; use `machineFetch.onEvent` on
-the wrapper or register handlers on a client created specifically for the wrapper.
-
-The adapter uses Mppx's public client and transport types plus its public x402 constants and
-schemas. It creates a second Mppx wrapper only to install `onChallenge`: Mppx event listeners are
-observational and swallow listener errors, so they cannot safely enforce a spend policy. The
-`onChallenge` path propagates rejection and guarantees no credential is created. Native MPP
-request bodies remain method-defined, so their common amount, asset, network, and decimal fields
-are normalized at the adapter boundary.
-
-For an OUSD-funded Tempo account, add `tempoDex({ inputs: [ousd] })` as a funder. Mppx
-owns the atomic DEX swap; machine-fetch supplies the policy-derived slippage immediately before
-Mppx signs.
-
-Also exported: `MppxClient`, `MppxFetchOptions`, `FromMppxOptions`, and
-`mppxRequirement`.
+`mppxRequirement(challenge)` converts an MPP or Mppx-translated x402 challenge to a
+`PaymentRequirement`, rejecting malformed challenges with `INVALID_PAYMENT`.
 
 ### `extension(options?)`
 
-Creates a method-agnostic Mppx CLI payment extension from machine-fetch `funders`, `policy`, and
-`onEvent` options. Import the subpath as a namespace to keep configuration compact:
+```ts
+function extension(options?: MppxExtensionOptions): MppxExtension
+
+type MppxExtensionOptions = Omit<MachineFetchOptions<unknown>, 'client'> & {
+  compose?(current: unknown, prepared: unknown): unknown
+}
+```
+
+Creates a method-agnostic Mppx CLI payment extension. Import the subpath as a namespace:
 
 ```ts
 import { defineConfig } from 'mppx/cli'
@@ -261,207 +353,309 @@ export default defineConfig({
 })
 ```
 
-Mppx selects and displays the MPP or x402 challenge first. After optional user confirmation, the
-extension resolves metadata, enforces policy, prepares funds, and returns any funder context
-to Mppx credential creation. Existing object context is preserved through a shallow merge, with
-funder fields taking precedence. Set `compose(current, prepared)` for
-custom semantics or non-object contexts. Throwing aborts without signing. No separate executable is
-installed.
-
-Also exported: `MppxExtension` and `MppxExtensionOptions`.
+Each payment runs as its own attempt with a random ID. Existing object credential context is
+shallow-merged with funder context, funder fields taking precedence; set `compose` for non-object
+contexts or custom semantics. Also exported: `MppxExtension`.
 
 ## `machine-fetch/adapters/x402`
 
-### `x402Fetch(client, options?)`
-
-Creates a paid Fetch function directly from an existing official x402 client. It accepts `policy`,
-`funders`, `onEvent`, and `fetch`. The optional `fetch` transport is used for the initial request and
-paid retry, and exposed unchanged as `raw`.
+### `x402Fetch(client, options?)` / `fromX402(client, options?)`
 
 ```ts
-const fetchPaid = x402Fetch(x402, { policy: { maxPayment: 100_000n } })
+function x402Fetch(client: x402Client, options?: X402FetchOptions): MachineFetch
+function fromX402(client: x402Client, options?: FromX402Options): PaymentClient
+
+type FromX402Options = { fetch?: typeof globalThis.fetch }
+type X402FetchOptions = Omit<MachineFetchOptions, 'client'> & FromX402Options
 ```
 
-### `fromX402(client, options?)`
+`x402Fetch` wraps an official `x402Client`; `fromX402` exposes it as a `PaymentClient` for
+`machineFetch`. Existing scheme registrations, extensions, selectors, spend controls, and hooks
+remain active. `fetch` is used for the initial request and paid retry and exposed as `raw`.
+Funders cannot return credential context. One binding is active per client: a second binding
+throws `INVALID_CONFIGURATION`, and a disposed binding rejects with `DISPOSED`.
 
-Adapts an official `x402Client`. Existing scheme registrations, extensions, selectors, spend
-controls, and hooks remain active. `options.fetch` selects the raw Fetch implementation.
+```ts
+const fetchPaid = x402Fetch(x402, {
+  policy: { maxPayment: [{ network: 'eip155:8453', asset: baseUsdcAddress, amount: 100_000n }] },
+})
+```
 
-One active machine-fetch binding is allowed per x402 client; call `dispose()` before rebinding.
-Also exported: `X402FetchOptions`, `FromX402Options`, and `x402Requirement`.
+`x402Requirement(context)` converts an official x402 selection to a `PaymentRequirement`.
 
 ## `machine-fetch/funders/evm`
 
 ### `evmFund(options)`
 
-Creates a `Funder` backed by Viem token definitions and caller-trusted exact-output routes.
-
 ```ts
+function evmFund(options: EvmFundOptions): Funder
+
 type EvmFundOptions = {
   outputs: readonly Token[]
   inputs: readonly Token[]
   routes: readonly EvmRoute[]
-  client(chainId: number): EvmClient | undefined | Promise<EvmClient | undefined>
+  client(chainId: number): MaybePromise<EvmClient | undefined>
   account?: Address
   concurrency?: number // default 4
   timeoutMs?: number // default 10000
   balance?(parameters: { client: EvmClient; account: Address; token: EvmToken }):
-    bigint | Promise<bigint>
+    MaybePromise<bigint>
 }
 ```
 
-`outputs` defines assets a server may request. `inputs` defines assets the account may spend.
-Routes are trusted integrations, not server input. The funder checks target balance first, obtains
-exact-output quotes for any shortfall, applies the policy's slippage and deadline, verifies source
-and post-route target balances, chooses the cheapest decimal-normalized quote for same-currency
-assets, and serializes acquisitions per chain/account. Every funded-input/route pair is tried;
-quote failures are isolated. At most `concurrency` calls run concurrently, and each quote has
-its own timeout. If every quote fails, `NoRouteError.cause` preserves one failure or aggregates
-several.
+`outputs` are assets a server may request and `inputs` are assets the account may spend, as Viem
+token definitions. Routes are trusted integrations, not server input. If every quote fails,
+`NoRouteError.cause` preserves one failure or aggregates several.
 
 ### `evmRoute(route)`
 
-Defines and freezes a route with `quote` and `execute` operations. The route
-owns router allowlisting, allowance strategy, simulation, and transaction submission.
-
 ```ts
+function evmRoute(route: EvmRoute): EvmRoute
+
 type EvmRoute = {
   name: string
-  executionMode?: 'bounded' | 'provider-managed'
-  quote(parameters: EvmQuoteRequest): MaybePromise<{
-    amountIn: bigint
-    expiresAt?: number
-    data?: unknown
-  } | undefined>
-  execute(parameters: EvmExecuteRequest): MaybePromise<
-    { amountIn?: bigint; reference?: string } | undefined
-  >
+  executionMode?: 'bounded' | 'provider-managed' // default 'bounded'
+  quote(request: EvmQuoteRequest): MaybePromise<EvmQuote | undefined>
+  execute(request: EvmExecuteRequest):
+    MaybePromise<{ amountIn?: bigint; reference?: string } | undefined>
 }
+
+type EvmQuote = { amountIn: bigint; expiresAt?: number; data?: unknown }
+
+type EvmQuoteRequest = {
+  account: Address
+  attemptId: string
+  amountOut: bigint
+  chainId: number
+  client: EvmClient
+  deadline: number
+  maxSlippageBps: number
+  signal: AbortSignal
+  tokenIn: EvmToken
+  tokenOut: EvmToken
+}
+
+type EvmExecuteRequest = EvmQuoteRequest & { quote: EvmQuote; maxAmountIn: bigint }
+
+type EvmToken = {
+  address: Address
+  decimals: number
+  currency?: string
+  name?: string
+  symbol?: string
+}
+
+type EvmClient = Client<Transport, Chain | undefined, Account | undefined>
 ```
 
-Omitted `executionMode` means `bounded` and requires execution to enforce `maxAmountIn`.
-`provider-managed` routes receive `maxSlippageBps`, may execute from a fresh provider price, and
-report actual `amountIn` separately from the estimate. They cannot satisfy `maxFundingSpend`.
-
-`EvmQuoteRequest` carries the exact output, chain, client, deadline, policy `maxSlippageBps`, signal,
-and tokens; `EvmExecuteRequest` adds the payer `account`, the selected `quote`, and `maxAmountIn`.
-`machine-fetch/interfaces/evm` exports `EvmClient`, `EvmToken`, `EvmQuote`, `EvmQuoteRequest`,
-`EvmExecuteRequest`, `EvmRoute`, and `EvmFundOptions`.
+`evmRoute` validates the route and returns a frozen `EvmRoute` with bound methods. Bounded routes
+must enforce `maxAmountIn`; `provider-managed` routes execute with `maxSlippageBps`, report actual
+`amountIn`, and cannot satisfy `maxFundingSpend`. `attemptId` is a stable idempotency key for one
+acquisition. `machine-fetch/interfaces/evm` exports these types and `EvmFundOptions`.
 
 ## `machine-fetch/routes/privy`
 
-### `privySwap(options)`
-
-Creates a provider-managed `EvmRoute` backed by Privy wallet actions. Quote and execution use
-`amount_type: 'exact_output'` and policy slippage. The route validates action identity and terminal
-amounts; `evmFund` independently verifies the resulting token balance.
-`options.operationId(request)` must return one stable non-empty ID per intended acquisition. Privy uses it
-as the idempotency key so retrying an ambiguous execution reconciles the same wallet action.
-
-### `privyRoute(options)`
-
-Creates a provider-managed `CrossChainRoute` for cross-chain Privy swaps. The relay operation ID
-is the Privy idempotency key. The returned wallet-action ID is durably saved by `crossChainFund`, polled
-to terminal success, and followed by destination-balance verification. `maxFundingSpend` rejects
-the route because Privy does not expose a machine-fetch-enforceable input/fee maximum.
+### `privySwap(options)` / `privyRoute(options)`
 
 ```ts
+function privySwap(options: PrivyRouteOptions): EvmRoute
+function privyRoute(options: PrivyRouteOptions): CrossChainRoute<EstimatedCrossChainQuote>
+
 type PrivyRouteOptions = {
   client: PrivyClient
-  wallet: { id: string; address: Address }
+  wallet: PrivyWallet // { id: string; address: Address }
   authorizationContext?: PrivyAuthorizationContext
   pollIntervalMs?: number // default 1000; same-chain confirmation polling
 }
-type PrivySwapOptions = PrivyRouteOptions & {
-  operationId(request: EvmExecuteRequest): MaybePromise<string>
-}
 ```
 
-The client type is structural and accepts `PrivyClient` from `@privy-io/node` v0.20.0 or later.
-Create Mppx/Viem signing accounts with `createViemAccount` from `@privy-io/node/viem`.
+`privySwap` is a provider-managed same-chain `EvmRoute` whose Privy idempotency key is the
+request's `attemptId`. `privyRoute` is a provider-managed `CrossChainRoute` keyed by the operation
+ID. Once a Privy swap may have started, `privySwap` failures are `FundingRecoveryError` with the
+wallet-action ID as `reference` when known. `maxFundingSpend` rejects both routes.
+
+`PrivyClient` is structural and accepts `PrivyClient` from `@privy-io/node` v0.20.0 or later. Create
+Mppx or Viem signing accounts with `createViemAccount` from `@privy-io/node/viem`. Also exported:
+`PrivyAction`, `PrivyQuoteResponse`, and `PrivySwapParameters`.
 
 ## `machine-fetch/presets`
 
-### `tempoOusd(account)` / `baseUsdc(account)`
+### `tempoOusd(account)` / `baseUsdc(account)` / `baseUsdcToken()`
 
-Return `EvmAccount` records for canonical Tempo mainnet OUSD and Base USDC, taken from Viem's token
-registry. Both set chain ID, CAIP-2 network, USD currency, and six decimals. For another token,
-spread the preset and override `asset`. `baseUsdcToken()` returns the Base USDC Viem token
-definition for `evmFund`. Import `EvmAccount` from `machine-fetch/interfaces/evm`.
+```ts
+function tempoOusd(account: Address): EvmAccount
+function baseUsdc(account: Address): EvmAccount
+function baseUsdcToken(): Token
+```
+
+`tempoOusd` and `baseUsdc` return `EvmAccount` records for canonical Tempo mainnet OUSD and Base
+USDC from Viem's token registry, with chain ID, CAIP-2 network, USD currency, and six decimals. They
+reject an invalid account with `INVALID_CONFIGURATION`. For another token, spread a preset and
+override `asset`. `baseUsdcToken()` returns the Base USDC Viem token definition for `evmFund`.
 
 ## `machine-fetch/funders/tempo`
 
 ### `tempoDex(options?)`
 
-Returns a `Funder` for Mppx's atomic canonical Tempo stablecoin DEX. It defaults to Tempo
-mainnet MPP payments in canonical pathUSD and Tempo USDC, uses those tokens as default funding
-inputs, and converts machine-fetch `maxSlippageBps` into Mppx auto-swap context. `inputs`
-puts explicit tokens such as OUSD first; Mppx 0.12 still appends pathUSD and USDC as fallbacks, so
-it is a priority order, not an exclusive allowlist. `outputs` replaces the requested-token allowlist.
-Each entry is a bare address (a USD token) or `{ address, currency }`:
-
 ```ts
-tempoDex({ inputs: [ousd, { address: eurc, currency: 'EUR' }] })
+function tempoDex(options?: TempoDexOptions): Funder<TempoDexContext>
+
+type TempoDexOptions = {
+  chainId?: number // default Tempo mainnet
+  preferredInputs?: readonly (Address | TempoToken)[] // default pathUSD, USDC
+  outputs?: readonly (Address | TempoToken)[] // default pathUSD, USDC
+}
+
+type TempoToken = { address: Address; currency: string }
+
+type TempoDexContext = {
+  autoSwap: false | { tokenIn: readonly Address[]; slippage: number }
+}
 ```
 
-With `sameCurrencyOnly`, only inputs in the requested token's currency are offered to Mppx, and
-swaps into a non-USD token are disabled because Mppx's appended defaults are USD.
-Set `chainId` to a positive safe integer for Tempo testnet or a local Tempo node, with explicit
-`inputs` and `outputs` for its deployed tokens. Omitting `chainId` preserves the mainnet default.
-The subpath also exports `TempoDexOptions` and `TempoToken`.
+Funds Mppx Tempo payments through Mppx's atomic stablecoin DEX swap. Its credential context is
+Mppx auto-swap configuration, so it works with the Mppx adapter and not with x402.
+`preferredInputs` is a priority order: Mppx 0.12 appends pathUSD and USDC to every list. A bare
+address is a USD token.
+
+```ts
+tempoDex({ preferredInputs: [ousd, { address: eurc, currency: 'EUR' }] })
+```
 
 ## `machine-fetch/funders/cross-chain`
 
 ### `crossChainFund(options)`
 
 ```ts
+function crossChainFund(options: CrossChainFundOptions): CrossChainFunder
+
 type CrossChainFundOptions = {
   from: EvmAccount
   to: EvmAccount
   routes: readonly CrossChainRoute[]
   balance(account: EvmAccount): MaybePromise<bigint>
-  operationId(requirementKey: string): string
   operations: CrossChainOperationStore
   concurrency?: number // default 4
   timeoutMs?: number // default 10000
   pollIntervalMs?: number // default 1000
 }
+
+type CrossChainFunder = Funder & {
+  ensureBalance(options: EnsureBalanceOptions): Promise<FundingReceipt | undefined>
+  recover(
+    operationId: string,
+    options?: { signal?: AbortSignal; deadlineSeconds?: number },
+  ): Promise<FundingReceipt>
+}
+
+type EnsureBalanceOptions = {
+  minimum: bigint
+  target: bigint
+  operationId: string
+  policy?: FundingPolicy
+  signal?: AbortSignal
+}
+
+type EvmAccount = {
+  account: Address
+  asset: Address
+  chainId: number
+  currency: string
+  decimals: number
+  network: `eip155:${number}`
+}
 ```
 
-All cross-chain routes use `quote → submit → status`. The funder calculates the destination
-shortfall, independently quotes trusted routes, chooses the cheapest valid quote, persists an
-operation before submission, and verifies completion against the destination balance. Quote
-failures are isolated. Submission failures never fall through to another route.
-
-`operationId` must return a persisted, unique ID for each payment attempt. Reuse it only to recover that
-same attempt. The requirement key describes payment terms; it is not a globally unique payment ID,
-and its encoding may change between versions, so never derive persisted IDs from it. Two separate
-purchases with identical terms still need different IDs.
-
-`CrossChainRoute<quote>` exposes `name`, optional `executionMode` (`bounded` by default, or
-`provider-managed`), `quote(request)`, `submit({ quote, request })`, and
-`status(operation, { signal })`. The quote parameter types a route's own quotes; quotes are
-validated against the execution mode at runtime.
-`CrossChainRequest` includes immutable endpoints, exact output, slippage, deadline, signal, and ID.
-
-A `BoundedCrossChainQuote` contains `amountIn`, `amountOut`, `minAmountOut`, `maxAmountIn`,
-`expiresAt` (Unix seconds), `reference`, complete `fees`, and optional provider `data`.
-Each fee specifies `network`, `asset`, atomic `amount`, `kind` (`provider` or `gas`), and
-`includedInAmountIn`. The trusted route must validate those bounds against executable actions.
-An `EstimatedCrossChainQuote` omits maximum input and fee guarantees; it is allowed only on
-`executionMode: 'provider-managed'` routes and only without `maxFundingSpend`.
-
-### Durable operations and recovery
+Payment funding uses the request's attempt ID as the operation ID. `ensureBalance` funds to
+`target` only below `minimum` and returns `undefined` when no top-up is needed; use a new
+`operationId` for each top-up. `recover` reconciles a saved operation without quoting or submitting
+and returns its receipt.
 
 ```ts
-type CrossChainOperation = {
+const receipt = await funding.recover(error.operationId, { deadlineSeconds: 30, signal })
+
+await funding.ensureBalance({
+  minimum: 5_000_000n,
+  target: 20_000_000n,
+  operationId: savedTopUpId,
+  policy: { maxFundingSpend: limits },
+})
+```
+
+### Routes and quotes
+
+```ts
+type CrossChainRoute<quote extends CrossChainQuote = CrossChainQuote> = {
+  name: string
+  executionMode?: 'bounded' | 'provider-managed' // default 'bounded'
+  quote(request: CrossChainRequest): MaybePromise<quote>
+  submit(input: { quote: quote; request: CrossChainRequest }): MaybePromise<{ reference: string }>
+  status(
+    operation: CrossChainOperation<quote>,
+    context: { signal: AbortSignal },
+  ): MaybePromise<CrossChainStatus>
+}
+
+type CrossChainRequest = {
+  id: string // operation ID; use it as the provider idempotency key
+  amountOut: bigint
+  deadline: number // Unix seconds
+  from: EvmAccount
+  to: EvmAccount
+  maxSlippageBps: number
+  signal: AbortSignal
+}
+
+type CrossChainQuoteBase = {
+  amountIn: bigint
+  reference: string
+  expiresAt?: number
+  data?: unknown
+}
+
+type BoundedCrossChainQuote = CrossChainQuoteBase & {
+  amountOut: bigint
+  minAmountOut: bigint
+  maxAmountIn: bigint
+  expiresAt: number
+  fees: readonly CrossChainFee[]
+}
+
+type EstimatedCrossChainQuote = CrossChainQuoteBase & {
+  amountOut: bigint
+  minAmountOut: bigint
+  expiresAt: number
+}
+
+type CrossChainQuote = BoundedCrossChainQuote | EstimatedCrossChainQuote
+
+type CrossChainFee = AssetAmount & {
+  kind: 'provider' | 'gas'
+  includedInAmountIn: boolean
+}
+
+type CrossChainStatus = {
+  status: 'pending' | 'completed' | 'refunded' | 'actionRequired'
+  amountIn?: bigint
+  amountOut?: bigint
+}
+```
+
+An `EstimatedCrossChainQuote` is allowed only on `provider-managed` routes and only without
+`maxFundingSpend`. Quotes are validated against the execution mode at runtime.
+
+### Durable operations
+
+```ts
+type CrossChainOperation<quote extends CrossChainQuote = CrossChainQuote> = {
   id: string
   route: string
   requirementKey: string
   request: Omit<CrossChainRequest, 'signal'>
-  quote: CrossChainQuote
+  quote: quote
   reference?: string
 }
+
 type CrossChainOperationStore = {
   get(id: string): MaybePromise<CrossChainOperation | undefined>
   claim(operation: CrossChainOperation): MaybePromise<boolean>
@@ -471,129 +665,84 @@ type CrossChainOperationStore = {
 ```
 
 `claim` must durably and atomically insert only when the ID is absent. `setReference` must reject
-replacement of a different reference. Optional `release` removes a claimed operation that was
-never submitted and must reject when a reference is attached; without it, a claim interrupted
-before submission stays for reconciliation. Serialize bigint amounts explicitly and restore them on
-read. Store validated public quote/transaction data, never credentials or keys. Storage and
-retention belong to the application.
-
-Retrying with the same ID reconciles the saved operation without quoting or submitting again.
-`status` returns `pending`, `completed`, `refunded`, or `actionRequired`, with optional actual
-`amountIn` and `amountOut`. It must work from the saved ID/quote even if a submission response was
-lost. Only completion plus sufficient destination balance permits payment. Ambiguous outcomes
-raise `CrossChainRecoveryError` with an `operationId`; never delete that operation to retry it.
-
-The returned `CrossChainFunder` exposes status-only recovery independently of a new challenge:
-
-```ts
-const receipt = await funding.recover(savedOperationId, {
-  deadlineSeconds: 30,
-  signal,
-})
-```
-
-Recovery checks the configured accounts and route, polls status, and verifies destination balance.
-It returns a funding receipt; it does not create or retry a payment credential.
-
-Explicit top-ups use the same lifecycle:
-
-```ts
-await funding.ensureBalance({
-  minimum: 5_000_000n,
-  target: 20_000_000n,
-  operationId: savedTopUpId,
-  policy: { maxFundingSpend: limits },
-  signal,
-})
-```
-
-This reconciles existing operations first, otherwise funds to `target` only below `minimum`.
-It returns `undefined` when no top-up is needed. Use a new ID for each new top-up. Scheduling and
-coordination across operations belong to the application.
-
-`maxFundingSpend` caps per-operation debits in atomic units. Additional gas and provider fees
-are added to maximum input; included fees are not counted twice. Every spent asset needs a limit.
-Custom funders must declare `enforcesFundingSpend: true` and enforce it; EVM/Tempo DEX funders reject this
-policy. It is independent of `maxPayment` and is not a cumulative wallet budget.
-
-Import cross-chain and EVM contracts from `machine-fetch/interfaces/evm`, including
-`CrossChainFundOptions`, `CrossChainFunder`, `CrossChainRoute`, `CrossChainQuote`,
-`BoundedCrossChainQuote`, `EstimatedCrossChainQuote`, `CrossChainQuoteBase`, `CrossChainRequest`,
-`CrossChainOperation`, `CrossChainOperationStore`, `CrossChainStatus`, `CrossChainFee`,
-`EnsureBalanceOptions`, and `EvmAccount`. `CrossChainRecoveryError` is exported from
-`machine-fetch/funders/cross-chain`.
+replacement of a different reference. Optional `release` removes a claimed operation that was never
+submitted and must reject when a reference is attached. Serialize bigint amounts explicitly and
+restore them on read. Store validated public quote and transaction data, never credentials or keys.
+`machine-fetch/interfaces/evm` exports every type in this section.
 
 ## `machine-fetch/routes/relay-protocol`
 
-### `relayProtocol({ guarantees, submit, status, name?, fetch?, url?, useDepositAddress? })`
+### `relayProtocol(options)`
 
-Creates the Relay Protocol implementation of the durable route contract. It requests exact-output
-Relay v2 quotes and validates chains, assets, accounts, and amounts. Returned provider data is an
-immutable snapshot. Signing and execution remain application-owned:
+```ts
+function relayProtocol(options: RelayProtocolOptions): CrossChainRoute<BoundedCrossChainQuote>
 
-- `guarantees(quote, request)` validates executable bounds and returns `{ maxAmountIn, fees, expiresAt }`.
-- `submit(quote, request)` validates, signs, and submits wallet actions, returning `{ reference }`.
-- `status(operation, { signal })` verifies provider state, using the saved quote/ID when no submission reference exists.
+type RelayProtocolOptions = {
+  guarantees(input: {
+    quote: RelayApiQuote
+    request: CrossChainRequest
+  }): MaybePromise<RelayProtocolLimits>
+  submit(input: {
+    quote: RelayApiQuote
+    limits: RelayProtocolLimits
+    request: CrossChainRequest
+  }): MaybePromise<{ reference: string }>
+  status: CrossChainRoute<BoundedCrossChainQuote>['status']
+  name?: string // default 'relay-protocol'
+  url?: string // default 'https://api.relay.link'
+  fetch?: typeof globalThis.fetch
+  useDepositAddress?: boolean
+}
 
-The adapter never signs, infers missing gas costs, or automatically resubmits a saved operation.
-`name` (default `relay-protocol`) distinguishes several configured Relay endpoints. `fetch` and
-`url` override transport and endpoint. `useDepositAddress: true` requests a strict,
-single-use deposit address with fixed exact output and refund account. Unsupported routes fail
-without falling back to an open address. Executors must validate every transfer and its destination.
-The subpath exports `relayProtocol`, `RelayApiQuote`, and `RelayProtocolOptions`.
+type RelayProtocolLimits = Pick<BoundedCrossChainQuote, 'maxAmountIn' | 'fees' | 'expiresAt'>
+```
+
+`guarantees` validates executable bounds and returns them; `submit` signs and submits within the
+saved `limits`; `status` verifies provider state. `RelayApiQuote` is the parsed Relay v2 quote:
+`details` (`currencyIn`, `currencyOut`, `sender`, `recipient`) and `steps` are validated, and other
+fields are untrusted provider data. Set distinct `name`s to configure several Relay endpoints.
 
 ## Operation stores
 
 Choose a store explicitly when constructing `crossChainFund`. Each implements
-`CrossChainOperationStore`: `get`, atomic `claim`, immutable `setReference`, and `release` for
-operations that were never submitted. Store failures, including corrupt records and I/O or quota
-errors, throw `OperationStoreError` with the original error as `cause`.
-Repeated writes of the same reference are allowed; a different reference is rejected.
-Operations are copied on write/read, and persistent stores preserve bigint amounts.
-No store creates operation IDs, clears records, or silently falls back to memory.
+`CrossChainOperationStore`, including `release`, and throws `OperationStoreError` for corrupt or
+invalid records and I/O or quota errors, with the original error as `cause`.
 
 | Import | Factory | Persistence and coordination |
 | --- | --- | --- |
 | `machine-fetch/stores/memory` | `memoryStore()` | One instance in one process; tests and disposable demos only. |
-| `machine-fetch/stores/local-storage` | `localStorageStore({ prefix? })` | Browser localStorage across reloads; Web Locks serialize same-origin tabs. |
+| `machine-fetch/stores/local-storage` | `localStorageStore(options?)` | Browser localStorage across reloads; Web Locks serialize same-origin tabs. |
 | `machine-fetch/stores/file` | `fileStore(directory)` | Node, local POSIX filesystem; atomic hard-link publication coordinates processes. |
+
+```ts
+type LocalStorageStoreOptions = {
+  prefix?: string // default 'machine-fetch:operations'
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> // default localStorage
+  locks?: Pick<LockManager, 'request'> // default navigator.locks
+}
+```
 
 ```ts
 // Browser (HTTPS or localhost with Web Locks support)
 import { localStorageStore } from 'machine-fetch/stores/local-storage'
 const operations = localStorageStore({ prefix: 'my-app:funding' })
 
-const funding = crossChainFund({
-  from, to, routes: [route], balance,
-  operationId: () => persistedPaymentAttemptId,
-  operations,
-})
-```
-
-```ts
 // Node
 import { fileStore } from 'machine-fetch/stores/file'
 const operations = fileStore('./private/funding-operations')
 ```
 
-`localStorageStore` also accepts `storage` (`getItem`/`setItem`/`removeItem`) and `locks` (`request`)
-overrides.
 Use the same storage, lock manager, and prefix in every cooperating context. Web Locks are required;
 unsupported contexts, quota errors, blocked storage, and corrupt records fail rather than permitting
 an untracked submission. Site-data clearing, private browsing, and browser eviction can erase
-records: keep important operation IDs in application state, and use server-backed storage when
+records: keep important attempt IDs in application state, and use server-backed storage when
 browser retention is insufficient. localStorage is accessible to scripts on the same origin.
 
 `fileStore` creates directories with mode `0700` and records with `0600`; existing directory
-permissions are not changed. IDs are hashed into filenames. Complete records are flushed before
-atomic publication, and the containing directory is synced before success. Each operation and its
-reference (or release marker) are separate immutable files, and a release starts a new generation
-rather than deleting anything; a lost response never makes a saved claim reusable. The first
-generation keeps the original file names, so directories written by earlier versions remain valid.
-It targets small local stores on macOS/Linux, not network filesystems or a
-multi-host database. Use a trusted persistent directory and retain it across application restarts.
-An interrupted process may leave an ignored `.tmp` file; it does not authorize submission.
+permissions are not changed. It targets small local stores on macOS and Linux, not network
+filesystems or a multi-host database. Use a trusted persistent directory and retain it across
+application restarts. An interrupted process may leave an ignored `.tmp` file; it does not
+authorize submission.
 
 Persistent stores use versioned JSON and preserve bigint values, including nested quote data.
 Provider `data` must otherwise be JSON serializable; functions, symbols, and cycles are rejected.
-Store only public operation metadata, never wallet keys, credentials, or signed authorizations.
