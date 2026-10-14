@@ -99,10 +99,47 @@ describe('planPayment', () => {
     await expect(planPayment(requirement, { policy, funders: [metadata] })).resolves.toMatchObject({
       requirement: { currency: 'USD', decimals: 6 },
     })
-    await expect(planPayment(requirement, { policy })).rejects.toStrictEqual(
-      new PaymentPolicyError('Payment currency cannot be compared with maxPayment', {
-        code: 'INVALID_PAYMENT',
-      }),
+  })
+
+  const display = { maxPayment: { amount: '0.25', currency: 'USD' } }
+  // The challenge claims 18 decimals, which would let 10^12 units pass a $0.25 cap.
+  const claimed = { ...requirement, amount: 10n ** 12n, currency: 'USD', decimals: 18 }
+  const untrusted = new PaymentPolicyError(
+    'A currency maxPayment requires metadata from a matching funder',
+    { code: 'INVALID_PAYMENT' },
+  )
+
+  test.each<{ name: string; funders: readonly Funder[] }>([
+    { name: 'no funder', funders: [] },
+    {
+      name: 'only declining funders',
+      funders: [{ name: 'declines', resolve: () => undefined, prepare: vi.fn() }],
+    },
+    { name: 'a catch-all funder', funders: [{ name: 'catch-all', prepare: vi.fn() }] },
+  ])('rejects a currency maxPayment with challenge metadata and $name', async ({ funders }) => {
+    await expect(planPayment(claimed, { policy: display, funders })).rejects.toStrictEqual(
+      untrusted,
+    )
+  })
+
+  test('evaluates a currency maxPayment with metadata confirmed by a resolving funder', async () => {
+    const resolve = vi.fn((selected: PaymentRequirement) => selected)
+    const funders = [{ name: 'metadata', resolve, prepare: vi.fn() }]
+
+    await expect(planPayment(claimed, { policy: display, funders })).resolves.toMatchObject({
+      requirement: { decimals: 18 },
+    })
+    expect(resolve).toHaveBeenCalledOnce()
+  })
+
+  test.each<{ name: string; funders: readonly Funder[] }>([
+    { name: 'no funder', funders: [] },
+    { name: 'a catch-all funder', funders: [{ name: 'catch-all', prepare: vi.fn() }] },
+  ])('enforces an asset maxPayment with $name', async ({ funders }) => {
+    const policy = { maxPayment: [{ network: requirement.network, asset, amount: 99_999n }] }
+
+    await expect(planPayment(requirement, { policy, funders })).rejects.toStrictEqual(
+      new PaymentPolicyError('Payment exceeds maxPayment', { code: 'LIMIT_EXCEEDED' }),
     )
   })
 
