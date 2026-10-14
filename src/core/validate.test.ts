@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest'
-import { FundingError } from './errors.js'
+import { FundingError, MachineFetchError } from './errors.js'
 import {
+  assertAttemptId,
   assertQuoteOptions,
   assetKey,
   canonicalIdentifier,
@@ -133,6 +134,26 @@ describe('validate', () => {
 
   test('assetKey encodes the network and canonical asset', () => {
     expect(assetKey({ network: 'eip155:1', asset: upper })).toBe(`["eip155:1","${address}"]`)
+  })
+
+  test.each(['attempt-1', 'a', ' padded '])('assertAttemptId accepts %j', (attemptId) => {
+    expect(() => assertAttemptId(attemptId)).not.toThrow()
+  })
+
+  test.each<{ name: string; attemptId: unknown }>([
+    { name: 'an empty string', attemptId: '' },
+    { name: 'spaces', attemptId: '   ' },
+    { name: 'a newline', attemptId: '\n' },
+    { name: 'a number', attemptId: 1 },
+    { name: 'undefined', attemptId: undefined },
+    { name: 'null', attemptId: null },
+    { name: 'an object', attemptId: { toString: () => 'attempt' } },
+  ])('assertAttemptId rejects $name', ({ attemptId }) => {
+    expect(thrown(() => assertAttemptId(attemptId))).toStrictEqual(
+      new MachineFetchError('Attempt ID must be a non-empty string', {
+        code: 'INVALID_CONFIGURATION',
+      }),
+    )
   })
 
   test.each([

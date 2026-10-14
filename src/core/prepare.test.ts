@@ -5,7 +5,7 @@ import type {
   PaymentContext,
   PaymentRequirement,
 } from '../interfaces/payment.js'
-import { PaymentPolicyError } from './errors.js'
+import { MachineFetchError, PaymentPolicyError } from './errors.js'
 import { resolvePolicy } from './policy.js'
 import { createBeforePayment, fundPayment, planPayment } from './prepare.js'
 import { neverAborted } from './time.js'
@@ -438,6 +438,25 @@ describe('fundPayment', () => {
       policy: paymentPlan.policy,
       signal: neverAborted,
     })
+  })
+
+  test.each<{ name: string; attemptId: unknown }>([
+    { name: 'an empty string', attemptId: '' },
+    { name: 'spaces', attemptId: '  ' },
+    { name: 'a number', attemptId: 1 },
+    { name: 'an object', attemptId: { toString: () => 'attempt' } },
+  ])('rejects $name as the attempt ID before funding', async ({ attemptId }) => {
+    const prepare = vi.fn(() => undefined)
+    const paymentPlan = await planPayment(requirement, { funders: [{ name: 'wallet', prepare }] })
+
+    await expect(
+      fundPayment(paymentPlan, { attemptId } as Partial<PaymentContext>),
+    ).rejects.toStrictEqual(
+      new MachineFetchError('Attempt ID must be a non-empty string', {
+        code: 'INVALID_CONFIGURATION',
+      }),
+    )
+    expect(prepare).not.toHaveBeenCalled()
   })
 
   test('creates a new attempt ID for each call without one', async () => {
