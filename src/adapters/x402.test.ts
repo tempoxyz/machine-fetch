@@ -161,6 +161,23 @@ describe('x402Requirement', () => {
   })
 })
 
+test.each([
+  { name: 'version 1', paymentRequired: { x402Version: 1 } },
+  { name: 'missing resource', paymentRequired: { x402Version: 2, resource: undefined } },
+  { name: 'non-string resource URL', paymentRequired: { x402Version: 2, resource: { url: 1 } } },
+])('rejects a $name challenge', ({ paymentRequired }) => {
+  expect(() =>
+    x402Requirement({
+      ...creation,
+      paymentRequired: { ...creation.paymentRequired, ...paymentRequired } as never,
+    }),
+  ).toThrow(
+    new PaymentPolicyError('Only x402 version 2 payment challenges are supported', {
+      code: 'INVALID_PAYMENT',
+    }),
+  )
+})
+
 describe('fromX402', () => {
   test('passes an injected transport through the convenience wrapper', async () => {
     const fake = fakeClient()

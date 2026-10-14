@@ -11,7 +11,7 @@ import type {
   PaymentContext,
   PaymentRequirement,
 } from '../interfaces/payment.js'
-import { x402PaymentRequirement } from './shared.js'
+import { invalidPayment, x402PaymentRequirement } from './shared.js'
 
 /** One `bind` call; its identity distinguishes it from later bindings of the same client. */
 type Binding = Readonly<{ beforePayment: BeforePayment }>
@@ -118,11 +118,11 @@ export function fromX402(client: x402Client, options: FromX402Options = {}): Pay
 
 /** Converts an official x402 selection to the common payment model. */
 export function x402Requirement(context: PaymentCreationContext): PaymentRequirement {
-  return x402PaymentRequirement(
-    context.selectedRequirements,
-    context.paymentRequired.resource.url,
-    context.paymentRequired.x402Version,
-  )
+  // Version 1 challenges carry no resource object; the declared type only describes version 2.
+  const { resource, x402Version } = context.paymentRequired as Partial<PaymentRequired>
+  if (x402Version !== 2 || typeof resource?.url !== 'string')
+    throw invalidPayment('Only x402 version 2 payment challenges are supported')
+  return x402PaymentRequirement(context.selectedRequirements, resource.url, x402Version)
 }
 
 function getState(client: x402Client): ClientState {
