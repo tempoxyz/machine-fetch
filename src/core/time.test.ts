@@ -1,6 +1,6 @@
 import { getEventListeners } from 'node:events'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { nowSeconds, sleep, untilDeadline, withTimeout } from './time.js'
+import { neverAborted, nowSeconds, sleep, untilDeadline, withTimeout } from './time.js'
 
 afterEach(() => {
   vi.useRealTimers()
@@ -141,6 +141,14 @@ describe('sleep', () => {
     await expect(pending).rejects.toBe('stop')
     expect(vi.getTimerCount()).toBe(0)
     expect(getEventListeners(controller.signal, 'abort')).toEqual([])
+  })
+})
+
+describe('neverAborted', () => {
+  test('is a shared signal that never aborts', () => {
+    expect(neverAborted).toBeInstanceOf(AbortSignal)
+    expect(neverAborted.aborted).toBe(false)
+    expect(() => neverAborted.throwIfAborted()).not.toThrow()
   })
 })
 

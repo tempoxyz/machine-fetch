@@ -1,6 +1,22 @@
 import { describe, expect, test, vi } from 'vitest'
 import { machineFetch } from '../index.js'
-import type { PaymentClient, PaymentRequirement } from '../interfaces/payment.js'
+import type { Funder } from '../interfaces/funder.js'
+import type {
+  MachineFetchEvent,
+  PaymentClient,
+  PaymentContext,
+  PaymentRequirement,
+} from '../interfaces/payment.js'
+import { MachineFetchError, PaymentPolicyError } from './errors.js'
+import { requestSignal } from './machine-fetch.js'
+import { neverAborted } from './time.js'
+
+const url = 'https://api.example.com/data'
+const uuid = /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/
+const disposed = new MachineFetchError('machine-fetch wrapper was disposed', { code: 'DISPOSED' })
+const invalidAttempt = new MachineFetchError('Attempt ID must be a non-empty string', {
+  code: 'INVALID_CONFIGURATION',
+})
 
 const requirement: PaymentRequirement = {
   protocol: 'x402',
@@ -12,32 +28,51 @@ const requirement: PaymentRequirement = {
   recipient: '0x0000000000000000000000000000000000000002',
 }
 
-function client(
-  raw: typeof globalThis.fetch = vi.fn(async () => new Response('ok')),
-): PaymentClient {
-  return {
+/** A payment client that runs the hook once per request with the context it receives. */
+function paymentClient() {
+  const raw = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response('ok'))
+  const dispose = vi.fn()
+  const contexts: PaymentContext[] = []
+  const fetch = vi.fn(
+    async (input: RequestInfo | URL, init: RequestInit | undefined, context: PaymentContext) => {
+      contexts.push(context)
+      await hook(requirement, context)
+      return raw(input, init)
+    },
+  )
+  let hook: Parameters<PaymentClient['bind']>[0]['beforePayment'] = async () => undefined
+  const client: PaymentClient = {
     bind({ beforePayment }) {
-      return {
-        raw,
-        fetch: async (input, init) => {
-          await beforePayment(requirement)
-          return raw(input, init)
-        },
-      }
+      hook = beforePayment
+      return { fetch, raw, dispose }
     },
   }
+  return { client, contexts, dispose, fetch, raw }
+}
+
+function flush(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve))
+}
+
+function thrown(run: () => unknown): unknown {
+  try {
+    run()
+  } catch (error) {
+    return error
+  }
+  throw new Error('Expected a throw')
 }
 
 describe('machineFetch', () => {
-  test('prepares a supported source before fetching', async () => {
+  test('prepares a supported payment before fetching', async () => {
     const order: string[] = []
+    const { client, raw } = paymentClient()
+    raw.mockImplementation(async () => {
+      order.push('fetch')
+      return new Response('paid')
+    })
     const fetcher = machineFetch({
-      client: client(
-        vi.fn(async () => {
-          order.push('fetch')
-          return new Response('paid')
-        }),
-      ),
+      client,
       funders: [
         {
           name: 'source',
@@ -50,13 +85,15 @@ describe('machineFetch', () => {
       ],
       policy: { maxPayment: { amount: '0.10', currency: 'USD' } },
     })
-    expect(await (await fetcher('https://api.example.com/data')).text()).toBe('paid')
+
+    expect(await (await fetcher(url)).text()).toBe('paid')
     expect(order).toEqual(['prepare', 'fetch'])
   })
 
   test('rejects a payment over its human-readable cap', async () => {
+    const { client, raw } = paymentClient()
     const fetcher = machineFetch({
-      client: client(),
+      client,
       funders: [
         {
           name: 'metadata',
@@ -66,123 +103,272 @@ describe('machineFetch', () => {
       ],
       policy: { maxPayment: { amount: '0.099999', currency: 'USD' } },
     })
-    await expect(fetcher('https://api.example.com/data')).rejects.toThrow('maxPayment')
+
+    await expect(fetcher(url)).rejects.toStrictEqual(
+      new PaymentPolicyError('Payment exceeds maxPayment', { code: 'LIMIT_EXCEEDED' }),
+    )
+    expect(raw).not.toHaveBeenCalled()
+  })
+
+  test('validates policy when the wrapper is created, before binding', () => {
+    const { client } = paymentClient()
+    const bind = vi.spyOn(client, 'bind')
+
+    expect(thrown(() => machineFetch({ client, policy: { deadlineSeconds: 0 } }))).toStrictEqual(
+      new PaymentPolicyError('deadlineSeconds must be an integer from 1 to 86400', {
+        code: 'INVALID_CONFIGURATION',
+      }),
+    )
+    expect(bind).not.toHaveBeenCalled()
+  })
+
+  test('passes one frozen payment context to the client, funder, and every event', async () => {
+    const events: MachineFetchEvent[] = []
+    const prepare = vi.fn<Funder['prepare']>(() => ({
+      funding: { status: 'available', network: requirement.network, asset: 'x', amount: 1n },
+    }))
+    const { client, contexts } = paymentClient()
+    const fetcher = machineFetch({
+      client,
+      funders: [{ name: 'source', prepare }],
+      onEvent: (event) => {
+        events.push(event)
+      },
+    })
+    const controller = new AbortController()
+
+    await fetcher(url, { signal: controller.signal })
+    await flush()
+
+    const [context] = contexts
+    expect(context).toStrictEqual({
+      attemptId: expect.stringMatching(uuid),
+      signal: controller.signal,
+    })
+    expect(Object.isFrozen(context)).toBe(true)
+    expect(prepare).toHaveBeenCalledWith(expect.objectContaining(requirement), {
+      attemptId: context?.attemptId,
+      policy: expect.any(Object),
+      signal: controller.signal,
+    })
+    expect(events.map((event) => [event.type, event.attemptId])).toEqual(
+      ['payment.challenge', 'funding.complete', 'payment.ready'].map((type) => [
+        type,
+        context?.attemptId,
+      ]),
+    )
+  })
+
+  test('creates a new random attempt ID for every call', async () => {
+    const { client, contexts } = paymentClient()
+    const fetcher = machineFetch({ client })
+
+    await fetcher(url)
+    await fetcher(url)
+
+    const [first, second] = contexts.map((context) => context.attemptId)
+    expect(first).toMatch(uuid)
+    expect(second).toMatch(uuid)
+    expect(first).not.toBe(second)
+  })
+
+  test.each(['attempt-1', 'a', ' padded '])(
+    'withAttempt uses %j unchanged for every call',
+    async (attemptId) => {
+      const { client, contexts } = paymentClient()
+      const fetcher = machineFetch({ client })
+      const attempt = fetcher.withAttempt(attemptId)
+
+      await attempt(url)
+      await attempt(url)
+
+      expect(contexts.map((context) => context.attemptId)).toEqual([attemptId, attemptId])
+      expect(contexts[0]).not.toBe(contexts[1])
+    },
+  )
+
+  test.each<{ name: string; attemptId: unknown }>([
+    { name: 'an empty string', attemptId: '' },
+    { name: 'spaces', attemptId: '   ' },
+    { name: 'a newline', attemptId: '\n' },
+    { name: 'a number', attemptId: 1 },
+    { name: 'undefined', attemptId: undefined },
+    { name: 'null', attemptId: null },
+    { name: 'an object', attemptId: { toString: () => 'attempt' } },
+  ])('withAttempt rejects $name before any request', ({ attemptId }) => {
+    const { client, fetch } = paymentClient()
+    const fetcher = machineFetch({ client })
+
+    expect(thrown(() => fetcher.withAttempt(attemptId as string))).toStrictEqual(invalidAttempt)
+    expect(fetch).not.toHaveBeenCalled()
   })
 
   test('bypasses payment handling through raw fetch', async () => {
     const prepare = vi.fn(() => undefined)
-    const raw = vi.fn(async () => new Response('raw'))
-    const fetcher = machineFetch({
-      client: client(raw),
-      funders: [{ name: 'source', prepare }],
-    })
-    expect(await (await fetcher.raw('https://api.example.com/data')).text()).toBe('raw')
+    const { client, fetch, raw } = paymentClient()
+    raw.mockResolvedValue(new Response('raw'))
+    const fetcher = machineFetch({ client, funders: [{ name: 'source', prepare }] })
+
+    expect(fetcher.raw).toBe(raw)
+    expect(await (await fetcher.raw(url)).text()).toBe('raw')
+    expect(fetch).not.toHaveBeenCalled()
     expect(prepare).not.toHaveBeenCalled()
   })
 
+  test('exposes a frozen wrapper', () => {
+    const fetcher = machineFetch({ client: paymentClient().client })
+
+    expect(Object.keys(fetcher)).toEqual(['withAttempt', 'raw', 'dispose'])
+    expect(Object.isFrozen(fetcher)).toBe(true)
+  })
+
+  test('dispose releases the binding and rejects later calls without touching it', async () => {
+    const { client, dispose, fetch, raw } = paymentClient()
+    const fetcher = machineFetch({ client })
+    const attempt = fetcher.withAttempt('attempt-1')
+
+    expect(fetcher.dispose()).toBeUndefined()
+    expect(dispose).toHaveBeenCalledOnce()
+    await expect(fetcher(url)).rejects.toStrictEqual(disposed)
+    await expect(attempt(url)).rejects.toStrictEqual(disposed)
+    await expect(fetcher.withAttempt('attempt-2')(url)).rejects.toStrictEqual(disposed)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(raw).not.toHaveBeenCalled()
+    expect(dispose).toHaveBeenCalledOnce()
+  })
+
+  test('disposes a binding without adapter state', async () => {
+    const raw = vi.fn(async () => new Response())
+    const fetch = vi.fn(raw)
+    const fetcher = machineFetch({ client: { bind: () => ({ fetch, raw }) } })
+
+    expect(fetcher.dispose()).toBeUndefined()
+    await expect(fetcher(url)).rejects.toStrictEqual(disposed)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   test('isolates observer failures and emits funding lifecycle events', async () => {
-    const events: string[] = []
-    const funders: string[] = []
+    const events: MachineFetchEvent[] = []
+    const receipt = {
+      status: 'available',
+      network: requirement.network,
+      asset: requirement.asset,
+      amount: requirement.amount,
+    } as const
     const fetcher = machineFetch({
-      client: client(),
-      funders: [
-        {
-          name: 'source',
-          prepare: () => ({
-            funding: {
-              status: 'available',
-              network: requirement.network,
-              assetOut: requirement.asset,
-              amountOut: requirement.amount,
-            },
-          }),
-        },
-      ],
+      client: paymentClient().client,
+      funders: [{ name: 'source', prepare: () => ({ funding: receipt }) }],
       onEvent(event) {
-        events.push(event.type)
-        if (event.type === 'funding.complete') funders.push(event.funder)
+        events.push(event)
         if (event.type === 'payment.challenge') throw new Error('observer failure')
       },
     })
-    await fetcher('https://api.example.com/data')
-    expect(events).toEqual(['payment.challenge', 'funding.complete', 'payment.ready'])
-    expect(funders).toEqual(['source'])
+
+    await fetcher(url)
+    await flush()
+
+    expect(events.map((event) => event.type)).toEqual([
+      'payment.challenge',
+      'funding.complete',
+      'payment.ready',
+    ])
+    expect(events[1]).toMatchObject({ funder: 'source', receipt })
   })
 
   test('emits failures and rethrows preparation errors', async () => {
-    const events: string[] = []
+    const events: MachineFetchEvent[] = []
+    const failure = new Error('no funds')
     const fetcher = machineFetch({
-      client: client(),
+      client: paymentClient().client,
       funders: [
         {
           name: 'source',
           prepare: () => {
-            throw new Error('no funds')
+            throw failure
           },
         },
       ],
       onEvent: (event) => {
-        events.push(event.type)
+        events.push(event)
       },
     })
-    await expect(fetcher('https://api.example.com/data')).rejects.toThrow('no funds')
-    expect(events).toEqual(['payment.challenge', 'payment.failed'])
+
+    await expect(fetcher.withAttempt('attempt-1')(url)).rejects.toBe(failure)
+    await flush()
+    expect(events).toMatchObject([
+      { type: 'payment.challenge', attemptId: 'attempt-1' },
+      { type: 'payment.failed', attemptId: 'attempt-1', error: failure },
+    ])
   })
 
   test('continues past funders that cannot resolve the requirement', async () => {
     const skipped = vi.fn(() => undefined)
     const selected = vi.fn(() => undefined)
     const fetcher = machineFetch({
-      client: client(),
+      client: paymentClient().client,
       funders: [
         { name: 'skip', resolve: () => undefined, prepare: skipped },
         { name: 'selected', prepare: selected },
       ],
     })
 
-    await fetcher('https://api.example.com/data')
+    await fetcher(url)
 
     expect(skipped).not.toHaveBeenCalled()
     expect(selected).toHaveBeenCalledOnce()
   })
 
-  test('normalizes non-error preparation failures', async () => {
-    const fetcher = machineFetch({
-      client: client(),
-      funders: [
-        {
-          name: 'source',
-          prepare: () => {
-            throw 'no funds'
-          },
-        },
-      ],
-    })
+  test('rejects a request whose signal is already aborted before funding', async () => {
+    const reason = new Error('stop')
+    const prepare = vi.fn(() => undefined)
+    const { client, raw } = paymentClient()
+    const fetcher = machineFetch({ client, funders: [{ name: 'source', prepare }] })
 
-    await expect(fetcher('https://api.example.com/data')).rejects.toThrow(
-      'Payment preparation failed',
+    await expect(fetcher(new Request(url, { signal: AbortSignal.abort(reason) }))).rejects.toBe(
+      reason,
     )
+    expect(prepare).not.toHaveBeenCalled()
+    expect(raw).not.toHaveBeenCalled()
   })
+})
 
-  test('exposes raw fetch and disposes the payment binding', () => {
-    const raw = vi.fn(async () => new Response())
-    const dispose = vi.fn()
-    const client: PaymentClient = {
-      bind: () => ({ fetch: raw, raw, dispose }),
-    }
-    const fetcher = machineFetch({ client })
+describe('requestSignal', () => {
+  const initSignal = new AbortController().signal
+  const request = new Request(url, { signal: new AbortController().signal })
+  const aborted = new Request(url, { signal: AbortSignal.abort() })
 
-    expect(fetcher.raw).toBe(raw)
-    expect(Object.keys(fetcher)).toEqual(['raw', 'dispose'])
-    expect(Object.isFrozen(fetcher)).toBe(true)
-    fetcher.dispose()
-    expect(dispose).toHaveBeenCalledOnce()
-  })
-
-  test('disposes a binding without adapter state', () => {
-    const raw = vi.fn(async () => new Response())
-    const fetcher = machineFetch({ client: { bind: () => ({ fetch: raw, raw }) } })
-
-    expect(fetcher.dispose()).toBeUndefined()
+  test.each<{ name: string; input: RequestInfo | URL; init?: RequestInit; expected: AbortSignal }>([
+    { name: 'a URL string without init', input: url, expected: neverAborted },
+    { name: 'a URL object', input: new URL(url), expected: neverAborted },
+    { name: 'init without a signal', input: url, init: {}, expected: neverAborted },
+    { name: 'an init signal', input: url, init: { signal: initSignal }, expected: initSignal },
+    { name: 'an explicit null signal', input: url, init: { signal: null }, expected: neverAborted },
+    { name: 'a Request signal', input: request, expected: request.signal },
+    {
+      name: 'a Request with init lacking a signal',
+      input: request,
+      init: {},
+      expected: request.signal,
+    },
+    {
+      name: 'a Request with an undefined init signal',
+      input: request,
+      init: { signal: undefined } as unknown as RequestInit,
+      expected: request.signal,
+    },
+    {
+      name: 'an init signal over a Request signal',
+      input: request,
+      init: { signal: initSignal },
+      expected: initSignal,
+    },
+    {
+      name: 'an explicit null over an aborted Request signal',
+      input: aborted,
+      init: { signal: null },
+      expected: neverAborted,
+    },
+  ])('uses $name', ({ input, init, expected }) => {
+    expect(requestSignal(input, init)).toBe(expected)
   })
 })
