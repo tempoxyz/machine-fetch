@@ -46,10 +46,15 @@ export function resolvePolicy(policy: PaymentPolicy = {}): ResolvedPaymentPolicy
   return resolved
 }
 
-/** Rejects a selected payment before funds or credentials are touched. */
+/**
+ * Rejects a selected payment before funds or credentials are touched. A currency `maxPayment`
+ * uses `currency` and `decimals` only when `trustedMetadata`, meaning a matching funder's
+ * `resolve` returned them: a server that understates decimals must not shrink the payment.
+ */
 export function assertRequirement(
   requirement: PaymentRequirement,
   policy: ResolvedPaymentPolicy,
+  trustedMetadata: boolean,
 ): void {
   if (requirement.amount < 0n) throw invalidPayment('Payment amount cannot be negative')
   if (requirement.decimals !== undefined && !isTokenDecimals(requirement.decimals))
@@ -63,6 +68,8 @@ export function assertRequirement(
     if (requirement.amount > limit.amount) throw limitExceeded('Payment exceeds maxPayment')
     return
   }
+  if (!trustedMetadata)
+    throw invalidPayment('A currency maxPayment requires metadata from a matching funder')
   if (requirement.currency?.toUpperCase() !== maxPayment.currency.toUpperCase())
     throw invalidPayment('Payment currency cannot be compared with maxPayment')
   if (requirement.decimals === undefined)

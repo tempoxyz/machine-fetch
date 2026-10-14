@@ -45,10 +45,10 @@ async function planSnapshot<context>(
     if (!resolved) continue
     if (resolved !== selected) assertSamePayment(selected, resolved)
     const requirement = resolved === selected ? selected : immutableSnapshot(resolved)
-    assertRequirement(requirement, policy)
+    assertRequirement(requirement, policy, funder.resolve !== undefined)
     return issue({ requirement, policy, funder })
   }
-  assertRequirement(selected, policy)
+  assertRequirement(selected, policy, false)
   return issue({ requirement: selected, policy })
 }
 
