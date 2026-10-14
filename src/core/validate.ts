@@ -1,4 +1,4 @@
-import { FundingError } from './errors.js'
+import { FundingError, MachineFetchError } from './errors.js'
 
 /** Largest ERC-20/TIP-20 decimal value representable by the uint8 convention. */
 const maxTokenDecimals = 255
@@ -36,6 +36,14 @@ export function canonicalIdentifier<identifier extends string | undefined>(
 /** Key identifying an asset on a network, consistent with {@link canonicalIdentifier}. */
 export function assetKey(asset: Readonly<{ network: string; asset: string }>): string {
   return JSON.stringify([asset.network, canonicalIdentifier(asset.network, asset.asset)])
+}
+
+/** Rejects attempt IDs that cannot identify a request. */
+export function assertAttemptId(attemptId: unknown): asserts attemptId is string {
+  if (typeof attemptId !== 'string' || !attemptId.trim())
+    throw new MachineFetchError('Attempt ID must be a non-empty string', {
+      code: 'INVALID_CONFIGURATION',
+    })
 }
 
 /** Whether a value is a non-array object. */

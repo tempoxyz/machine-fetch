@@ -2,6 +2,7 @@ import type { MachineFetch, MachineFetchOptions } from '../interfaces/payment.js
 import { MachineFetchError } from './errors.js'
 import { createBeforePayment } from './prepare.js'
 import { neverAborted } from './time.js'
+import { assertAttemptId } from './validate.js'
 
 /** Creates a Fetch-compatible client that prepares funds before payment signing. */
 export function machineFetch<context = never>(options: MachineFetchOptions<context>): MachineFetch {
@@ -24,10 +25,7 @@ export function machineFetch<context = never>(options: MachineFetchOptions<conte
   Object.defineProperties(fetcher, {
     withAttempt: {
       value: (attemptId: string) => {
-        if (typeof attemptId !== 'string' || !attemptId.trim())
-          throw new MachineFetchError('Attempt ID must be a non-empty string', {
-            code: 'INVALID_CONFIGURATION',
-          })
+        assertAttemptId(attemptId)
         return attempt(attemptId)
       },
       enumerable: true,

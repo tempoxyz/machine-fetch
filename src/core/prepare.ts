@@ -11,7 +11,7 @@ import { PaymentPolicyError } from './errors.js'
 import { immutableSnapshot } from './immutable.js'
 import { assertRequirement, resolvePolicy } from './policy.js'
 import { neverAborted } from './time.js'
-import { canonicalIdentifier } from './validate.js'
+import { assertAttemptId, canonicalIdentifier } from './validate.js'
 
 type PrepareOptions<context> = Pick<MachineFetchOptions<context>, 'funders' | 'onEvent' | 'policy'>
 
@@ -103,10 +103,9 @@ export async function fundPayment<context = never>(
     throw new PaymentPolicyError('Payment plans must come from planPayment', {
       code: 'INVALID_CONFIGURATION',
     })
-  return fund(paymentPlan, {
-    attemptId: context.attemptId ?? crypto.randomUUID(),
-    signal: context.signal ?? neverAborted,
-  })
+  const attemptId = context.attemptId ?? crypto.randomUUID()
+  assertAttemptId(attemptId)
+  return fund(paymentPlan, { attemptId, signal: context.signal ?? neverAborted })
 }
 
 async function fund<context>(
