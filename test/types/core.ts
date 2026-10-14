@@ -1,0 +1,96 @@
+/**
+ * Compile-time contracts for the public core types. Every `@ts-expect-error` line must fail to
+ * compile; `pnpm check:tests` reports any that unexpectedly succeed.
+ */
+import {
+  FundingError,
+  type FundingRecoveryError,
+  type MachineFetchErrorCode,
+  machineFetch,
+  PaymentPolicyError,
+} from 'machine-fetch'
+import type {
+  BoundPaymentClient,
+  Funder,
+  FundingReceipt,
+  MachineFetchEvent,
+  PaymentClient,
+  PaymentPolicy,
+  PaymentPreparation,
+} from 'machine-fetch/interfaces'
+import type { EnsureBalanceOptions } from 'machine-fetch/interfaces/evm'
+
+declare const noContextClient: PaymentClient
+declare const anyContextClient: PaymentClient<unknown>
+declare const plainFunder: Funder
+declare const contextFunder: Funder<{ autoSwap: false }>
+
+// Funders without credential context fit every client; context-returning funders need a client that
+// accepts their context.
+machineFetch({ client: noContextClient, funders: [plainFunder] })
+machineFetch({ client: anyContextClient, funders: [plainFunder, contextFunder] })
+// @ts-expect-error a client without credential context cannot accept a context-returning funder
+machineFetch({ client: noContextClient, funders: [contextFunder] })
+
+export const prepared: PaymentPreparation = {}
+// @ts-expect-error preparations carry context only when the client accepts it
+export const unexpectedContext: PaymentPreparation = { context: { autoSwap: false } }
+
+// Acquired receipts must identify both sides of the acquisition.
+export const available: FundingReceipt = {
+  status: 'available',
+  network: 'eip155:8453',
+  asset: '0x0000000000000000000000000000000000000001',
+  amount: 1n,
+}
+// @ts-expect-error acquired receipts require input and output
+export const incomplete: FundingReceipt = { status: 'acquired', route: 'route' }
+
+// Payment caps name their asset or currency.
+export const assetCap: PaymentPolicy = {
+  maxPayment: [
+    { network: 'eip155:8453', asset: '0x0000000000000000000000000000000000000001', amount: 1n },
+  ],
+}
+export const displayCap: PaymentPolicy = { maxPayment: { amount: '1.50', currency: 'USD' } }
+// @ts-expect-error a bare atomic amount applies to no particular asset
+export const bareCap: PaymentPolicy = { maxPayment: 1n }
+
+// Balance replenishment has funding limits only.
+export const topUp: EnsureBalanceOptions = { minimum: 1n, target: 2n, operationId: 'top-up' }
+export const cappedTopUp: EnsureBalanceOptions = {
+  minimum: 1n,
+  target: 2n,
+  operationId: 'top-up',
+  // @ts-expect-error maxPayment does not apply to replenishment
+  policy: { maxPayment: { amount: '1', currency: 'USD' } },
+}
+
+// Error codes are a closed set, narrowed by class.
+export const policyCode: PaymentPolicyError['code'] = 'LIMIT_EXCEEDED'
+// @ts-expect-error policy errors never report routing failures
+export const wrongPolicyCode: PaymentPolicyError['code'] = 'NO_ROUTE'
+export const recoveryCode: FundingRecoveryError['code'] = 'RECOVERY_REQUIRED'
+// @ts-expect-error codes are not free-form strings
+export const unknownCode: MachineFetchErrorCode = 'TIMEOUT'
+// @ts-expect-error a policy error states why it rejected
+export const uncoded = new PaymentPolicyError('rejected')
+export const funding = new FundingError('failed')
+
+// Every event carries its attempt; narrowing by type exposes the event's own fields.
+export function describe(event: MachineFetchEvent): string {
+  if (event.type === 'funding.complete') return `${event.attemptId}:${event.receipt.status}`
+  if (event.type === 'payment.failed') return `${event.attemptId}:${event.error.message}`
+  // @ts-expect-error only funding.complete carries a receipt
+  return `${event.attemptId}:${event.receipt}`
+}
+
+// Adapters receive the request's payment context on every call.
+export function send(client: BoundPaymentClient): Promise<Response> {
+  // @ts-expect-error the payment context is required
+  return client.fetch('https://example.com', undefined)
+}
+
+// Attempt-scoped fetches are plain Fetch functions.
+declare const fetcher: ReturnType<typeof machineFetch>
+export const scoped: typeof globalThis.fetch = fetcher.withAttempt('order-1')
