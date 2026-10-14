@@ -166,6 +166,8 @@ describe('resolvePolicy', () => {
     },
     ...(['maxPayment', 'maxFundingSpend'] as const).flatMap((name) => [
       ...[
+        { case: 'a null entry', entry: null },
+        { case: 'a string entry', entry: 'eip155:1' },
         { case: 'an empty network', entry: limit('', evmAsset, 1n) },
         { case: 'a blank network', entry: limit(' ', evmAsset, 1n) },
         { case: 'a non-string network', entry: { network: 1, asset: evmAsset, amount: 1n } },

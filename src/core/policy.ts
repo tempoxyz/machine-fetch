@@ -7,7 +7,7 @@ import type {
 } from '../interfaces/policy.js'
 import { PaymentPolicyError } from './errors.js'
 import { immutableSnapshot } from './immutable.js'
-import { assetKey, isTokenDecimals } from './validate.js'
+import { assetKey, isRecord, isTokenDecimals } from './validate.js'
 
 const defaults = {
   sameCurrencyOnly: true,
@@ -117,6 +117,7 @@ function assertAssetLimits(limits: readonly AssetAmount[], name: string): void {
   const keys = new Set<string>()
   for (const limit of limits) {
     if (
+      !isRecord(limit) ||
       typeof limit.network !== 'string' ||
       !limit.network.trim() ||
       typeof limit.asset !== 'string' ||
