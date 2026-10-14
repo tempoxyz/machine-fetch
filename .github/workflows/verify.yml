@@ -83,6 +83,35 @@ jobs:
       - name: Build and check isolated consumers
         run: pnpm build && pnpm check:package
 
+  latest-peers:
+    name: Latest in-range peers
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Secure runner
+        uses: tempoxyz/gh-actions/actions/secure-runner@55fe3b63d9612623cc51e6c62d9d62fbcb175fb0 # 2026-09-29T01-25-15Z-55fe3b63
+      - name: Clone repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        uses: ./.github/actions/install-dependencies
+      # The locked peers are the range floors. `pnpm add` saves the peer ranges but keeps locked
+      # versions that satisfy them, so `pnpm update` then resolves the newest versions the ranges
+      # and the minimum release age allow.
+      - name: Install newest in-range peers
+        shell: bash
+        run: |
+          node -e 'for (const [name, range] of Object.entries(require("./package.json").peerDependencies)) process.stdout.write(name + "@" + range + "\0")' | xargs -0 pnpm add -D --ignore-scripts
+          node -p 'Object.keys(require("./package.json").peerDependencies).join("\n")' | xargs pnpm update --ignore-scripts
+      - name: Check, build, and test
+        run: pnpm run "/^(build|check:examples|check:tests|check:types|test)$/"
+      - name: Check isolated consumers
+        run: pnpm check:package
+
   local-e2e:
     name: Local swap and payment E2E
     permissions:
