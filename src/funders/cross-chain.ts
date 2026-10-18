@@ -9,6 +9,7 @@ import {
   assetKey,
   canonicalIdentifier,
   isEvmAddress,
+  isPayer,
   isPositive,
   isRecord,
   isTokenDecimals,
@@ -168,7 +169,10 @@ export function crossChainFund(options: CrossChainFundOptions): CrossChainFunder
         decimals: to.decimals,
       })
     },
-    prepare(requirement, context) {
+    async prepare(requirement, context) {
+      // Funds delivered to an account that will not sign the payment cannot pay for it.
+      if (!isPayer(context.payer, to.account))
+        throw configuration('Cross-chain destination account is not the payer')
       return fund(requirement, context.policy, context.attemptId, context.signal)
     },
   })

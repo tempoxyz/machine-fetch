@@ -30,9 +30,9 @@ export type MppxExtension = Readonly<{
         challenge: Challenge.Challenge;
         credentialContext?: unknown;
         signal?: AbortSignal;
-    }>): MaybePromise<Readonly<{
-        credentialContext?: unknown;
-    }> | undefined>;
+        attemptId?: string;
+        payer?: string;
+    }>): MaybePromise<MppxPreparation | undefined>;
 }>;
 
 // @public
@@ -45,6 +45,12 @@ export function mppxFetch<const methods extends Mppx.Methods, const transport ex
 
 // @public
 export type MppxFetchOptions<methods extends Mppx.Methods = Mppx.Methods, transport extends Transport.AnyTransport = Transport.Transport> = Readonly<Omit<Mppx.create.Config<methods, transport>, 'onChallenge' | 'polyfill'> & Omit<MachineFetchOptions<unknown>, 'client'>>;
+
+// @public
+export type MppxPreparation = Readonly<{
+    credentialContext?: unknown;
+    funding?: FundingReceipt;
+}>;
 
 // @public
 export function mppxRequirement(challenge: Challenge.Challenge): PaymentRequirement;
