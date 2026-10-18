@@ -340,6 +340,17 @@ function extension(options?: MppxExtensionOptions): MppxExtension
 type MppxExtensionOptions = Omit<MachineFetchOptions<unknown>, 'client'> & {
   compose?(current: unknown, prepared: unknown): unknown
 }
+
+type MppxExtension = {
+  preparePayment(context: {
+    challenge: Challenge.Challenge
+    credentialContext?: unknown
+    signal?: AbortSignal
+    attemptId?: string
+  }): MaybePromise<MppxPreparation | undefined>
+}
+
+type MppxPreparation = { credentialContext?: unknown; funding?: FundingReceipt }
 ```
 
 Creates a method-agnostic Mppx CLI payment extension. Import the subpath as a namespace:
@@ -353,9 +364,14 @@ export default defineConfig({
 })
 ```
 
-Each payment runs as its own attempt with a random ID. Existing object credential context is
-shallow-merged with funder context, funder fields taking precedence; set `compose` for non-object
-contexts or custom semantics. Also exported: `MppxExtension`.
+Each payment runs as its own attempt: `attemptId`, when supplied, otherwise a random ID. A host
+that drives Mppx itself, such as a CLI calling `Mppx.createCredential`, persists the attempt ID
+before calling `preparePayment` and passes it again on a rerun, so interrupted funding is
+reconciled instead of repeated. An empty attempt ID is rejected with `INVALID_CONFIGURATION`.
+Existing object credential context is shallow-merged with funder context, funder fields taking
+precedence; set `compose` for non-object contexts or custom semantics. The result carries the
+funder's `funding` receipt, when it reported one, beside `credentialContext`; Mppx ignores it.
+Also exported: `MppxExtension`, `MppxPreparation`.
 
 ## `machine-fetch/adapters/x402`
 

@@ -372,9 +372,9 @@ describe('extension', () => {
       },
     })
 
-    await expect(
-      cliExtension.preparePayment({ challenge: paymentChallenge }),
-    ).resolves.toBeUndefined()
+    await expect(cliExtension.preparePayment({ challenge: paymentChallenge })).resolves.toEqual({
+      funding: receipt,
+    })
 
     expect(prepare).toHaveBeenCalledWith(
       expect.objectContaining({ amount: 100000n, asset, network: 'eip155:8453', protocol: 'x402' }),
@@ -411,6 +411,43 @@ describe('extension', () => {
     expect(contexts[0]?.attemptId).not.toBe(contexts[1]?.attemptId)
   })
 
+  test('uses the host attempt ID for funding and events', async () => {
+    const events: string[] = []
+    const prepare = vi.fn((..._args: unknown[]) => undefined)
+    const cliExtension = extension({
+      funders: [{ name: 'source', prepare }],
+      onEvent(event) {
+        events.push(event.attemptId)
+      },
+    })
+
+    await cliExtension.preparePayment({ challenge: paymentChallenge, attemptId: 'attempt-1' })
+    await cliExtension.preparePayment({ challenge: paymentChallenge, attemptId: 'attempt-1' })
+
+    expect(prepare.mock.calls.map((call) => (call[1] as PaymentContext).attemptId)).toEqual([
+      'attempt-1',
+      'attempt-1',
+    ])
+    await vi.waitFor(() => expect(events).toHaveLength(4))
+    expect(new Set(events)).toEqual(new Set(['attempt-1']))
+  })
+
+  test.each(['', ' '])('rejects the empty attempt ID %j before funding', async (attemptId) => {
+    const prepare = vi.fn()
+
+    await expect(
+      extension({ funders: [{ name: 'source', prepare }] }).preparePayment({
+        challenge: paymentChallenge,
+        attemptId,
+      }),
+    ).rejects.toStrictEqual(
+      new MachineFetchError('Attempt ID must be a non-empty string', {
+        code: 'INVALID_CONFIGURATION',
+      }),
+    )
+    expect(prepare).not.toHaveBeenCalled()
+  })
+
   test('stops before funding when the host signal is aborted', async () => {
     const prepare = vi.fn(() => undefined)
     const controller = new AbortController()
@@ -431,19 +468,42 @@ describe('extension', () => {
     {
       name: 'funding without context',
       preparation: { funding: availableReceipt('eip155:8453', asset, 1n) },
-      expected: undefined,
+      expected: { funding: availableReceipt('eip155:8453', asset, 1n) },
     },
     {
       name: 'funder context',
       preparation: { context: { source: 'relay' } },
       expected: { credentialContext: { source: 'relay' } },
     },
+    {
+      name: 'funder context and funding',
+      preparation: {
+        context: { source: 'relay' },
+        funding: availableReceipt('eip155:8453', asset, 1n),
+      },
+      expected: {
+        credentialContext: { source: 'relay' },
+        funding: availableReceipt('eip155:8453', asset, 1n),
+      },
+    },
   ])('maps $name to Mppx credential context', async ({ preparation, expected }) => {
     const cliExtension = extension({ funders: [{ name: 'source', prepare: () => preparation }] })
 
-    await expect(cliExtension.preparePayment({ challenge: paymentChallenge })).resolves.toEqual(
-      expected,
-    )
+    const prepared = await cliExtension.preparePayment({ challenge: paymentChallenge })
+
+    expect(prepared).toStrictEqual(expected)
+    if (prepared) expect(Object.isFrozen(prepared)).toBe(true)
+  })
+
+  test('returns a frozen snapshot of the funding receipt', async () => {
+    const funding = { ...availableReceipt('eip155:8453', asset, 1n) }
+    const cliExtension = extension({ funders: [{ name: 'source', prepare: () => ({ funding }) }] })
+
+    const prepared = await cliExtension.preparePayment({ challenge: paymentChallenge })
+    funding.amount = 2n
+
+    expect(prepared?.funding).toEqual(availableReceipt('eip155:8453', asset, 1n))
+    expect(Object.isFrozen(prepared?.funding)).toBe(true)
   })
 
   test('merges object credential contexts with funder fields taking precedence', async () => {

@@ -361,8 +361,11 @@ lets policy or funding failures stop credential creation.
 
 `extension(options?)` exposes the same policy and funder pipeline as a method-agnostic Mppx CLI
 extension. Mppx selects and displays the challenge, obtains optional user confirmation, then calls
-the extension immediately before credential creation. Each payment is its own attempt with a random
-ID and the host's signal, when it supplies one. Extensions run only when explicitly listed in
+the extension immediately before credential creation. Each payment is its own attempt, with the
+host's attempt ID and signal when it supplies them, otherwise a random ID and a signal that never
+aborts. Hosts that supply an attempt ID must persist it before preparation and use one ID per
+payment; preparation then reconciles funding interrupted by a crash, exactly as `withAttempt` does.
+The result also carries the funder's funding receipt, when it reported one. Extensions run only when explicitly listed in
 `mppx.config.ts`; `machine-fetch` does not install a separate CLI. Rejection aborts signing. When
 both Mppx and a funder provide object credential contexts, they are shallow-merged with funder
 fields taking precedence. `compose(current, prepared)` defines the combination for non-object

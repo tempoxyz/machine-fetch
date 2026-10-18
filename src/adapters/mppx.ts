@@ -6,8 +6,9 @@ import { immutableSnapshot } from '../core/immutable.js'
 import { machineFetch } from '../core/machine-fetch.js'
 import { createBeforePayment } from '../core/prepare.js'
 import { neverAborted } from '../core/time.js'
-import { isRecord } from '../core/validate.js'
+import { assertAttemptId, isRecord } from '../core/validate.js'
 import type { MaybePromise } from '../interfaces/common.js'
+import type { FundingReceipt } from '../interfaces/funder.js'
 import type {
   MachineFetch,
   MachineFetchOptions,
@@ -21,15 +22,28 @@ import {
   x402PaymentRequirement,
 } from './shared.js'
 
-/** Mppx CLI payment-extension contract. */
+/** Mppx CLI payment-extension contract, also usable by hosts that drive Mppx directly. */
 export type MppxExtension = Readonly<{
   preparePayment(
     context: Readonly<{
       challenge: Challenge.Challenge
       credentialContext?: unknown
       signal?: AbortSignal
+      /**
+       * Caller-chosen attempt ID; defaults to a random UUID. Persist it before calling so funding
+       * interrupted by a crash can be recovered; use one ID per payment.
+       */
+      attemptId?: string
     }>,
-  ): MaybePromise<Readonly<{ credentialContext?: unknown }> | undefined>
+  ): MaybePromise<MppxPreparation | undefined>
+}>
+
+/** Credential context for Mppx and, when a funder reported it, the funding evidence. */
+export type MppxPreparation = Readonly<{
+  /** Replaces the method-specific context supplied to credential creation. */
+  credentialContext?: unknown
+  /** Funding evidence from the funder; not proof of payment settlement. */
+  funding?: FundingReceipt
 }>
 
 /** Machine-fetch options accepted by {@link extension}; funders may return any Mppx context. */
@@ -110,34 +124,41 @@ export function fromMppx<
 }
 
 /**
- * Creates an Mppx CLI extension backed by machine-fetch policy and funders. Each payment gets a
- * random attempt ID and the host's signal, when it supplies one.
+ * Creates an Mppx CLI extension backed by machine-fetch policy and funders. Each payment uses the
+ * host's attempt ID, or a random one, and the host's signal, when it supplies one.
  */
 export function extension(options: MppxExtensionOptions = {}): MppxExtension {
   const { compose, ...machineFetchOptions } = options
   const beforePayment = createBeforePayment(machineFetchOptions)
+  const combine = (current: unknown, prepared: unknown): unknown => {
+    if (current === undefined) return prepared
+    if (prepared === undefined) return current
+    if (compose) return compose(current, prepared)
+    if (isRecord(current) && isRecord(prepared)) return Object.freeze({ ...current, ...prepared })
+    throw new MachineFetchError(
+      'Cannot combine non-object Mppx credential contexts. Provide compose.',
+      { code: 'INVALID_CONFIGURATION' },
+    )
+  }
   return Object.freeze({
-    async preparePayment({ challenge, credentialContext, signal }) {
+    async preparePayment({
+      attemptId = crypto.randomUUID(),
+      challenge,
+      credentialContext,
+      signal,
+    }) {
+      assertAttemptId(attemptId)
       const prepared = await beforePayment(
         mppxRequirement(challenge),
-        Object.freeze({ attemptId: crypto.randomUUID(), signal: signal ?? neverAborted }),
+        Object.freeze({ attemptId, signal: signal ?? neverAborted }),
       )
-      if (!prepared || !Object.hasOwn(prepared, 'context')) return
-      if (credentialContext === undefined)
-        return Object.freeze({ credentialContext: prepared.context })
-      if (prepared.context === undefined) return Object.freeze({ credentialContext })
-      if (compose)
-        return Object.freeze({
-          credentialContext: compose(credentialContext, prepared.context),
-        })
-      if (isRecord(credentialContext) && isRecord(prepared.context))
-        return Object.freeze({
-          credentialContext: Object.freeze({ ...credentialContext, ...prepared.context }),
-        })
-      throw new MachineFetchError(
-        'Cannot combine non-object Mppx credential contexts. Provide compose.',
-        { code: 'INVALID_CONFIGURATION' },
-      )
+      const funding = prepared?.funding ? { funding: immutableSnapshot(prepared.funding) } : {}
+      if (!prepared || !Object.hasOwn(prepared, 'context'))
+        return prepared?.funding ? Object.freeze(funding) : undefined
+      return Object.freeze({
+        credentialContext: combine(credentialContext, prepared.context),
+        ...funding,
+      })
     },
   })
 }
