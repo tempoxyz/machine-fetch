@@ -124,6 +124,7 @@ export type PaymentClient<context = never> = Readonly<{
 export type PaymentContext = Readonly<{
     attemptId: string;
     signal: AbortSignal;
+    payer?: string;
 }>;
 
 // @public

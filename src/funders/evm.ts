@@ -16,6 +16,7 @@ import {
   assetKey,
   isEvmAddress,
   isEvmNetwork,
+  isPayer,
   isTokenDecimals,
 } from '../core/validate.js'
 import type {
@@ -101,6 +102,9 @@ export function evmFund(options: EvmFundOptions): Funder {
       if (!client) throw configuration(`No Viem client configured for chain ${resolved.chainId}`)
       const account = configured.account ?? client.account?.address
       if (!account) throw configuration('An EVM account address is required')
+      // Funds acquired by an account that will not sign the payment cannot pay for it.
+      if (!isPayer(context.payer, account))
+        throw configuration('EVM funding account is not the payer')
       // Stryker disable next-line MethodExpression: any consistent case fold yields equal lock keys
       const key = `${resolved.chainId}:${account.toLowerCase()}`
       return withLock(locks, key, () =>

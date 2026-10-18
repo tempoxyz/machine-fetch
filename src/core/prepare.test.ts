@@ -477,6 +477,38 @@ describe('fundPayment', () => {
     })
   })
 
+  test('passes a supplied payer to the funder', async () => {
+    const prepare = vi.fn(() => undefined)
+    const paymentPlan = await planPayment(requirement, { funders: [{ name: 'wallet', prepare }] })
+
+    await fundPayment(paymentPlan, { attemptId: 'attempt-1', payer: recipient })
+
+    expect(prepare).toHaveBeenCalledWith(paymentPlan.requirement, {
+      attemptId: 'attempt-1',
+      policy: paymentPlan.policy,
+      signal: neverAborted,
+      payer: recipient,
+    })
+  })
+
+  test.each<{ name: string; payer: unknown }>([
+    { name: 'an empty string', payer: '' },
+    { name: 'spaces', payer: '  ' },
+    { name: 'a number', payer: 1 },
+  ])('rejects $name as the payer before funding', async ({ payer }) => {
+    const prepare = vi.fn(() => undefined)
+    const paymentPlan = await planPayment(requirement, { funders: [{ name: 'wallet', prepare }] })
+
+    await expect(
+      fundPayment(paymentPlan, { payer } as Partial<PaymentContext>),
+    ).rejects.toStrictEqual(
+      new MachineFetchError('Payer must be a non-empty string', {
+        code: 'INVALID_CONFIGURATION',
+      }),
+    )
+    expect(prepare).not.toHaveBeenCalled()
+  })
+
   test.each<{ name: string; attemptId: unknown }>([
     { name: 'an empty string', attemptId: '' },
     { name: 'spaces', attemptId: '  ' },
@@ -604,6 +636,20 @@ describe('createBeforePayment', () => {
     })
     return { beforePayment, events }
   }
+
+  test('threads the payment context payer to the funder', async () => {
+    const prepare = vi.fn<Funder['prepare']>(() => undefined)
+    const { beforePayment } = pipeline([{ name: 'wallet', prepare }])
+
+    await beforePayment(requirement, { ...context(), payer: recipient })
+
+    expect(prepare.mock.calls[0]?.[1]).toStrictEqual({
+      attemptId: 'attempt-1',
+      policy: resolvePolicy(),
+      signal: neverAborted,
+      payer: recipient,
+    })
+  })
 
   test('threads the attempt ID through funding and every event', async () => {
     const prepare = vi.fn<Funder['prepare']>(() => ({ funding: receipt }))

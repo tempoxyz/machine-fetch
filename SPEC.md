@@ -132,6 +132,16 @@ resolved policy as `FundContext`, and every lifecycle event carries its `attempt
   signal that never aborts, even when a `Request` input carries its own. Otherwise it is the
   `Request` input's signal, or a signal that never aborts.
 
+- `payer` is optional: the account that will sign the payment credential, when the host knows it.
+  `fundPayment` and the Mppx `extension` accept it and reject an empty or non-string value with
+  `INVALID_CONFIGURATION`. `machineFetch` does not set it, because its payment clients choose the
+  signing account.
+
+Funders that deliver funds to an account must not deliver them to an account that will not pay.
+When `payer` is set and is not that account (EVM addresses compare case-insensitively),
+`crossChainFund` and `evmFund` reject the payment with `FundingError` code `INVALID_CONFIGURATION`
+before reading balances, quoting, or claiming an operation.
+
 Funders that perform durable or idempotent work key it on the attempt ID: `crossChainFund` uses it
 as the operation ID, and Privy routes use it as the provider idempotency key. To recover funding
 interrupted by a crash, persist an ID before the call and retry the same request through
@@ -361,8 +371,11 @@ lets policy or funding failures stop credential creation.
 
 `extension(options?)` exposes the same policy and funder pipeline as a method-agnostic Mppx CLI
 extension. Mppx selects and displays the challenge, obtains optional user confirmation, then calls
-the extension immediately before credential creation. Each payment is its own attempt with a random
-ID and the host's signal, when it supplies one. Extensions run only when explicitly listed in
+the extension immediately before credential creation. Each payment is its own attempt, with the
+host's attempt ID and signal when it supplies them, otherwise a random ID and a signal that never
+aborts. Hosts that supply an attempt ID must persist it before preparation and use one ID per
+payment; preparation then reconciles funding interrupted by a crash, exactly as `withAttempt` does.
+The result also carries the funder's funding receipt, when it reported one. Extensions run only when explicitly listed in
 `mppx.config.ts`; `machine-fetch` does not install a separate CLI. Rejection aborts signing. When
 both Mppx and a funder provide object credential contexts, they are shallow-merged with funder
 fields taking precedence. `compose(current, prepared)` defines the combination for non-object
