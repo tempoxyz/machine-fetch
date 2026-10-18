@@ -31,6 +31,7 @@ export type MppxExtension = Readonly<{
         credentialContext?: unknown;
         signal?: AbortSignal;
         attemptId?: string;
+        payer?: string;
     }>): MaybePromise<MppxPreparation | undefined>;
 }>;
 

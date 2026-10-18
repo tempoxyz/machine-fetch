@@ -11,7 +11,7 @@ import { PaymentPolicyError } from './errors.js'
 import { immutableSnapshot } from './immutable.js'
 import { assertRequirement, resolvePolicy } from './policy.js'
 import { neverAborted } from './time.js'
-import { assertAttemptId, canonicalIdentifier } from './validate.js'
+import { assertAttemptId, assertPayer, canonicalIdentifier } from './validate.js'
 
 type PrepareOptions<context> = Pick<MachineFetchOptions<context>, 'funders' | 'onEvent' | 'policy'>
 
@@ -105,12 +105,18 @@ export async function fundPayment<context = never>(
     })
   const attemptId = context.attemptId ?? crypto.randomUUID()
   assertAttemptId(attemptId)
-  return fund(paymentPlan, { attemptId, signal: context.signal ?? neverAborted })
+  if (context.payer !== undefined) assertPayer(context.payer)
+  return fund(paymentPlan, {
+    attemptId,
+    signal: context.signal ?? neverAborted,
+    // Stryker disable next-line ConditionalExpression: fund drops an explicit undefined payer exactly like an omitted one
+    ...(context.payer === undefined ? {} : { payer: context.payer }),
+  })
 }
 
 async function fund<context>(
   { funder, requirement, policy }: PaymentPlan<context>,
-  { attemptId, signal }: PaymentContext,
+  { attemptId, signal, payer }: PaymentContext,
 ): Promise<PaymentPreparation<context> | undefined> {
   signal.throwIfAborted()
   if (!funder) return undefined
@@ -118,7 +124,10 @@ async function fund<context>(
     throw new PaymentPolicyError('Funder does not enforce maxFundingSpend', {
       code: 'INVALID_CONFIGURATION',
     })
-  const prepared = await funder.prepare(requirement, Object.freeze({ attemptId, policy, signal }))
+  const prepared = await funder.prepare(
+    requirement,
+    Object.freeze({ attemptId, policy, signal, ...(payer === undefined ? {} : { payer }) }),
+  )
   signal.throwIfAborted()
   return prepared
 }

@@ -367,6 +367,30 @@ describe('payment resolution', () => {
     expect(f.balance).not.toHaveBeenCalled()
   })
 
+  test.each([
+    { name: 'another account', payer: '0x0000000000000000000000000000000000000002' },
+    { name: 'a non-EVM payer', payer: 'payer' },
+  ])('rejects a payment signed by $name before any funding work', async ({ payer }) => {
+    const f = setup()
+    await rejectsExactly(
+      f.funder.prepare(requirement, context({ payer })),
+      configuration('Cross-chain destination account is not the payer'),
+    )
+    expect(f.balance).not.toHaveBeenCalled()
+    expect(f.quote).not.toHaveBeenCalled()
+    expect(f.entries.size).toBe(0)
+  })
+
+  test.each([
+    { name: 'the destination account', payer: account },
+    { name: 'its lowercase spelling', payer: account.toLowerCase() },
+  ])('funds a payment signed by $name', async ({ payer }) => {
+    const f = setup()
+    await expect(f.funder.prepare(requirement, context({ payer }))).resolves.toMatchObject({
+      funding: { status: 'acquired' },
+    })
+  })
+
   test('requires matching currencies unless the policy allows conversion', async () => {
     const f = setup({}, { from: { ...from, currency: 'EUR' } })
     await rejectsExactly(
