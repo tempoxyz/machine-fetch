@@ -26,9 +26,12 @@
 ## Verification
 
 - Add table-driven tests or fixtures for behavior changes.
-- `pnpm test` enforces 100% coverage of `src/`. `pnpm test:mutation` runs Stryker over `src/`, and CI
-  fails on any surviving mutant. Kill new survivors with tests; mark a mutant equivalent
-  inline (`// Stryker disable next-line <Mutator>: <reason>`) only when no test can observe it.
+- `pnpm test` enforces 100% coverage of `src/`. `pnpm test:mutation` runs Stryker over `src/`; it is
+  too slow for pull requests, so the daily Mutation workflow runs it on `main` and tracks surviving
+  mutants in one "Surviving mutants on main" issue. Run it locally (`--mutate <glob>` narrows it) when
+  changing payment, policy, or funding logic. Kill new survivors with tests; mark a mutant
+  equivalent inline (`// Stryker disable next-line <Mutator>: <reason>`) only when no test can
+  observe it.
 - Public API changes must update the reports in `api/` with `pnpm api:update`; CI fails when the built
   declarations drift from them. Compile-time contracts live in `test/types/`.
 - Run `pnpm check`, `pnpm test`, `pnpm build`, and `pnpm audit` before release.
