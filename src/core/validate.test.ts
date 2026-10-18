@@ -2,11 +2,13 @@ import { describe, expect, test } from 'vitest'
 import { FundingError, MachineFetchError } from './errors.js'
 import {
   assertAttemptId,
+  assertPayer,
   assertQuoteOptions,
   assetKey,
   canonicalIdentifier,
   isEvmAddress,
   isEvmNetwork,
+  isPayer,
   isPositive,
   isRecord,
   isTokenDecimals,
@@ -205,5 +207,29 @@ describe('validate', () => {
     expect(thrown(() => assertQuoteOptions(options))).toStrictEqual(
       new FundingError(message, { code: 'INVALID_CONFIGURATION' }),
     )
+  })
+
+  test.each([
+    { payer: undefined, account: address, expected: true },
+    { payer: address, account: address, expected: true },
+    { payer: upper, account: address, expected: true },
+    { payer: address, account: upper, expected: true },
+    { payer: 'custom-payer', account: 'custom-payer', expected: true },
+    { payer: 'CUSTOM-PAYER', account: 'custom-payer', expected: false },
+    { payer: `0x${'cd'.repeat(20)}`, account: address, expected: false },
+    { payer: 'payer', account: address, expected: false },
+    { payer: `${address}0`, account: `${address}0`.toUpperCase(), expected: false },
+  ])('isPayer($payer, $account) is $expected', ({ payer, account, expected }) => {
+    expect(isPayer(payer, account)).toBe(expected)
+  })
+
+  test.each(['', ' ', 1, undefined])('assertPayer rejects %j', (payer) => {
+    expect(thrown(() => assertPayer(payer))).toStrictEqual(
+      new MachineFetchError('Payer must be a non-empty string', { code: 'INVALID_CONFIGURATION' }),
+    )
+  })
+
+  test('assertPayer accepts a non-empty string', () => {
+    expect(() => assertPayer(address)).not.toThrow()
   })
 })

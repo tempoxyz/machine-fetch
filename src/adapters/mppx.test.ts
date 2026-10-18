@@ -448,6 +448,40 @@ describe('extension', () => {
     expect(prepare).not.toHaveBeenCalled()
   })
 
+  test('passes the host payer to funders', async () => {
+    const prepare = vi.fn((..._args: unknown[]) => undefined)
+    const payer = '0x0000000000000000000000000000000000000003'
+
+    await extension({ funders: [{ name: 'source', prepare }] }).preparePayment({
+      challenge: paymentChallenge,
+      attemptId: 'attempt-1',
+      payer,
+    })
+
+    expect(prepare.mock.calls[0]?.[1]).toStrictEqual({
+      attemptId: 'attempt-1',
+      policy: expect.anything(),
+      signal: neverAborted,
+      payer,
+    })
+  })
+
+  test('rejects an empty payer before funding', async () => {
+    const prepare = vi.fn()
+
+    await expect(
+      extension({ funders: [{ name: 'source', prepare }] }).preparePayment({
+        challenge: paymentChallenge,
+        payer: ' ',
+      }),
+    ).rejects.toStrictEqual(
+      new MachineFetchError('Payer must be a non-empty string', {
+        code: 'INVALID_CONFIGURATION',
+      }),
+    )
+    expect(prepare).not.toHaveBeenCalled()
+  })
+
   test('stops before funding when the host signal is aborted', async () => {
     const prepare = vi.fn(() => undefined)
     const controller = new AbortController()

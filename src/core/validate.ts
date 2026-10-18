@@ -46,6 +46,23 @@ export function assertAttemptId(attemptId: unknown): asserts attemptId is string
     })
 }
 
+/** Rejects a payer that cannot identify a signing account. */
+export function assertPayer(payer: unknown): asserts payer is string {
+  if (typeof payer !== 'string' || !payer.trim())
+    throw new MachineFetchError('Payer must be a non-empty string', {
+      code: 'INVALID_CONFIGURATION',
+    })
+}
+
+/** Whether an optional payer is `account`; EVM addresses compare case-insensitively. */
+export function isPayer(payer: string | undefined, account: string): boolean {
+  return (
+    payer === undefined ||
+    payer === account ||
+    (isEvmAddress(payer) && payer.toLowerCase() === account.toLowerCase())
+  )
+}
+
 /** Whether a value is a non-array object. */
 export function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)

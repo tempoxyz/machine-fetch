@@ -132,6 +132,16 @@ resolved policy as `FundContext`, and every lifecycle event carries its `attempt
   signal that never aborts, even when a `Request` input carries its own. Otherwise it is the
   `Request` input's signal, or a signal that never aborts.
 
+- `payer` is optional: the account that will sign the payment credential, when the host knows it.
+  `fundPayment` and the Mppx `extension` accept it and reject an empty or non-string value with
+  `INVALID_CONFIGURATION`. `machineFetch` does not set it, because its payment clients choose the
+  signing account.
+
+Funders that deliver funds to an account must not deliver them to an account that will not pay.
+When `payer` is set and is not that account (EVM addresses compare case-insensitively),
+`crossChainFund` and `evmFund` reject the payment with `FundingError` code `INVALID_CONFIGURATION`
+before reading balances, quoting, or claiming an operation.
+
 Funders that perform durable or idempotent work key it on the attempt ID: `crossChainFund` uses it
 as the operation ID, and Privy routes use it as the provider idempotency key. To recover funding
 interrupted by a crash, persist an ID before the call and retry the same request through

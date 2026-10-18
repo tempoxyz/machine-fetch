@@ -462,6 +462,49 @@ describe('evmFund', () => {
     },
   )
 
+  test.each([
+    { name: 'another account', overrides: {}, signer: payer },
+    { name: 'the client account', overrides: { account: payer }, signer: account },
+    { name: 'a non-EVM payer', overrides: {}, signer: 'payer' },
+  ])('rejects a payment signed by $name before any balance read', async ({ overrides, signer }) => {
+    const quote = vi.fn()
+    const balance = vi.fn(() => 0n)
+    const source = evmFund({
+      outputs: [target],
+      inputs: [usdc],
+      routes: [route({ quote })],
+      client: () => client,
+      balance,
+      ...overrides,
+    })
+    await expect(source.prepare(requirement, { ...context, payer: signer })).rejects.toStrictEqual(
+      invalidConfiguration('EVM funding account is not the payer'),
+    )
+    expect(balance).not.toHaveBeenCalled()
+    expect(quote).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    { name: 'the client account', overrides: {}, signer: account },
+    {
+      name: 'a configured account in lowercase',
+      overrides: { account: payer },
+      signer: payer.toLowerCase(),
+    },
+  ])('funds a payment signed by $name', async ({ overrides, signer }) => {
+    const source = evmFund({
+      outputs: [target],
+      inputs: [usdc],
+      routes: [route()],
+      client: () => client,
+      balance: () => 1_000n,
+      ...overrides,
+    })
+    await expect(source.prepare(requirement, { ...context, payer: signer })).resolves.toMatchObject(
+      { funding: { status: 'available' } },
+    )
+  })
+
   test('isolates route failures and uses another valid quote', async () => {
     let funded = false
     const execute = vi.fn(() => {

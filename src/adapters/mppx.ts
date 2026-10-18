@@ -6,7 +6,7 @@ import { immutableSnapshot } from '../core/immutable.js'
 import { machineFetch } from '../core/machine-fetch.js'
 import { createBeforePayment } from '../core/prepare.js'
 import { neverAborted } from '../core/time.js'
-import { assertAttemptId, isRecord } from '../core/validate.js'
+import { assertAttemptId, assertPayer, isRecord } from '../core/validate.js'
 import type { MaybePromise } from '../interfaces/common.js'
 import type { FundingReceipt } from '../interfaces/funder.js'
 import type {
@@ -34,6 +34,8 @@ export type MppxExtension = Readonly<{
        * interrupted by a crash can be recovered; use one ID per payment.
        */
       attemptId?: string
+      /** Account that will sign the credential; funders reject delivering funds to another. */
+      payer?: string
     }>,
   ): MaybePromise<MppxPreparation | undefined>
 }>
@@ -145,12 +147,19 @@ export function extension(options: MppxExtensionOptions = {}): MppxExtension {
       attemptId = crypto.randomUUID(),
       challenge,
       credentialContext,
+      payer,
       signal,
     }) {
       assertAttemptId(attemptId)
+      if (payer !== undefined) assertPayer(payer)
       const prepared = await beforePayment(
         mppxRequirement(challenge),
-        Object.freeze({ attemptId, signal: signal ?? neverAborted }),
+        Object.freeze({
+          attemptId,
+          signal: signal ?? neverAborted,
+          // Stryker disable next-line ConditionalExpression: funding drops an explicit undefined payer exactly like an omitted one
+          ...(payer === undefined ? {} : { payer }),
+        }),
       )
       const funding = prepared?.funding ? { funding: immutableSnapshot(prepared.funding) } : {}
       if (!prepared || !Object.hasOwn(prepared, 'context'))

@@ -37,6 +37,11 @@ export type PaymentContext = Readonly<{
   attemptId: string
   /** Request cancellation; abort does not prove that funds have not moved. */
   signal: AbortSignal
+  /**
+   * Account that will sign the payment credential, when the host knows it. Funders that deliver
+   * funds to an account reject a payment whose payer is a different account, before funds move.
+   */
+  payer?: string
 }>
 
 /** Hook called immediately before a protocol client creates a credential. */

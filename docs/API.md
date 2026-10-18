@@ -32,6 +32,7 @@ type MachineFetch = {
 type PaymentContext = {
   attemptId: string
   signal: AbortSignal
+  payer?: string
 }
 ```
 
@@ -197,7 +198,8 @@ type PaymentPlan<context = never> = {
 funds. `fundPayment` runs the plan's funder, if any. Plans are opaque: only a plan returned by
 `planPayment` can be funded, and copies or hand-built plans are rejected with
 `INVALID_CONFIGURATION`. A missing `attemptId` becomes a random UUID and a missing `signal` never
-aborts. `machineFetch` composes both steps.
+aborts. `payer`, when supplied, names the account that will sign the credential; it must be a
+non-empty string and reaches the funder in `FundContext`. `machineFetch` composes both steps.
 
 ### Events
 
@@ -347,6 +349,7 @@ type MppxExtension = {
     credentialContext?: unknown
     signal?: AbortSignal
     attemptId?: string
+    payer?: string
   }): MaybePromise<MppxPreparation | undefined>
 }
 
