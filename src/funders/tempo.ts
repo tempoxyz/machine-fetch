@@ -1,11 +1,12 @@
 import { type Address, getAddress } from 'viem'
 import { tempo } from 'viem/chains'
+import { pathusd, usdce } from 'viem/tokens'
 import { FundingError } from '../core/errors.js'
 import { assetKey, isEvmAddress } from '../core/validate.js'
 import type { Funder } from '../interfaces/funder.js'
 
-const pathUsd = '0x20c0000000000000000000000000000000000000'
-const tempoUsdc = '0x20C000000000000000000000b9537d11c60E8b50'
+const pathUsd = pathusd(42431).address
+const tempoUsdc = getAddress(usdce(4217).address)
 
 /** TIP-20 tokens always use six decimals. */
 const tip20Decimals = 6

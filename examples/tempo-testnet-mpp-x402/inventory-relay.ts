@@ -8,9 +8,10 @@ import { createClient, createPublicClient, erc20Abi, type Hex, http } from 'viem
 import { privateKeyToAccount } from 'viem/accounts'
 import { baseSepolia } from 'viem/chains'
 import { Actions, Addresses, Chain } from 'viem/tempo'
+import { usdc } from 'viem/tokens'
 
 /** Canonical USDC contract used by x402 on Base Sepolia. */
-export const baseUsdc = '0x036CbD53842c5426634e7929541eC2318f3dCF7e'
+export const baseUsdc = usdc(84532).address
 
 /** Test accounts used by the inventory relay. */
 export type RelayOptions = Readonly<{
