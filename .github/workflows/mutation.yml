@@ -1,0 +1,95 @@
+name: Mutation
+
+# Mutation testing is too slow for every pull request. It runs daily on main and tracks surviving
+# mutants in one open issue, which closes when a later run is clean.
+on:
+  schedule:
+    - cron: "0 7 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  mutation:
+    name: Mutation tests (${{ matrix.shard }})
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: core
+            mutate: "src/core/**/*.ts,!src/**/*.test.ts"
+          - shard: funders
+            mutate: "src/funders/**/*.ts,!src/**/*.test.ts"
+          - shard: adapters, routes, and stores
+            mutate: "src/**/*.ts,!src/core/**,!src/funders/**,!src/interfaces/**,!src/**/*.test.ts"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Secure runner
+        uses: tempoxyz/gh-actions/actions/secure-runner@947d9a3ccb2425a9c94d563fd721cc0e33c89e26 # 2026-10-15T00-15-06Z-947d9a3c
+      - name: Clone repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        uses: ./.github/actions/install-dependencies # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+      - name: Run mutation tests
+        env:
+          MUTATE: ${{ matrix.mutate }}
+        run: pnpm test:mutation --mutate "$MUTATE"
+      - name: Summarize undetected mutants
+        if: always()
+        run: node scripts/mutation-summary.mjs >> "$GITHUB_STEP_SUMMARY"
+
+  report:
+    name: Report surviving mutants
+    needs: mutation
+    # Only main's results describe main; a manual run on another branch must not open or close the issue.
+    if: always() && github.repository == 'tempoxyz/machine-fetch' && github.ref == 'refs/heads/main'
+    permissions:
+      actions: read
+      id-token: write
+      issues: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Secure runner
+        uses: tempoxyz/gh-actions/actions/secure-runner@947d9a3ccb2425a9c94d563fd721cc0e33c89e26 # 2026-10-15T00-15-06Z-947d9a3c
+      - name: Open, update, or close the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.mutation.result }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.sha }}
+        run: |
+          title='Surviving mutants on main'
+          issue=$(gh issue list --state open --search "in:title \"$title\"" --json number,title \
+            --jq "map(select(.title == \"$title\")) | first | .number // empty")
+          if [ "$RESULT" = success ]; then
+            if [ -n "$issue" ]; then
+              gh issue comment "$issue" --body "Mutation tests pass on \`$SHA\` ([run]($RUN_URL)). Closing."
+              gh issue close "$issue" --reason completed
+            fi
+            exit 0
+          fi
+          # Any non-success, including a timed-out or cancelled shard, needs attention.
+          shards=$(gh run view "$RUN_ID" --json jobs \
+            --jq '.jobs[] | select(.name | startswith("Mutation tests")) | "| \(.name) | \(.conclusion // .status) |"')
+          body=$(printf '%s\n' \
+            "Mutation tests did not pass on \`$SHA\` ([run]($RUN_URL)). Each shard's job summary lists its undetected mutants." \
+            '' '| Shard | Result |' '| --- | --- |' "$shards" '' \
+            'Kill survivors with tests, or mark a mutant equivalent inline when no test can observe it (see AGENTS.md).')
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi
