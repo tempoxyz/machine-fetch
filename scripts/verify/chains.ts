@@ -1,6 +1,8 @@
+import { type Address, getAddress } from 'viem'
 import { base, mainnet, tempo } from 'viem/chains'
+import { ousd as core_ousd, usdc as core_usdc, usdce } from 'viem/tokens'
 
-const tempoOusd = '0x20c0000000000000000000006a37da5c996874be'
+const tempoOusd = core_ousd(4217).address.toLowerCase() as Address
 
 /**
  * Mainnet chains, assets, and RPC endpoints used by the funded runners. Addresses compared
@@ -12,21 +14,21 @@ export const chains = {
     chain: tempo.extend({ feeToken: tempoOusd }),
     rpc: 'https://rpc.tempo.xyz',
     ousd: tempoOusd,
-    usdc: '0x20C000000000000000000000b9537d11c60E8b50',
+    usdc: getAddress(usdce(4217).address),
   },
   8453: {
     name: 'base',
     chain: base,
     rpc: 'https://mainnet.base.org',
     fallbackRpc: 'https://base-rpc.publicnode.com',
-    ousd: '0xb2000000000000000000002feb517dfec7415344',
-    usdc: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913',
+    ousd: core_ousd(8453).address.toLowerCase() as Address,
+    usdc: core_usdc(8453).address.toLowerCase() as Address,
   },
   1: {
     name: 'ethereum',
     chain: mainnet,
     rpc: 'https://ethereum.publicnode.com',
-    ousd: '0x9f6f3991d525015a6f8caf062c83b62fd3ac4436',
+    ousd: core_ousd(1).address.toLowerCase() as Address,
   },
 } as const
 
