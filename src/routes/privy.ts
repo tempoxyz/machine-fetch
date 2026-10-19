@@ -90,11 +90,11 @@ export type PrivyRouteOptions = Readonly<{
 
 /**
  * Creates an estimate-only, exact-output EVM route executed as a Privy wallet action. The request's
- * `attemptId` is Privy's idempotency key, so retrying an attempt resumes its action rather than
+ * `operationId` is Privy's idempotency key, so retrying an operation resumes its action rather than
  * swapping again. Once Privy execution may have started, failures are `FundingRecoveryError`s for
- * the attempt, with the wallet-action ID as `reference` when it is known.
+ * the operation, with the wallet-action ID as `reference` when it is known.
  */
-export function privySwap(options: PrivyRouteOptions): EvmRoute {
+export function privyEvmRoute(options: PrivyRouteOptions): EvmRoute {
   const configured = validateOptions(options)
   return evmRoute({
     name: 'privy',
@@ -118,7 +118,7 @@ export function privySwap(options: PrivyRouteOptions): EvmRoute {
       assertWallet(request.account, configured.wallet.address)
       const parameters = withAuthorization(configured.authorizationContext, {
         ...sameChainSwapParameters(request),
-        idempotency_key: idempotencyKey(request.attemptId),
+        idempotency_key: idempotencyKey(request.operationId),
       })
       const swaps = configured.client.wallets().swaps()
       assertSubmittable(request)
@@ -129,7 +129,7 @@ export function privySwap(options: PrivyRouteOptions): EvmRoute {
         validateActionIdentity(action, configured.wallet.id)
         actionId = action.id
       } catch (cause) {
-        throw new FundingRecoveryError(request.attemptId, { cause })
+        throw new FundingRecoveryError(request.operationId, { cause })
       }
       try {
         const completed = await waitForAction(
@@ -141,7 +141,7 @@ export function privySwap(options: PrivyRouteOptions): EvmRoute {
         const amounts = validateAction(completed, sameChainTerms(request))
         return Object.freeze({ amountIn: amounts.amountIn, reference: actionId })
       } catch (cause) {
-        throw new FundingRecoveryError(request.attemptId, { cause, reference: actionId })
+        throw new FundingRecoveryError(request.operationId, { cause, reference: actionId })
       }
     },
   })
@@ -152,13 +152,15 @@ export function privySwap(options: PrivyRouteOptions): EvmRoute {
  * request ID is Privy's idempotency key, and every accepted wallet action, even a failed one, is
  * returned for persistence so its status is reconciled rather than resubmitted.
  */
-export function privyRoute(options: PrivyRouteOptions): CrossChainRoute<EstimatedCrossChainQuote> {
+export function privyCrossChainRoute(
+  options: PrivyRouteOptions,
+): CrossChainRoute<EstimatedCrossChainQuote> {
   const configured = validateOptions(options)
   return Object.freeze({
     name: 'privy',
     executionMode: 'provider-managed' as const,
     async quote(request) {
-      assertWallet(request.from.account, configured.wallet.address)
+      assertWallet(request.from.owner, configured.wallet.address)
       const response = await configured.client
         .wallets()
         .swaps()
@@ -172,14 +174,14 @@ export function privyRoute(options: PrivyRouteOptions): CrossChainRoute<Estimate
         amountOut: quote.amountOut,
         minAmountOut: quote.minAmountOut,
         expiresAt: Math.min(quote.expiresAt ?? request.deadline, request.deadline),
-        reference: request.id,
+        reference: request.operationId,
       })
     },
     async submit({ request }) {
-      assertWallet(request.from.account, configured.wallet.address)
+      assertWallet(request.from.owner, configured.wallet.address)
       const parameters = withAuthorization(configured.authorizationContext, {
         ...swapParameters(request),
-        idempotency_key: idempotencyKey(request.id),
+        idempotency_key: idempotencyKey(request.operationId),
       })
       const swaps = configured.client.wallets().swaps()
       assertSubmittable(request)
@@ -293,7 +295,7 @@ function swapParameters(request: CrossChainRequest) {
     destination: {
       asset_address: request.to.asset,
       caip2: request.to.network,
-      destination_address: request.to.account,
+      destination_address: request.to.owner,
     },
     slippage_bps: request.maxSlippageBps,
   }

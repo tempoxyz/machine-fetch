@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import fc from 'fast-check'
@@ -9,7 +9,7 @@ import type { BoundedCrossChainQuote, CrossChainOperation } from '../interfaces/
 import { fileStore } from './file.js'
 import { localStorageStore } from './local-storage.js'
 import { memoryStore } from './memory.js'
-import { deserialize, serialize } from './serialization.js'
+import { deserialize, recordId, serialize } from './serialization.js'
 
 const directories: string[] = []
 function directory() {
@@ -99,6 +99,40 @@ describe.each([
       'Unknown',
     )
   })
+  test('lists live operations with references and omits released ones', async () => {
+    const open = create()
+    const store = open()
+    const second = {
+      ...operation,
+      id: 'second',
+      request: { ...operation.request, operationId: 'second' },
+    }
+    const released = {
+      ...operation,
+      id: 'released',
+      request: { ...operation.request, operationId: 'released' },
+    }
+    expect(await store.list()).toEqual([])
+    await store.claim(operation)
+    await store.claim(second)
+    await store.claim(released)
+    await store.setReference(second.id, 'transaction')
+    await store.release?.(released.id)
+    const listed = await open().list()
+    expect([...listed].sort((left, right) => left.id.localeCompare(right.id))).toEqual([
+      operation,
+      { ...second, reference: 'transaction' },
+    ])
+    Object.assign(listed[0]?.quote ?? {}, { amountIn: 777n })
+    expect(await store.get(listed[0]?.id ?? '')).not.toHaveProperty('quote.amountIn', 777n)
+  })
+  test('lists a released ID again after it is claimed anew', async () => {
+    const store = create()()
+    await store.claim(operation)
+    await store.release?.(operation.id)
+    await store.claim(operation)
+    expect(await store.list()).toEqual([operation])
+  })
   test('conflicting concurrent references never overwrite the winner', async () => {
     const open = create()
     await open().claim(operation)
@@ -138,6 +172,89 @@ test.each(['storage', 'locks', 'navigator'])('browser rejects unavailable %s', (
       : { locks: missing === 'locks' ? undefined : options.locks },
   )
   expect(() => localStorageStore()).toThrow('required')
+})
+
+test('browser list ignores keys outside its prefix', async () => {
+  const options = browserStorage()
+  const store = localStorageStore(options)
+  await store.claim(operation)
+  await localStorageStore({ ...options, prefix: 'other' }).claim(operation)
+  for (const key of ['plain', '{}', '[]', JSON.stringify(['machine-fetch:operations'])])
+    options.values.set(key, 'unrelated')
+  options.values.set(JSON.stringify(['machine-fetch:operations', 1]), 'unrelated')
+  options.values.set(JSON.stringify(['machine-fetch:operations', 'x', 'y']), 'unrelated')
+  expect(await store.list()).toEqual([operation])
+})
+
+test('browser list rejects a corrupt record under its prefix', async () => {
+  const options = browserStorage()
+  options.values.set(JSON.stringify(['machine-fetch:operations', 'corrupt']), '{}')
+  await expect(localStorageStore(options).list()).rejects.toStrictEqual(invalidRecord)
+})
+
+test('browser list skips keys removed while it enumerates', async () => {
+  const options = browserStorage()
+  const key = JSON.stringify(['machine-fetch:operations', 'removed'])
+  const storage = {
+    ...options.storage,
+    length: 2,
+    key(index: number) {
+      if (index >= 2) throw new Error('Read past the end of storage')
+      return index === 0 ? key : null
+    },
+    getItem: () => null,
+  }
+  expect(await localStorageStore({ ...options, storage }).list()).toEqual([])
+})
+
+test.each(['1', 'null', '{}', '{"version":1}', '{"operation":[]}', '{"operation":{"id":""}}'])(
+  'rejects %s as a record without an operation ID',
+  (record) => {
+    expect(thrown(() => recordId(record))).toStrictEqual(invalidRecord)
+  },
+)
+
+test('reads the operation ID a record claims to hold', () => {
+  expect(recordId(serialize(operation))).toBe(operation.id)
+})
+
+test('file store creation reports an unusable directory as a store failure', () => {
+  const path = join(directory(), 'file')
+  writeFileSync(path, '')
+  const error = thrown(() => fileStore(join(path, 'store')))
+  expect(error).toStrictEqual(
+    new OperationStoreError('Cannot create the operation store directory'),
+  )
+  expect((error as Error).cause).toMatchObject({ code: 'ENOTDIR' })
+})
+
+test('file list ignores unrelated and later-generation files', async () => {
+  const path = directory()
+  const store = fileStore(path)
+  await store.claim(operation)
+  await store.release?.(operation.id)
+  await store.claim(operation)
+  writeFileSync(join(path, 'notes.json'), '{}')
+  writeFileSync(join(path, `${'a'.repeat(64)}.tmp`), '{}')
+  writeFileSync(join(path, `${'A'.repeat(64)}.json`), '{}')
+  writeFileSync(join(path, `x${'a'.repeat(64)}.json`), '{}')
+  writeFileSync(join(path, `${'a'.repeat(64)}.json.bak`), '{}')
+  expect(await store.list()).toEqual([operation])
+})
+
+test('file list rejects a record stored under another ID', async () => {
+  const path = directory()
+  const store = fileStore(path)
+  await store.claim(operation)
+  const [name] = readdirSync(path).filter((file) => file.endsWith('.json'))
+  renameSync(join(path, name ?? ''), join(path, `${'b'.repeat(64)}.json`))
+  await expect(store.list()).rejects.toStrictEqual(invalidRecord)
+})
+
+test('file list rejects a record without an operation ID', async () => {
+  const path = directory()
+  writeFileSync(join(path, `${'c'.repeat(64)}.json`), JSON.stringify({ version: 1, operation: {} }))
+  await expect(fileStore(path).list()).rejects.toStrictEqual(invalidRecord)
 })
 
 test('browser storage failures stop claims and preserve existing state on reference failure', async () => {
@@ -181,13 +298,13 @@ function corrupt(path: readonly (string | number)[], value: unknown): string {
   return serialize(copy as unknown as CrossChainOperation)
 }
 
-const address = operation.request.from.account
+const address = operation.request.from.owner
 /** Accounts differing from a valid one in the given fields; `undefined` deletes a field. */
 const corruptAccount = (side: 'from' | 'to') =>
   [
-    { account: 'invalid' },
-    { account: 1 },
-    { account: [address] },
+    { owner: 'invalid' },
+    { owner: 1 },
+    { owner: [address] },
     { asset: '0x1' },
     { asset: [address] },
     ...[0, -1, 1.5, 2 ** 53].map((chainId) => ({ chainId, network: `eip155:${chainId}` })),
@@ -229,8 +346,8 @@ test.each<{ path: readonly (string | number)[]; value: unknown }>([
     { path: ['requirementKey'], value },
   ]),
   ...[undefined, null, [], 'request'].map((value) => ({ path: ['request'], value })),
-  { path: ['request', 'id'], value: 'other' },
-  { path: ['request', 'id'], value: undefined },
+  { path: ['request', 'operationId'], value: 'other' },
+  { path: ['request', 'operationId'], value: undefined },
   ...[undefined, 100, '100'].map((value) => ({ path: ['request', 'amountOut'], value })),
   ...[undefined, 1.5, '2000000000', 2 ** 53].map((value) => ({
     path: ['request', 'deadline'],
@@ -300,7 +417,7 @@ test.each([
 })
 
 test('rejects every record for an empty ID', () => {
-  const empty = { ...operation, id: '', request: { ...operation.request, id: '' } }
+  const empty = { ...operation, id: '', request: { ...operation.request, operationId: '' } }
   expect(thrown(() => deserialize(serialize(empty), ''))).toStrictEqual(invalidRecord)
 })
 
@@ -447,7 +564,7 @@ const operations = fc
         id,
         route: rest.route,
         requirementKey: rest.requirementKey,
-        request: { ...operation.request, id, amountOut, deadline, maxSlippageBps },
+        request: { ...operation.request, operationId: id, amountOut, deadline, maxSlippageBps },
         quote: {
           ...estimate,
           amountIn: rest.amountIn,

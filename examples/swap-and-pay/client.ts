@@ -1,5 +1,5 @@
 import { mppxFetch } from 'machine-fetch/adapters/mppx'
-import { tempoDex } from 'machine-fetch/funders/tempo'
+import { tempoDexFunder } from 'machine-fetch/funders/tempo'
 import { tempo } from 'mppx/client'
 import type { Address, Chain, Client, PrivateKeyAccount, Transport } from 'viem'
 import { Addresses } from 'viem/tempo'
@@ -19,7 +19,7 @@ export async function run(
       }),
     ],
     funders: [
-      tempoDex({
+      tempoDexFunder({
         chainId: wallet.chain.id,
         preferredInputs: [Addresses.pathUsd],
         outputs: [usdc],

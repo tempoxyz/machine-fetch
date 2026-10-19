@@ -11,7 +11,7 @@ const tempoUsdc = getAddress(usdce(4217).address)
 /** TIP-20 tokens always use six decimals. */
 const tip20Decimals = 6
 
-/** Currency of the inputs Mppx 0.12 appends to every auto-swap list (pathUSD and USDC). */
+/** Currency of the inputs Mppx appends to every auto-swap list (pathUSD and USDC). */
 const mppxDefaultInputCurrency = 'USD'
 
 /** A TIP-20 token and its reference currency. */
@@ -21,7 +21,7 @@ export type TempoToken = Readonly<{
   currency: string
 }>
 
-/** Mppx Tempo charge context that {@link tempoDex} supplies for each payment. */
+/** Mppx Tempo charge context that {@link tempoDexFunder} supplies for each payment. */
 export type TempoDexContext = Readonly<{
   /**
    * `false` disables auto-swap for the payment. Otherwise Mppx tries `tokenIn` in order, then its
@@ -31,12 +31,12 @@ export type TempoDexContext = Readonly<{
 }>
 
 /** Options for Mppx's canonical Tempo stablecoin DEX route. */
-export type TempoDexOptions = Readonly<{
+export type TempoDexFunderOptions = Readonly<{
   /** Tempo chain ID; set explicitly for testnet or local Tempo nodes. Defaults to mainnet. */
   chainId?: number
   /**
-   * Funding tokens to try first, in order; defaults to canonical pathUSD then USDC. Mppx 0.12
-   * appends pathUSD and USDC to every swap list, so this sets priority and is not an allowlist.
+   * Funding tokens to try first, in order; defaults to canonical pathUSD then USDC. Mppx appends
+   * pathUSD and USDC to every swap list, so this sets priority and is not an allowlist.
    * Inputs that are the requested token, or in another currency under `sameCurrencyOnly`, are
    * skipped; when none remains, auto-swap is disabled for that payment. A bare address is a USD
    * token; pass `{ address, currency }` for any other currency.
@@ -58,7 +58,7 @@ export type TempoDexOptions = Readonly<{
  * swaps into a non-USD token are disabled because Mppx's appended inputs are USD. It does not
  * enforce `maxFundingSpend`, so payment funding rejects that policy before calling it.
  */
-export function tempoDex(options: TempoDexOptions = {}): Funder<TempoDexContext> {
+export function tempoDexFunder(options: TempoDexFunderOptions = {}): Funder<TempoDexContext> {
   const chainId = options.chainId ?? tempo.id
   if (!Number.isSafeInteger(chainId) || chainId <= 0)
     throw configuration('Tempo chain ID must be a positive safe integer')
@@ -119,7 +119,7 @@ export function tempoDex(options: TempoDexOptions = {}): Funder<TempoDexContext>
   })
 }
 
-function tokens(configured: TempoDexOptions['outputs']): readonly TempoToken[] {
+function tokens(configured: TempoDexFunderOptions['outputs']): readonly TempoToken[] {
   return Object.freeze((configured ?? [pathUsd, tempoUsdc]).map(token))
 }
 

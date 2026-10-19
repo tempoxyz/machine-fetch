@@ -88,7 +88,7 @@ function operation(id: string, amountIn: bigint): CrossChainOperation {
   return {
     ...storedOperation,
     id,
-    request: { ...storedOperation.request, id },
+    request: { ...storedOperation.request, operationId: id },
     quote: { ...storedOperation.quote, amountIn },
   }
 }

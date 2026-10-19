@@ -11,7 +11,7 @@ import { uniswap } from '../../../examples/swap-x402/uniswap.js'
 import { mppxFetch } from '../../../src/adapters/mppx.js'
 import { x402Fetch } from '../../../src/adapters/x402.js'
 import { PaymentPolicyError } from '../../../src/core/errors.js'
-import { tempoDex } from '../../../src/funders/tempo.js'
+import { tempoDexFunder } from '../../../src/funders/tempo.js'
 import type { EvmExecuteRequest } from '../../../src/interfaces/evm.js'
 import { withServer } from './runtime.js'
 import { tempoServer } from './tempo-server.js'
@@ -117,7 +117,7 @@ describe('runnable paid servers', () => {
     const createCredential = vi.fn().mockRejectedValue(beforeSigning)
     const fetchPaid = mppxFetch({
       methods: [{ ...tempoMethod.charge({ account }), createCredential }],
-      funders: [tempoDex({ preferredInputs: [ousd] })],
+      funders: [tempoDexFunder({ preferredInputs: [ousd] })],
       policy: { maxPayment: { amount: '0.25', currency: 'USD' }, maxSlippageBps: 50 },
     })
     try {
@@ -202,7 +202,7 @@ function swapInput(): EvmExecuteRequest {
     client: baseWallet,
     chainId: base.id,
     account: account.address,
-    attemptId: 'swap-attempt',
+    operationId: 'swap-attempt',
     tokenIn: { address: source, decimals: 6, currency: 'USD' },
     tokenOut: { address: usdc.addresses[base.id], decimals: 6, currency: 'USD' },
     amountOut: 100_000n,

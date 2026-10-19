@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { x402Client } from '@x402/core/client'
@@ -7,9 +14,9 @@ import { ExactEvmScheme } from '@x402/evm/exact/client'
 import { mppxFetch } from 'machine-fetch/adapters/mppx'
 import { x402Fetch } from 'machine-fetch/adapters/x402'
 
-import { crossChainFund } from 'machine-fetch/funders/cross-chain'
-import type { CrossChainOperation, EvmAccount } from 'machine-fetch/interfaces/evm'
-import { relayProtocol } from 'machine-fetch/routes/relay-protocol'
+import { crossChainFunder } from 'machine-fetch/funders/cross-chain'
+import type { CrossChainOperation, EvmTokenAccount } from 'machine-fetch/interfaces/evm'
+import { relayProtocolRoute } from 'machine-fetch/routes/relay-protocol'
 import { evm } from 'mppx/client'
 import {
   type Address,
@@ -163,8 +170,8 @@ export async function verify() {
       chainId: ChainId,
       token: Address = chains[chainId].ousd,
       address: Address = payer.address,
-    ): EvmAccount => ({
-      account: address,
+    ): EvmTokenAccount => ({
+      owner: address,
       asset: token,
       chainId,
       network: `eip155:${chainId}`,
@@ -172,21 +179,21 @@ export async function verify() {
       currency: token === zeroAddress ? 'ETH' : 'USD',
     })
     const settlementBlocks = new Map<string, bigint>()
-    const balanceKey = (account: EvmAccount) =>
-      `${account.chainId}:${account.asset.toLowerCase()}:${account.account.toLowerCase()}`
-    async function balance(account: EvmAccount) {
+    const balanceKey = (account: EvmTokenAccount) =>
+      `${account.chainId}:${account.asset.toLowerCase()}:${account.owner.toLowerCase()}`
+    async function balance(account: EvmTokenAccount) {
       const client = publicClient(account.chainId)
       const readBalance = (blockNumber?: bigint) =>
         account.asset === zeroAddress
           ? client.getBalance({
-              address: account.account,
+              address: account.owner,
               ...(blockNumber === undefined ? {} : { blockNumber }),
             })
           : client.readContract({
               address: account.asset,
               abi: erc20Abi,
               functionName: 'balanceOf',
-              args: [account.account],
+              args: [account.owner],
               ...(blockNumber === undefined ? {} : { blockNumber }),
             })
       const minimumBlock = settlementBlocks.get(balanceKey(account))
@@ -300,7 +307,7 @@ export async function verify() {
       return hash
     }
     function makeRoute(useDepositAddress = false) {
-      return relayProtocol({
+      return relayProtocolRoute({
         useDepositAddress,
         async guarantees({ quote, request }) {
           phase = 'validate-quote'
@@ -316,7 +323,7 @@ export async function verify() {
             request.from.chainId === 4217
               ? tempoFeeAllowance
               : await publicClient(request.from.chainId).getBalance({
-                  address: request.from.account,
+                  address: request.from.owner,
                 })
           return {
             maxAmountIn: BigInt(quote.details?.currencyIn?.amount ?? '0'),
@@ -351,7 +358,7 @@ export async function verify() {
           const source = request.from.chainId
           assert(isChainId(source), 'Unregistered chain')
           const gasPerCall =
-            source === 4217 ? maxTempoGasPerCall : await feeBound(source, request.from.account)
+            source === 4217 ? maxTempoGasPerCall : await feeBound(source, request.from.owner)
           assertCapacity(ledger, input + gasPerCall * BigInt(calls.length))
           for (const [index, call] of calls.entries()) {
             request.signal.throwIfAborted()
@@ -443,6 +450,11 @@ export async function verify() {
         const file = operationFile(id)
         return existsSync(file) ? read<CrossChainOperation>(file) : undefined
       },
+      list() {
+        return readdirSync(runDir)
+          .filter((name) => name.endsWith('-operation.json'))
+          .map((name) => read<CrossChainOperation>(join(runDir, name)))
+      },
       claim(operation: CrossChainOperation) {
         try {
           writeFileSync(operationFile(operation.id), stringify(operation), {
@@ -461,8 +473,8 @@ export async function verify() {
         save(operationFile(id), { ...operation, reference })
       },
     }
-    function funding(from: EvmAccount, to: EvmAccount, useDepositAddress = false) {
-      return crossChainFund({
+    function funding(from: EvmTokenAccount, to: EvmTokenAccount, useDepositAddress = false) {
+      return crossChainFunder({
         from,
         to,
         routes: [makeRoute(useDepositAddress)],
@@ -610,7 +622,7 @@ export async function verify() {
         const operation = operations.get(name)
         assert(operation && operation.id === name)
         if (!isTopup) {
-          assert.equal(operation.request.to.account.toLowerCase(), payer.address.toLowerCase())
+          assert.equal(operation.request.to.owner.toLowerCase(), payer.address.toLowerCase())
           assert.equal(operation.request.to.chainId, 8453)
           assert.equal(operation.request.to.asset.toLowerCase(), baseUsdc)
         }
@@ -661,7 +673,7 @@ export async function verify() {
     }
     async function topup(
       name: string,
-      to: EvmAccount,
+      to: EvmTokenAccount,
       amount: bigint,
       from = asset(4217),
       depositAddress = false,
@@ -796,8 +808,8 @@ export async function verify() {
             }),
             async (origin) => {
               phase = 'paid-fetch'
-              // The case name is the attempt ID, so a rerun reconciles instead of funding again.
-              const result = await paid.withAttempt(activeCase)(`${origin}/api/paid`)
+              // The case name is the operation ID, so a rerun reconciles instead of funding again.
+              const result = await paid.withOperation(activeCase)(`${origin}/api/paid`)
               phase = 'verify-paid-http-response'
               log('payment.http-response', { status: result.status })
               assert.equal(result.status, 200, 'Paid endpoint did not return HTTP 200')
@@ -912,7 +924,7 @@ export async function verify() {
         handlers[entry.id] = async () => {
           phase = 'read-only-quote'
           let rejection: string | undefined
-          const route = relayProtocol({
+          const route = relayProtocolRoute({
             fetch: async (...args) => {
               const response = await fetch(...args)
               if (!response.ok) {
@@ -942,7 +954,7 @@ export async function verify() {
           let result: Awaited<ReturnType<typeof route.quote>>
           try {
             result = await route.quote({
-              id: entry.id,
+              operationId: entry.id,
               from: asset(quote.from),
               to: asset(quote.to),
               amountOut: BigInt(quote.amount),

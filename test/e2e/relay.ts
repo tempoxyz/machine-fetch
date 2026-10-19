@@ -13,8 +13,8 @@ export function inventoryRelay(local: Localnet): CrossChainRoute {
     assert.equal(request.to.chainId, local.evmChain.id)
     assert.equal(request.from.asset.toLowerCase(), Addresses.pathUsd.toLowerCase())
     assert.equal(request.to.asset.toLowerCase(), local.usdc.toLowerCase())
-    assert.equal(request.from.account, local.payer.address)
-    assert.equal(request.to.account, local.payer.address)
+    assert.equal(request.from.owner, local.payer.address)
+    assert.equal(request.to.owner, local.payer.address)
     assert(request.amountOut > 0n && request.amountOut <= 500_000n)
     assert(Math.floor(Date.now() / 1000) < request.deadline)
   }
@@ -37,13 +37,13 @@ export function inventoryRelay(local: Localnet): CrossChainRoute {
         fees: [],
         amountIn: request.amountOut,
         expiresAt: request.deadline,
-        reference: request.id,
+        reference: request.operationId,
       }
     },
     async submit({ request, quote }) {
       validate(request)
       assert.equal(quote.amountIn, request.amountOut)
-      assert.equal(quote.reference, request.id)
+      assert.equal(quote.reference, request.operationId)
       assert((await local.balance(local.usdc, local.maker.address)) >= request.amountOut)
       const deposit = await Actions.token.transferSync(local.tempoPayer, {
         feeToken: Addresses.pathUsd,
@@ -61,7 +61,7 @@ export function inventoryRelay(local: Localnet): CrossChainRoute {
       })
       assert.equal((await local.evmPublic.waitForTransactionReceipt({ hash })).status, 'success')
       console.log('Local relay: source deposit and destination release confirmed.')
-      submitted.set(request.id, hash)
+      submitted.set(request.operationId, hash)
       return { reference: hash }
     },
   }

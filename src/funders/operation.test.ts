@@ -45,6 +45,7 @@ function harness() {
   }
   const store = {
     get: vi.fn(),
+    list: vi.fn(() => []),
     claim: vi.fn(() => true),
     setReference: vi.fn(),
     release: vi.fn(),

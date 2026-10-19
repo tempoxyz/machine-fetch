@@ -4,6 +4,7 @@ import type { PaymentRequired, PaymentRequirements, SchemeNetworkClient } from '
 import { describe, expect, test, vi } from 'vitest'
 import { FundingRecoveryError, MachineFetchError, PaymentPolicyError } from '../core/errors.js'
 import { neverAborted } from '../core/time.js'
+import type { Funder } from '../interfaces/funder.js'
 import type { BeforePayment, PaymentContext } from '../interfaces/payment.js'
 import { fromX402, x402Fetch, x402Requirement } from './x402.js'
 
@@ -41,8 +42,8 @@ function paymentRequired(url: string, amount = '1000'): PaymentRequired {
   return { x402Version: 2, resource: { url }, accepts: [{ ...selected, amount }] }
 }
 
-function context(attemptId: string, signal = neverAborted): PaymentContext {
-  return Object.freeze({ attemptId, signal })
+function context(operationId: string, signal = neverAborted): PaymentContext {
+  return Object.freeze({ operationId, signal })
 }
 
 function deferred() {
@@ -247,6 +248,21 @@ describe('fromX402', () => {
     bound.dispose?.()
   })
 
+  test('passes the configured payer to funders', async () => {
+    const payer = '0x0000000000000000000000000000000000000003'
+    const prepare = vi.fn<Funder['prepare']>(() => undefined)
+    const fetch = x402Fetch(signingClient().client, {
+      fetch: paywall(),
+      funders: [{ name: 'test', prepare }],
+      payer,
+    })
+
+    await fetch('https://api.example.com/?amount=1')
+
+    expect(prepare.mock.calls[0]?.[1]).toMatchObject({ payer })
+    fetch.dispose()
+  })
+
   test('funds concurrent Fetch calls under their own attempts and signals', async () => {
     const controller = new AbortController()
     const { client, sign } = signingClient()
@@ -257,7 +273,7 @@ describe('fromX402', () => {
         {
           name: 'test',
           async prepare(requirement, context) {
-            seen.push([requirement.amount, context.attemptId, context.signal])
+            seen.push([requirement.amount, context.operationId, context.signal])
             if (context.signal === controller.signal) controller.abort(new Error('cancelled'))
             await Promise.resolve()
             return undefined
@@ -268,11 +284,11 @@ describe('fromX402', () => {
     const healthy = new Request('https://api.example.com/?amount=2')
 
     const results = await Promise.allSettled([
-      fetch.withAttempt('cancelled')('https://api.example.com/?amount=1', {
+      fetch.withOperation('cancelled')('https://api.example.com/?amount=1', {
         signal: controller.signal,
       }),
-      fetch.withAttempt('healthy')(healthy),
-      fetch.withAttempt('other')('https://api.example.com/?amount=3'),
+      fetch.withOperation('healthy')(healthy),
+      fetch.withOperation('other')('https://api.example.com/?amount=3'),
     ])
 
     expect(results.map((result) => result.status)).toEqual(['rejected', 'fulfilled', 'fulfilled'])

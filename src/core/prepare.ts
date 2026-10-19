@@ -11,7 +11,7 @@ import { PaymentPolicyError } from './errors.js'
 import { immutableSnapshot } from './immutable.js'
 import { assertRequirement, resolvePolicy } from './policy.js'
 import { neverAborted } from './time.js'
-import { assertAttemptId, assertPayer, canonicalIdentifier } from './validate.js'
+import { assertOperationId, assertPayer, canonicalIdentifier } from './validate.js'
 
 type PrepareOptions<context> = Pick<MachineFetchOptions<context>, 'funders' | 'onEvent' | 'policy'>
 
@@ -103,11 +103,11 @@ export async function fundPayment<context = never>(
     throw new PaymentPolicyError('Payment plans must come from planPayment', {
       code: 'INVALID_CONFIGURATION',
     })
-  const attemptId = context.attemptId ?? crypto.randomUUID()
-  assertAttemptId(attemptId)
+  const operationId = context.operationId ?? crypto.randomUUID()
+  assertOperationId(operationId)
   if (context.payer !== undefined) assertPayer(context.payer)
   return fund(paymentPlan, {
-    attemptId,
+    operationId,
     signal: context.signal ?? neverAborted,
     // Stryker disable next-line ConditionalExpression: fund drops an explicit undefined payer exactly like an omitted one
     ...(context.payer === undefined ? {} : { payer: context.payer }),
@@ -116,7 +116,7 @@ export async function fundPayment<context = never>(
 
 async function fund<context>(
   { funder, requirement, policy }: PaymentPlan<context>,
-  { attemptId, signal, payer }: PaymentContext,
+  { operationId, signal, payer }: PaymentContext,
 ): Promise<PaymentPreparation<context> | undefined> {
   signal.throwIfAborted()
   if (!funder) return undefined
@@ -126,7 +126,7 @@ async function fund<context>(
     })
   const prepared = await funder.prepare(
     requirement,
-    Object.freeze({ attemptId, policy, signal, ...(payer === undefined ? {} : { payer }) }),
+    Object.freeze({ operationId, policy, signal, ...(payer === undefined ? {} : { payer }) }),
   )
   signal.throwIfAborted()
   return prepared
@@ -149,9 +149,9 @@ export function createBeforePayment<context>(
   }
 
   return async (initial, context) => {
-    const { attemptId, signal } = context
+    const { operationId, signal } = context
     let requirement = immutableSnapshot(initial)
-    emit({ type: 'payment.challenge', attemptId, requirement })
+    emit({ type: 'payment.challenge', operationId, requirement })
     try {
       signal.throwIfAborted()
       const paymentPlan = await planSnapshot(requirement, policy, funders)
@@ -160,17 +160,17 @@ export function createBeforePayment<context>(
       if (prepared?.funding && paymentPlan.funder)
         emit({
           type: 'funding.complete',
-          attemptId,
+          operationId,
           funder: paymentPlan.funder.name,
           requirement,
           receipt: immutableSnapshot(prepared.funding),
         })
-      emit({ type: 'payment.ready', attemptId, requirement })
+      emit({ type: 'payment.ready', operationId, requirement })
       signal.throwIfAborted()
       return prepared
     } catch (cause) {
       const error = cause instanceof Error ? cause : new Error('Payment preparation failed')
-      emit({ type: 'payment.failed', attemptId, requirement, error })
+      emit({ type: 'payment.failed', operationId, requirement, error })
       throw error
     }
   }

@@ -32,9 +32,9 @@ export type PaymentRequirement = Readonly<{
 export type PaymentContext = Readonly<{
   /**
    * Correlates events and funding work for one Fetch call. Random unless supplied through
-   * {@link MachineFetch.withAttempt}; supply and persist it to recover funding after a crash.
+   * {@link MachineFetch.withOperation}; supply and persist it to recover funding after a crash.
    */
-  attemptId: string
+  operationId: string
   /** Request cancellation; abort does not prove that funds have not moved. */
   signal: AbortSignal
   /**
@@ -76,8 +76,11 @@ export type PaymentClient<context = never> = Readonly<{
   bind: (options: Readonly<{ beforePayment: BeforePayment<context> }>) => BoundPaymentClient
 }>
 
-/** Lifecycle event emitted for observability; `attemptId` correlates events of one Fetch call. */
-export type MachineFetchEvent = Readonly<{ attemptId: string; requirement: PaymentRequirement }> &
+/**
+ * Lifecycle event emitted for observability; `operationId` correlates events of one Fetch call.
+ * Minor releases may add event types, so ignore unknown types instead of switching exhaustively.
+ */
+export type MachineFetchEvent = Readonly<{ operationId: string; requirement: PaymentRequirement }> &
   (
     | Readonly<{ type: 'payment.challenge' }>
     | Readonly<{ type: 'funding.complete'; funder: string; receipt: FundingReceipt }>
@@ -93,6 +96,12 @@ export type MachineFetchOptions<context = never> = Readonly<{
   funders?: readonly Funder<context>[] | undefined
   /** Local limits applied before funding and signing; maxPayment is unset by default. */
   policy?: PaymentPolicy | undefined
+  /**
+   * Account that signs this wrapper's payment credentials, such as the x402 signer address. Every
+   * request carries it in `PaymentContext`, so funders that deliver funds to an account reject a
+   * payment they would fund for a different one. Unset, funders cannot check the payer.
+   */
+  payer?: string | undefined
   /** Observer called without blocking payment; failures are ignored. Do not log sensitive metadata. */
   onEvent?: ((event: MachineFetchEvent) => MaybePromise<void>) | undefined
 }>
@@ -101,10 +110,10 @@ export type MachineFetchOptions<context = never> = Readonly<{
 export type MachineFetch = {
   (input: RequestInfo | URL, init?: RequestInit): Promise<Response>
   /**
-   * A Fetch function whose payments use a caller-chosen attempt ID. Persist the ID before calling
+   * A Fetch function whose payments use a caller-chosen operation ID. Persist the ID before calling
    * so funding interrupted by a crash can be recovered; use one ID per paid request.
    */
-  withAttempt(attemptId: string): typeof globalThis.fetch
+  withOperation(operationId: string): typeof globalThis.fetch
   /** Unwrapped Fetch transport; explicitly bypasses payment handling and policy. */
   readonly raw: typeof globalThis.fetch
   /** Release adapter state after all requests finish; later calls reject. */

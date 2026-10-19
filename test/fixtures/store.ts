@@ -1,5 +1,5 @@
 import type { CrossChainOperation } from '../../src/interfaces/evm.js'
-import { baseUsdc, tempoOusd } from '../../src/presets.js'
+import { baseUsdcAccount, tempoOusdAccount } from '../../src/presets.js'
 
 const address = '0x0000000000000000000000000000000000000001'
 export const storedOperation: CrossChainOperation = {
@@ -7,9 +7,9 @@ export const storedOperation: CrossChainOperation = {
   route: 'route',
   requirementKey: 'requirement',
   request: {
-    id: '../operation/with:unsafe-path',
-    from: { ...tempoOusd(address), asset: address },
-    to: baseUsdc(address),
+    operationId: '../operation/with:unsafe-path',
+    from: { ...tempoOusdAccount(address), asset: address },
+    to: baseUsdcAccount(address),
     amountOut: 100n,
     maxSlippageBps: 50,
     deadline: 2_000_000_000,
@@ -36,6 +36,10 @@ export function browserStorage() {
     },
     removeItem: (key: string) => {
       values.delete(key)
+    },
+    key: (index: number) => [...values.keys()][index] ?? null,
+    get length() {
+      return values.size
     },
   }
   const tails = new Map<string, Promise<unknown>>()

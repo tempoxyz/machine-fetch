@@ -28,8 +28,8 @@ export type EvmQuote = Readonly<{
 export type EvmQuoteRequest = Readonly<{
   /** Payer whose funds the route may spend. */
   account: Address
-  /** Attempt of the paid request being funded; a stable idempotency key for one acquisition. */
-  attemptId: string
+  /** Operation ID of the paid request being funded; a stable idempotency key for one acquisition. */
+  operationId: string
   /** Exact shortfall to acquire in atomic units of tokenOut. */
   amountOut: bigint
   chainId: number
@@ -64,7 +64,7 @@ export type EvmRoute = Readonly<{
 }>
 
 /** Options for the Viem-backed EVM funder. */
-export type EvmFundOptions = Readonly<{
+export type EvmFunderOptions = Readonly<{
   /** Trusted metadata for payment assets the server may request. */
   outputs: readonly Token[]
   /** Trusted funding assets the account may spend. */
@@ -93,7 +93,7 @@ export type {
   BoundedCrossChainQuote,
   CrossChainFee,
   CrossChainFunder,
-  CrossChainFundOptions,
+  CrossChainFunderOptions,
   CrossChainOperation,
   CrossChainOperationStore,
   CrossChainQuote,
@@ -103,5 +103,5 @@ export type {
   CrossChainStatus,
   EnsureBalanceOptions,
   EstimatedCrossChainQuote,
-  EvmAccount,
+  EvmTokenAccount,
 } from './cross-chain.js'

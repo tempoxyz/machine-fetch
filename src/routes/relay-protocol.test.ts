@@ -3,19 +3,19 @@ import type { Address } from 'viem'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { FundingError } from '../core/errors.js'
 import type { BoundedCrossChainQuote, CrossChainRequest } from '../interfaces/cross-chain.js'
-import { baseUsdc, tempoOusd } from '../presets.js'
+import { baseUsdcAccount, tempoOusdAccount } from '../presets.js'
 import {
   type RelayApiQuote,
   type RelayProtocolLimits,
-  type RelayProtocolOptions,
-  relayProtocol,
+  type RelayProtocolRouteOptions,
+  relayProtocolRoute,
 } from './relay-protocol.js'
 
 const account = '0x0000000000000000000000000000000000000001' as Address
 const ousd = '0x0000000000000000000000000000000000000002' as Address
 const recipient = '0x0000000000000000000000000000000000000003' as Address
-const source = { ...tempoOusd(account), asset: ousd }
-const destination = baseUsdc(recipient)
+const source = { ...tempoOusdAccount(account), asset: ousd }
+const destination = baseUsdcAccount(recipient)
 const sourceCurrency = { address: source.asset, chainId: source.chainId }
 const destinationCurrency = { address: destination.asset, chainId: destination.chainId }
 const request: CrossChainRequest = {
@@ -23,7 +23,7 @@ const request: CrossChainRequest = {
   deadline: 2_000_000_000,
   from: source,
   maxSlippageBps: 50,
-  id: 'operation',
+  operationId: 'operation',
   signal: new AbortController().signal,
   to: destination,
 }
@@ -35,8 +35,8 @@ function providerQuote(): RelayApiQuote {
     details: {
       currencyIn: { amount: '105', currency: sourceCurrency },
       currencyOut: { amount: '100', currency: destinationCurrency },
-      recipient: destination.account,
-      sender: source.account,
+      recipient: destination.owner,
+      sender: source.owner,
     },
     steps: [
       {
@@ -101,11 +101,14 @@ function requestBody() {
 }
 
 /** Callbacks that accept everything, with a provider returning `body`. */
-function route(body: unknown = providerQuote(), overrides: Partial<RelayProtocolOptions> = {}) {
-  const guarantees = vi.fn<RelayProtocolOptions['guarantees']>(() => limits)
-  const submit = vi.fn<RelayProtocolOptions['submit']>(() => ({ reference: 'transfer' }))
-  const status = vi.fn<RelayProtocolOptions['status']>(() => ({ status: 'completed' }))
-  const relay = relayProtocol({
+function route(
+  body: unknown = providerQuote(),
+  overrides: Partial<RelayProtocolRouteOptions> = {},
+) {
+  const guarantees = vi.fn<RelayProtocolRouteOptions['guarantees']>(() => limits)
+  const submit = vi.fn<RelayProtocolRouteOptions['submit']>(() => ({ reference: 'transfer' }))
+  const status = vi.fn<RelayProtocolRouteOptions['status']>(() => ({ status: 'completed' }))
+  const relay = relayProtocolRoute({
     guarantees,
     submit,
     status,
@@ -142,15 +145,15 @@ const invalidLimits = error('Relay Protocol spending limits are invalid')
 
 afterEach(() => vi.unstubAllGlobals())
 
-describe('relayProtocol', () => {
+describe('relayProtocolRoute', () => {
   test.each(['guarantees', 'submit', 'status'] as const)('requires the %s callback', (callback) => {
     const options = {
       guarantees: () => limits,
       submit: () => ({ reference: 'transfer' }),
       status: () => ({ status: 'completed' as const }),
       [callback]: undefined,
-    } as unknown as RelayProtocolOptions
-    expect(() => relayProtocol(options)).toThrow(
+    } as unknown as RelayProtocolRouteOptions
+    expect(() => relayProtocolRoute(options)).toThrow(
       new FundingError('Relay Protocol guarantees, submit, and status callbacks are required', {
         code: 'INVALID_CONFIGURATION',
       }),
@@ -226,7 +229,7 @@ describe('relayProtocol', () => {
         return { status: 'completed' as const, reference: this.reference }
       },
     }
-    const relay = relayProtocol(options)
+    const relay = relayProtocolRoute(options)
     options.url = 'https://other.example'
     options.guarantees = () => {
       throw new Error('replaced')
@@ -328,7 +331,7 @@ describe('relayProtocol', () => {
     5,
     ...invalidLimitFields.map((fields) => ({ ...limits, ...fields })),
   ])('rejects guarantees returning %o', async (value) => {
-    const guarantees = (() => value) as unknown as RelayProtocolOptions['guarantees']
+    const guarantees = (() => value) as unknown as RelayProtocolRouteOptions['guarantees']
     await expect(route(providerQuote(), { guarantees }).relay.quote(request)).rejects.toStrictEqual(
       invalidLimits,
     )
@@ -369,7 +372,7 @@ describe('relayProtocol', () => {
   test('uses global fetch by default', async () => {
     const fetchQuote = vi.fn<typeof fetch>(() => Promise.resolve(response(providerQuote())))
     vi.stubGlobal('fetch', fetchQuote)
-    const relay = relayProtocol({
+    const relay = relayProtocolRoute({
       guarantees: () => limits,
       submit: () => ({ reference: 'transfer' }),
       status: () => ({ status: 'completed' }),
@@ -556,7 +559,7 @@ describe('provider quote parsing', () => {
 
   test.each([400, 429, 503])('rejects HTTP %i quote responses', async (status) => {
     const guarantees = vi.fn(() => limits)
-    const failed = relayProtocol({
+    const failed = relayProtocolRoute({
       guarantees,
       submit: () => ({ reference: 'transfer' }),
       status: () => ({ status: 'completed' }),

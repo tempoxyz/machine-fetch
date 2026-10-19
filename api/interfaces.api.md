@@ -74,14 +74,14 @@ export type FundingReceipt = AvailableReceipt | AcquiredReceipt;
 // @public
 export type MachineFetch = {
     (input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
-    withAttempt(attemptId: string): typeof globalThis.fetch;
+    withOperation(operationId: string): typeof globalThis.fetch;
     readonly raw: typeof globalThis.fetch;
     dispose(): void;
 };
 
 // @public
 export type MachineFetchEvent = Readonly<{
-    attemptId: string;
+    operationId: string;
     requirement: PaymentRequirement;
 }> & (Readonly<{
     type: 'payment.challenge';
@@ -101,6 +101,7 @@ export type MachineFetchOptions<context = never> = Readonly<{
     client: PaymentClient<context>;
     funders?: readonly Funder<context>[] | undefined;
     policy?: PaymentPolicy | undefined;
+    payer?: string | undefined;
     onEvent?: ((event: MachineFetchEvent) => MaybePromise<void>) | undefined;
 }>;
 
@@ -122,7 +123,7 @@ export type PaymentClient<context = never> = Readonly<{
 
 // @public
 export type PaymentContext = Readonly<{
-    attemptId: string;
+    operationId: string;
     signal: AbortSignal;
     payer?: string;
 }>;

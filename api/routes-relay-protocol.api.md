@@ -18,13 +18,36 @@ export type RelayApiQuote = Readonly<Record<string, unknown>> & Readonly<{
 }>;
 
 // @public
-export function relayProtocol(options: RelayProtocolOptions): CrossChainRoute<BoundedCrossChainQuote>;
+export type RelayItem = Readonly<Record<string, unknown>> & Readonly<{
+    check?: Readonly<Record<string, unknown>> & Readonly<{
+        endpoint?: string;
+        method?: string;
+    }>;
+    data?: RelayTx;
+    status?: string;
+}>;
+
+// @public
+export type RelayProtocolCurrencyAmount = Readonly<Record<string, unknown>> & Readonly<{
+    amount: string;
+    currency: Readonly<Record<string, unknown>> & Readonly<{
+        address: string;
+        chainId: number;
+    }>;
+}>;
 
 // @public
 export type RelayProtocolLimits = Pick<BoundedCrossChainQuote, 'maxAmountIn' | 'fees' | 'expiresAt'>;
 
 // @public
-export type RelayProtocolOptions = RelayQuoteOptions & Readonly<{
+export function relayProtocolRoute(options: RelayProtocolRouteOptions): CrossChainRoute<BoundedCrossChainQuote>;
+
+// @public
+export type RelayProtocolRouteOptions = Readonly<{
+    name?: string;
+    url?: string;
+    fetch?: typeof globalThis.fetch;
+    useDepositAddress?: boolean;
     guarantees(input: Readonly<{
         quote: RelayApiQuote;
         request: CrossChainRequest;
@@ -37,6 +60,24 @@ export type RelayProtocolOptions = RelayQuoteOptions & Readonly<{
         reference: string;
     }>;
     status: CrossChainRoute<BoundedCrossChainQuote>['status'];
+}>;
+
+// @public
+export type RelayStep = Readonly<Record<string, unknown>> & Readonly<{
+    id?: string;
+    items?: readonly RelayItem[];
+    kind?: string;
+    requestId?: string;
+    depositAddress?: string;
+}>;
+
+// @public
+export type RelayTx = Readonly<Record<string, unknown>> & Readonly<{
+    chainId?: number;
+    data?: string;
+    from?: string;
+    to?: string;
+    value?: string;
 }>;
 
 // (No @packageDocumentation comment for this package)

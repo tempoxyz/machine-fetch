@@ -12,7 +12,7 @@ import { tempoOusdToBaseUsdc } from '../../examples/tempo-base-relay.js'
 import { fundingState } from '../../test/fixtures/cross-chain.js'
 import { FundingRecoveryError } from '../core/errors.js'
 import type { CrossChainRequest } from '../interfaces/evm.js'
-import { tempoOusd } from '../presets.js'
+import { tempoOusdAccount } from '../presets.js'
 import { x402Fetch } from './x402.js'
 
 const servers: Server[] = []
@@ -49,7 +49,7 @@ describe('official x402 live HTTP integration', () => {
     let tempoOusdBalance = 101n
     const steps: string[] = []
     const payer = '0x0000000000000000000000000000000000000004' as Address
-    const ousd = tempoOusd(zeroAddress).asset
+    const ousd = tempoOusdAccount(zeroAddress).asset
     const baseUsdcc = usdc.addresses[base.id]
     if (!baseUsdcc) throw new Error('Base USDC is not defined')
     let relayRequest: unknown
@@ -162,11 +162,11 @@ describe('official x402 live HTTP integration', () => {
       },
       funders: [source],
       onEvent(event) {
-        events.push([event.type, event.attemptId])
+        events.push([event.type, event.operationId])
       },
     })
 
-    const response = await fetch.withAttempt('live-attempt')(`${origin}/base-usdc`)
+    const response = await fetch.withOperation('live-attempt')(`${origin}/base-usdc`)
 
     expect(await response.text()).toBe('paid with official x402')
     expect(transport).toHaveBeenCalledTimes(2)
@@ -180,12 +180,12 @@ describe('official x402 live HTTP integration', () => {
     expect(fundExactOutput).toHaveBeenCalledOnce()
     expect(relayRequests).toBe(1)
     expect(relayRequest).toMatchObject({
-      id: 'live-attempt',
-      from: { network: `eip155:${tempo.id}`, asset: ousd, account: payer },
+      operationId: 'live-attempt',
+      from: { network: `eip155:${tempo.id}`, asset: ousd, owner: payer },
       to: {
         network: `eip155:${base.id}`,
         asset: baseUsdcc,
-        account: payer,
+        owner: payer,
       },
       amountOut: '100',
       maxSlippageBps: 50,
@@ -290,7 +290,7 @@ describe('official x402 live HTTP integration', () => {
       funders: [source],
     })
 
-    const result = fetch.withAttempt('failed-attempt')(`${origin}/base-usdc`)
+    const result = fetch.withOperation('failed-attempt')(`${origin}/base-usdc`)
 
     await expect(result).rejects.toBeInstanceOf(FundingRecoveryError)
     await expect(result).rejects.toMatchObject({

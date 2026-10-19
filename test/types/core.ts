@@ -77,12 +77,12 @@ export const unknownCode: MachineFetchErrorCode = 'TIMEOUT'
 export const uncoded = new PaymentPolicyError('rejected')
 export const funding = new FundingError('failed')
 
-// Every event carries its attempt; narrowing by type exposes the event's own fields.
+// Every event carries its operation ID; narrowing by type exposes the event's own fields.
 export function describe(event: MachineFetchEvent): string {
-  if (event.type === 'funding.complete') return `${event.attemptId}:${event.receipt.status}`
-  if (event.type === 'payment.failed') return `${event.attemptId}:${event.error.message}`
+  if (event.type === 'funding.complete') return `${event.operationId}:${event.receipt.status}`
+  if (event.type === 'payment.failed') return `${event.operationId}:${event.error.message}`
   // @ts-expect-error only funding.complete carries a receipt
-  return `${event.attemptId}:${event.receipt}`
+  return `${event.operationId}:${event.receipt}`
 }
 
 // Adapters receive the request's payment context on every call.
@@ -91,6 +91,6 @@ export function send(client: BoundPaymentClient): Promise<Response> {
   return client.fetch('https://example.com', undefined)
 }
 
-// Attempt-scoped fetches are plain Fetch functions.
+// Operation-scoped fetches are plain Fetch functions.
 declare const fetcher: ReturnType<typeof machineFetch>
-export const scoped: typeof globalThis.fetch = fetcher.withAttempt('order-1')
+export const scoped: typeof globalThis.fetch = fetcher.withOperation('order-1')

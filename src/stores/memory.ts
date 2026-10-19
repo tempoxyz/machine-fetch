@@ -8,6 +8,9 @@ export function memoryStore(): CrossChainOperationStore {
     get(id) {
       return structuredClone(operations.get(id))
     },
+    list() {
+      return [...operations.values()].map((operation) => structuredClone(operation))
+    },
     claim(operation) {
       if (operations.has(operation.id)) return false
       operations.set(operation.id, structuredClone(operation))
