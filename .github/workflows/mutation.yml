@@ -51,7 +51,8 @@ jobs:
   report:
     name: Report surviving mutants
     needs: mutation
-    if: always() && github.repository == 'tempoxyz/machine-fetch'
+    # Only main's results describe main; a manual run on another branch must not open or close the issue.
+    if: always() && github.repository == 'tempoxyz/machine-fetch' && github.ref == 'refs/heads/main'
     permissions:
       actions: read
       id-token: write
