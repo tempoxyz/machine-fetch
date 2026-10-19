@@ -1,7 +1,7 @@
 import { HTTPFacilitatorClient } from '@x402/core/server'
 import type { PaymentPayload, PaymentRequirements } from '@x402/core/types'
-import { crossChainFund } from 'machine-fetch/funders/cross-chain'
-import type { CrossChainFundOptions, CrossChainRoute } from 'machine-fetch/interfaces/evm'
+import { crossChainFunder } from 'machine-fetch/funders/cross-chain'
+import type { CrossChainFunderOptions, CrossChainRoute } from 'machine-fetch/interfaces/evm'
 import { evm, Mppx } from 'mppx/client'
 import { Types as X402, Header as X402Header } from 'mppx/x402'
 import { createClient, createPublicClient, erc20Abi, type Hex, http } from 'viem'
@@ -14,7 +14,7 @@ export const baseUsdc = '0x036CbD53842c5426634e7929541eC2318f3dCF7e'
 
 /** Test accounts used by the inventory relay. */
 export type RelayOptions = Readonly<{
-  operations: CrossChainFundOptions['operations']
+  operations: CrossChainFunderOptions['operations']
   facilitator?: string | undefined
   payerPrivateKey: Hex
   relayPrivateKey: Hex
@@ -79,7 +79,7 @@ export function relay(options: RelayOptions) {
       })
       const paymentRequired = {
         accepts: [requirements],
-        resource: { url: `https://machine-fetch.local/relay/${request.id}` },
+        resource: { url: `https://machine-fetch.local/relay/${request.operationId}` },
         x402Version: 2 as const,
       }
       const challenge = new Response(null, {
@@ -108,16 +108,16 @@ export function relay(options: RelayOptions) {
         fees: [],
         amountIn: request.amountOut,
         expiresAt: request.deadline,
-        reference: request.id,
+        reference: request.operationId,
       })
-      transfers.set(request.id, Object.freeze({ payload, requirements }))
+      transfers.set(request.operationId, Object.freeze({ payload, requirements }))
       return quote
     },
     async submit({ quote, request }) {
-      const previous = completed.get(request.id)
+      const previous = completed.get(request.operationId)
       if (previous) return Object.freeze({ reference: previous, status: 'confirmed' as const })
       if (request.signal.aborted) throw new Error('Inventory relay operation was aborted')
-      const transfer = transfers.get(request.id)
+      const transfer = transfers.get(request.operationId)
       if (!transfer) throw new Error('Inventory relay can execute only its own quotes')
       const balanceBefore = await readBaseUsdcBalance()
 
@@ -134,15 +134,15 @@ export function relay(options: RelayOptions) {
       const settled = await facilitator.settle(transfer.payload, transfer.requirements)
       if (!settled.success) throw new Error('Facilitator could not settle the inventory transfer')
       confirmedMinimumBalance = balanceBefore + request.amountOut
-      completed.set(request.id, settled.transaction)
+      completed.set(request.operationId, settled.transaction)
       return Object.freeze({ reference: settled.transaction, status: 'confirmed' as const })
     },
   })
 
-  return crossChainFund({
+  return crossChainFunder({
     operations: options.operations,
     from: Object.freeze({
-      account: payer.address,
+      owner: payer.address,
       asset: Addresses.pathUsd,
       chainId: Chain.testnet.id,
       currency: 'USD',
@@ -150,7 +150,7 @@ export function relay(options: RelayOptions) {
       network: `eip155:${Chain.testnet.id}` as const,
     }),
     to: Object.freeze({
-      account: payer.address,
+      owner: payer.address,
       asset: baseUsdc,
       chainId: baseSepolia.id,
       currency: 'USD',

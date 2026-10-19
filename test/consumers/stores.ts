@@ -2,19 +2,19 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { CrossChainOperation } from 'machine-fetch/interfaces/evm'
-import { baseUsdc } from 'machine-fetch/presets'
+import { baseUsdcAccount } from 'machine-fetch/presets'
 import { fileStore } from 'machine-fetch/stores/file'
 import { localStorageStore } from 'machine-fetch/stores/local-storage'
 import { memoryStore } from 'machine-fetch/stores/memory'
 
 const path = mkdtempSync(join(tmpdir(), 'machine-fetch-consumer-'))
-const account = baseUsdc('0x0000000000000000000000000000000000000001')
+const account = baseUsdcAccount('0x0000000000000000000000000000000000000001')
 const operation: CrossChainOperation = {
   id: 'packed',
   route: 'test',
   requirementKey: 'payment',
   request: {
-    id: 'packed',
+    operationId: 'packed',
     from: account,
     to: account,
     amountOut: 1n,

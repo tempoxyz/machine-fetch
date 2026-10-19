@@ -12,7 +12,7 @@ import type { Token } from 'viem/tokens';
 import type { Transport } from 'viem';
 
 // @public
-export function evmFund(options: EvmFundOptions): Funder;
+export function evmFunder(options: EvmFunderOptions): Funder;
 
 // @public
 export function evmRoute(route: EvmRoute): EvmRoute;

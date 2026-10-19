@@ -9,7 +9,7 @@ import type {
 } from '../interfaces/cross-chain.js'
 
 /** Transaction fields returned in a Relay Protocol step. Execution must validate them before use. */
-type RelayTx = Readonly<Record<string, unknown>> &
+export type RelayTx = Readonly<Record<string, unknown>> &
   Readonly<{
     chainId?: number
     data?: string
@@ -19,7 +19,7 @@ type RelayTx = Readonly<Record<string, unknown>> &
   }>
 
 /** One executable or checkable item in a Relay Protocol step. */
-type RelayItem = Readonly<Record<string, unknown>> &
+export type RelayItem = Readonly<Record<string, unknown>> &
   Readonly<{
     check?: Readonly<Record<string, unknown>> & Readonly<{ endpoint?: string; method?: string }>
     data?: RelayTx
@@ -27,7 +27,7 @@ type RelayItem = Readonly<Record<string, unknown>> &
   }>
 
 /** One Relay Protocol execution step. */
-type RelayStep = Readonly<Record<string, unknown>> &
+export type RelayStep = Readonly<Record<string, unknown>> &
   Readonly<{
     id?: string
     items?: readonly RelayItem[]
@@ -37,7 +37,7 @@ type RelayStep = Readonly<Record<string, unknown>> &
   }>
 
 /** A source or destination amount in a Relay Protocol quote. */
-type RelayProtocolCurrencyAmount = Readonly<Record<string, unknown>> &
+export type RelayProtocolCurrencyAmount = Readonly<Record<string, unknown>> &
   Readonly<{
     /** Canonical decimal integer string in atomic units. */
     amount: string
@@ -63,8 +63,8 @@ export type RelayApiQuote = Readonly<Record<string, unknown>> &
 /** Executable spending bounds; `submit` must enforce them against the signed wallet actions. */
 export type RelayProtocolLimits = Pick<BoundedCrossChainQuote, 'maxAmountIn' | 'fees' | 'expiresAt'>
 
-/** Provider endpoint and quote settings. */
-type RelayQuoteOptions = Readonly<{
+/** Wallet-owned spending bounds and recoverable execution for Relay Protocol. */
+export type RelayProtocolRouteOptions = Readonly<{
   /** Route name; set distinct names to configure several Relay endpoints. @default relay-protocol */
   name?: string
   /** Relay API base URL. @default https://api.relay.link */
@@ -73,26 +73,27 @@ type RelayQuoteOptions = Readonly<{
   fetch?: typeof globalThis.fetch
   /** Request a strict single-use deposit address; unsupported origins reject the quote. */
   useDepositAddress?: boolean
+  /** Validate executable source debits, gas maxima, and quote validity before submission. */
+  guarantees(
+    input: Readonly<{ quote: RelayApiQuote; request: CrossChainRequest }>,
+  ): MaybePromise<RelayProtocolLimits>
+  /** Sign and submit the revalidated quote within the saved `limits`. */
+  submit(
+    input: Readonly<{
+      quote: RelayApiQuote
+      limits: RelayProtocolLimits
+      request: CrossChainRequest
+    }>,
+  ): MaybePromise<{ reference: string }>
+  /** Recover via operation.quote.reference even when no submission reference was saved. */
+  status: CrossChainRoute<BoundedCrossChainQuote>['status']
 }>
 
-/** Wallet-owned spending bounds and recoverable execution for Relay Protocol. */
-export type RelayProtocolOptions = RelayQuoteOptions &
-  Readonly<{
-    /** Validate executable source debits, gas maxima, and quote validity before submission. */
-    guarantees(
-      input: Readonly<{ quote: RelayApiQuote; request: CrossChainRequest }>,
-    ): MaybePromise<RelayProtocolLimits>
-    /** Sign and submit the revalidated quote within the saved `limits`. */
-    submit(
-      input: Readonly<{
-        quote: RelayApiQuote
-        limits: RelayProtocolLimits
-        request: CrossChainRequest
-      }>,
-    ): MaybePromise<{ reference: string }>
-    /** Recover via operation.quote.reference even when no submission reference was saved. */
-    status: CrossChainRoute<BoundedCrossChainQuote>['status']
-  }>
+/** Provider endpoint and quote settings. */
+type RelayQuoteOptions = Pick<
+  RelayProtocolRouteOptions,
+  'name' | 'url' | 'fetch' | 'useDepositAddress'
+>
 
 type Parsed = Readonly<{ quote: RelayApiQuote; amountIn: bigint; reference: string }>
 
@@ -114,8 +115,8 @@ const stepShape: Shape = {
 }
 
 /** Creates a resumable Relay route with application-supplied signing and status lookup. */
-export function relayProtocol(
-  options: RelayProtocolOptions,
+export function relayProtocolRoute(
+  options: RelayProtocolRouteOptions,
 ): CrossChainRoute<BoundedCrossChainQuote> {
   if (
     typeof options.guarantees !== 'function' ||
@@ -172,11 +173,11 @@ async function fetchRelayQuote(
       ...(options.useDepositAddress ? { useDepositAddress: true, strict: true } : {}),
       originChainId: request.from.chainId,
       originCurrency: request.from.asset,
-      recipient: request.to.account,
-      refundTo: request.from.account,
+      recipient: request.to.owner,
+      refundTo: request.from.owner,
       slippageTolerance: request.maxSlippageBps.toString(),
       tradeType: 'EXACT_OUTPUT',
-      user: request.from.account,
+      user: request.from.owner,
     }),
     headers: { 'content-type': 'application/json' },
     method: 'POST',
@@ -218,9 +219,9 @@ function parseQuote(value: unknown, request: CrossChainRequest): Parsed {
     !sameAddress(output.currency.address, request.to.asset)
   )
     throw new FundingError('Relay Protocol quote changed the destination asset')
-  if (!sameAddress(sender, request.from.account))
+  if (!sameAddress(sender, request.from.owner))
     throw new FundingError('Relay Protocol quote changed the source account')
-  if (!sameAddress(recipient, request.to.account))
+  if (!sameAddress(recipient, request.to.owner))
     throw new FundingError('Relay Protocol quote changed the destination account')
   if (output.amount !== request.amountOut.toString())
     throw new FundingError('Relay Protocol quote changed the exact output amount')

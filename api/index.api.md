@@ -17,6 +17,9 @@ export class FundingError extends MachineFetchError {
 }
 
 // @public
+export type FundingErrorCode = 'INVALID_CONFIGURATION' | 'FUNDING_FAILED' | 'NO_ROUTE' | 'INSUFFICIENT_FUNDS' | 'RECOVERY_REQUIRED';
+
+// @public
 export class FundingRecoveryError extends FundingError {
     constructor(operationId: string, options?: Readonly<{
         cause?: unknown;
@@ -68,7 +71,7 @@ export type MachineFetchErrorCode =
 | 'INVALID_CONFIGURATION'
 /** The payment challenge is malformed or lacks metadata that policy needs. */
 | 'INVALID_PAYMENT'
-/** The payment or a funding debit exceeds a configured limit. */
+/** The payment exceeds `maxPayment`. Funding over `maxFundingSpend` leaves no route: `NO_ROUTE`. */
 | 'LIMIT_EXCEEDED'
 /** Funding failed before any funds could have moved. */
 | 'FUNDING_FAILED'
@@ -120,6 +123,9 @@ export function planPayment<context = never>(initial: PaymentRequirement, option
     policy?: PaymentPolicy;
     funders?: readonly Funder<context>[];
 }>): Promise<PaymentPlan<context>>;
+
+// @public
+export type PolicyErrorCode = 'INVALID_CONFIGURATION' | 'INVALID_PAYMENT' | 'LIMIT_EXCEEDED';
 
 // (No @packageDocumentation comment for this package)
 

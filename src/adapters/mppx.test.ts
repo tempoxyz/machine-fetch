@@ -7,7 +7,7 @@ import { availableReceipt } from '../core/receipt.js'
 import { neverAborted } from '../core/time.js'
 import type { FundContext } from '../interfaces/funder.js'
 import type { PaymentContext } from '../interfaces/payment.js'
-import { extension, fromMppx, mppxFetch, mppxRequirement } from './mppx.js'
+import { fromMppx, mppxExtension, mppxFetch, mppxRequirement } from './mppx.js'
 
 const testMethod = Method.from({
   name: 'test',
@@ -47,8 +47,8 @@ function challenge(overrides: Partial<Challenge.Challenge> = {}) {
   })
 }
 
-function context(attemptId: string, signal = neverAborted): PaymentContext {
-  return Object.freeze({ attemptId, signal })
+function context(operationId: string, signal = neverAborted): PaymentContext {
+  return Object.freeze({ operationId, signal })
 }
 
 /** Returns what a synchronous call throws, so its class and code can be compared exactly. */
@@ -140,7 +140,7 @@ describe('fromMppx', () => {
         {
           name: 'test',
           prepare(requirement, context) {
-            seen.push([requirement.amount, context.attemptId, context.signal])
+            seen.push([requirement.amount, context.operationId, context.signal])
             if (context.signal === controller.signal) controller.abort(new Error('stopped'))
             return funded
           },
@@ -150,10 +150,10 @@ describe('fromMppx', () => {
     const healthy = new Request('https://api.example.com/?amount=2')
 
     const results = await Promise.allSettled([
-      fetch.withAttempt('stopped')('https://api.example.com/?amount=1', {
+      fetch.withOperation('stopped')('https://api.example.com/?amount=1', {
         signal: controller.signal,
       }),
-      fetch.withAttempt('healthy')(healthy),
+      fetch.withOperation('healthy')(healthy),
     ])
 
     expect(results.map((result) => result.status)).toEqual(['rejected', 'fulfilled'])
@@ -161,6 +161,21 @@ describe('fromMppx', () => {
       [1n, 'stopped', controller.signal],
       [2n, 'healthy', healthy.signal],
     ])
+  })
+
+  test('passes the configured payer to funders', async () => {
+    const payer = '0x0000000000000000000000000000000000000003'
+    const prepare = vi.fn((..._args: unknown[]) => funded)
+    const fetch = mppxFetch({
+      methods: [paymentMethod],
+      fetch: paywall(),
+      funders: [{ name: 'test', prepare }],
+      payer,
+    })
+
+    await fetch('https://api.example.com/?amount=1')
+
+    expect(prepare.mock.calls[0]?.[1]).toMatchObject({ payer })
   })
 
   test('creates a paid Fetch wrapper directly from Mppx methods', async () => {
@@ -344,7 +359,7 @@ describe('fromMppx', () => {
   })
 })
 
-describe('extension', () => {
+describe('mppxExtension', () => {
   const asset = '0x0000000000000000000000000000000000000001'
   const paymentChallenge = challenge({
     id: `${X402.syntheticChallengeIdPrefix}0`,
@@ -364,11 +379,11 @@ describe('extension', () => {
     const receipt = availableReceipt('eip155:8453', asset, 100000n)
     const prepare = vi.fn((_requirement: unknown, _context: FundContext) => ({ funding: receipt }))
     const limit = { network: 'eip155:8453', asset, amount: 100000n }
-    const cliExtension = extension({
+    const cliExtension = mppxExtension({
       funders: [{ name: 'tempo-base-relay', prepare }],
       policy: { maxPayment: [limit] },
       onEvent(event) {
-        events.push([event.type, event.attemptId])
+        events.push([event.type, event.operationId])
       },
     })
 
@@ -381,11 +396,11 @@ describe('extension', () => {
       expect.objectContaining({ policy: expect.objectContaining({ maxPayment: [limit] }) }),
     )
     await vi.waitFor(() => expect(events).toHaveLength(3))
-    const attemptId = prepare.mock.calls[0]?.[1].attemptId
+    const operationId = prepare.mock.calls[0]?.[1].operationId
     expect(events).toEqual([
-      ['payment.challenge', attemptId],
-      ['funding.complete', attemptId],
-      ['payment.ready', attemptId],
+      ['payment.challenge', operationId],
+      ['funding.complete', operationId],
+      ['payment.ready', operationId],
     ])
   })
 
@@ -394,7 +409,7 @@ describe('extension', () => {
     { name: 'a never-aborted signal', signal: undefined },
   ])('gives each payment a random attempt and $name', async ({ signal }) => {
     const prepare = vi.fn((..._args: unknown[]) => undefined)
-    const cliExtension = extension({ funders: [{ name: 'source', prepare }] })
+    const cliExtension = mppxExtension({ funders: [{ name: 'source', prepare }] })
     const input = { challenge: paymentChallenge, ...(signal ? { signal } : {}) }
 
     await cliExtension.preparePayment(input)
@@ -403,28 +418,28 @@ describe('extension', () => {
     const contexts = prepare.mock.calls.map((call) => call[1] as PaymentContext)
     expect(contexts).toHaveLength(2)
     for (const context of contexts) {
-      expect(context.attemptId).toMatch(
+      expect(context.operationId).toMatch(
         /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/,
       )
       expect(context.signal).toBe(signal ?? neverAborted)
     }
-    expect(contexts[0]?.attemptId).not.toBe(contexts[1]?.attemptId)
+    expect(contexts[0]?.operationId).not.toBe(contexts[1]?.operationId)
   })
 
-  test('uses the host attempt ID for funding and events', async () => {
+  test('uses the host operation ID for funding and events', async () => {
     const events: string[] = []
     const prepare = vi.fn((..._args: unknown[]) => undefined)
-    const cliExtension = extension({
+    const cliExtension = mppxExtension({
       funders: [{ name: 'source', prepare }],
       onEvent(event) {
-        events.push(event.attemptId)
+        events.push(event.operationId)
       },
     })
 
-    await cliExtension.preparePayment({ challenge: paymentChallenge, attemptId: 'attempt-1' })
-    await cliExtension.preparePayment({ challenge: paymentChallenge, attemptId: 'attempt-1' })
+    await cliExtension.preparePayment({ challenge: paymentChallenge, operationId: 'attempt-1' })
+    await cliExtension.preparePayment({ challenge: paymentChallenge, operationId: 'attempt-1' })
 
-    expect(prepare.mock.calls.map((call) => (call[1] as PaymentContext).attemptId)).toEqual([
+    expect(prepare.mock.calls.map((call) => (call[1] as PaymentContext).operationId)).toEqual([
       'attempt-1',
       'attempt-1',
     ])
@@ -432,16 +447,16 @@ describe('extension', () => {
     expect(new Set(events)).toEqual(new Set(['attempt-1']))
   })
 
-  test.each(['', ' '])('rejects the empty attempt ID %j before funding', async (attemptId) => {
+  test.each(['', ' '])('rejects the empty operation ID %j before funding', async (operationId) => {
     const prepare = vi.fn()
 
     await expect(
-      extension({ funders: [{ name: 'source', prepare }] }).preparePayment({
+      mppxExtension({ funders: [{ name: 'source', prepare }] }).preparePayment({
         challenge: paymentChallenge,
-        attemptId,
+        operationId,
       }),
     ).rejects.toStrictEqual(
-      new MachineFetchError('Attempt ID must be a non-empty string', {
+      new MachineFetchError('Operation ID must be a non-empty string', {
         code: 'INVALID_CONFIGURATION',
       }),
     )
@@ -452,25 +467,81 @@ describe('extension', () => {
     const prepare = vi.fn((..._args: unknown[]) => undefined)
     const payer = '0x0000000000000000000000000000000000000003'
 
-    await extension({ funders: [{ name: 'source', prepare }] }).preparePayment({
+    await mppxExtension({ funders: [{ name: 'source', prepare }] }).preparePayment({
       challenge: paymentChallenge,
-      attemptId: 'attempt-1',
+      operationId: 'attempt-1',
       payer,
     })
 
     expect(prepare.mock.calls[0]?.[1]).toStrictEqual({
-      attemptId: 'attempt-1',
+      operationId: 'attempt-1',
       policy: expect.anything(),
       signal: neverAborted,
       payer,
     })
   })
 
+  test('defaults to the configured payer', async () => {
+    const prepare = vi.fn((..._args: unknown[]) => undefined)
+    const payer = '0x0000000000000000000000000000000000000003'
+
+    await mppxExtension({ funders: [{ name: 'source', prepare }], payer }).preparePayment({
+      challenge: paymentChallenge,
+      operationId: 'attempt-1',
+    })
+
+    expect(prepare.mock.calls[0]?.[1]).toStrictEqual({
+      operationId: 'attempt-1',
+      policy: expect.anything(),
+      signal: neverAborted,
+      payer,
+    })
+  })
+
+  test('accepts a host payer matching the configured payer in another case', async () => {
+    const prepare = vi.fn((..._args: unknown[]) => undefined)
+    const payer = '0x00000000000000000000000000000000000000aB'
+
+    await mppxExtension({
+      funders: [{ name: 'source', prepare }],
+      payer: payer.toLowerCase(),
+    }).preparePayment({ challenge: paymentChallenge, operationId: 'attempt-1', payer })
+
+    expect(prepare.mock.calls[0]?.[1]).toMatchObject({ payer })
+  })
+
+  test('rejects a host payer that differs from the configured payer before funding', async () => {
+    const prepare = vi.fn()
+
+    await expect(
+      mppxExtension({
+        funders: [{ name: 'source', prepare }],
+        payer: '0x0000000000000000000000000000000000000003',
+      }).preparePayment({
+        challenge: paymentChallenge,
+        payer: '0x0000000000000000000000000000000000000004',
+      }),
+    ).rejects.toStrictEqual(
+      new MachineFetchError('Payment payer differs from the configured payer', {
+        code: 'INVALID_CONFIGURATION',
+      }),
+    )
+    expect(prepare).not.toHaveBeenCalled()
+  })
+
+  test('rejects an empty configured payer when the extension is created', () => {
+    expect(() => mppxExtension({ payer: ' ' })).toThrow(
+      new MachineFetchError('Payer must be a non-empty string', {
+        code: 'INVALID_CONFIGURATION',
+      }),
+    )
+  })
+
   test('rejects an empty payer before funding', async () => {
     const prepare = vi.fn()
 
     await expect(
-      extension({ funders: [{ name: 'source', prepare }] }).preparePayment({
+      mppxExtension({ funders: [{ name: 'source', prepare }] }).preparePayment({
         challenge: paymentChallenge,
         payer: ' ',
       }),
@@ -489,7 +560,7 @@ describe('extension', () => {
     controller.abort(reason)
 
     await expect(
-      extension({ funders: [{ name: 'source', prepare }] }).preparePayment({
+      mppxExtension({ funders: [{ name: 'source', prepare }] }).preparePayment({
         challenge: paymentChallenge,
         signal: controller.signal,
       }),
@@ -521,7 +592,9 @@ describe('extension', () => {
       },
     },
   ])('maps $name to Mppx credential context', async ({ preparation, expected }) => {
-    const cliExtension = extension({ funders: [{ name: 'source', prepare: () => preparation }] })
+    const cliExtension = mppxExtension({
+      funders: [{ name: 'source', prepare: () => preparation }],
+    })
 
     const prepared = await cliExtension.preparePayment({ challenge: paymentChallenge })
 
@@ -531,7 +604,9 @@ describe('extension', () => {
 
   test('returns a frozen snapshot of the funding receipt', async () => {
     const funding = { ...availableReceipt('eip155:8453', asset, 1n) }
-    const cliExtension = extension({ funders: [{ name: 'source', prepare: () => ({ funding }) }] })
+    const cliExtension = mppxExtension({
+      funders: [{ name: 'source', prepare: () => ({ funding }) }],
+    })
 
     const prepared = await cliExtension.preparePayment({ challenge: paymentChallenge })
     funding.amount = 2n
@@ -541,7 +616,7 @@ describe('extension', () => {
   })
 
   test('merges object credential contexts with funder fields taking precedence', async () => {
-    const cliExtension = extension({
+    const cliExtension = mppxExtension({
       funders: [{ name: 'source', prepare: () => ({ context: { source: 'relay' } }) }],
     })
 
@@ -556,7 +631,7 @@ describe('extension', () => {
   })
 
   test('preserves existing context when a funder explicitly returns no context', async () => {
-    const cliExtension = extension({
+    const cliExtension = mppxExtension({
       funders: [{ name: 'source', prepare: () => ({ context: undefined }) }],
     })
 
@@ -567,7 +642,7 @@ describe('extension', () => {
 
   test('supports explicit credential context composition', async () => {
     const compose = vi.fn((current: unknown, prepared: unknown) => [current, prepared])
-    const cliExtension = extension({
+    const cliExtension = mppxExtension({
       compose,
       funders: [{ name: 'source', prepare: () => ({ context: 'relay' }) }],
     })
@@ -584,7 +659,7 @@ describe('extension', () => {
     { name: 'a string and an object', current: 'method', prepared: { source: 'relay' } },
     { name: 'an array and an object', current: ['method'], prepared: { source: 'relay' } },
   ])('rejects ambiguous context composition of $name', async ({ current, prepared }) => {
-    const cliExtension = extension({
+    const cliExtension = mppxExtension({
       funders: [{ name: 'source', prepare: () => ({ context: prepared }) }],
     })
 
@@ -602,7 +677,7 @@ describe('extension', () => {
 
   test('rejects policy violations before a funder runs', async () => {
     const prepare = vi.fn()
-    const cliExtension = extension({
+    const cliExtension = mppxExtension({
       funders: [{ name: 'source', prepare }],
       policy: { maxPayment: [{ network: 'eip155:8453', asset, amount: 99999n }] },
     })

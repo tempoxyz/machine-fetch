@@ -1,6 +1,6 @@
 import { fundPayment, planPayment } from 'machine-fetch'
 import type { BoundedCrossChainQuote, CrossChainRoute } from 'machine-fetch/interfaces/evm'
-import { baseUsdc, tempoOusd } from 'machine-fetch/presets'
+import { baseUsdcAccount, tempoOusdAccount } from 'machine-fetch/presets'
 import type { Address } from 'viem'
 import { zeroAddress } from 'viem'
 import { describe, expect, test, vi } from 'vitest'
@@ -8,8 +8,8 @@ import { fundingState } from '../test/fixtures/cross-chain.js'
 import { tempoOusdToBaseUsdc } from './tempo-base-relay.js'
 
 const account = '0x0000000000000000000000000000000000000001' as Address
-const ousd = tempoOusd(zeroAddress).asset
-const destination = baseUsdc(account)
+const ousd = tempoOusdAccount(zeroAddress).asset
+const destination = baseUsdcAccount(account)
 const requirement = {
   protocol: 'x402',
   method: 'exact',
@@ -68,7 +68,7 @@ describe('Tempo-to-Base example composition', () => {
         expect(quoteExactOutput).toHaveBeenCalledWith(
           expect.objectContaining({
             amountOut: 60n,
-            from: expect.objectContaining({ network: 'eip155:4217', account, asset: ousd }),
+            from: expect.objectContaining({ network: 'eip155:4217', owner: account, asset: ousd }),
             to: destination,
           }),
         )

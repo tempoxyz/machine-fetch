@@ -12,14 +12,14 @@ import {
 import type {
   EvmClient,
   EvmExecuteRequest,
-  EvmFundOptions,
+  EvmFunderOptions,
   EvmQuoteRequest,
   EvmRoute,
   EvmToken,
 } from '../interfaces/evm.js'
 import type { FundContext } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
-import { evmFund, evmRoute } from './evm.js'
+import { evmFunder, evmRoute } from './evm.js'
 
 const signal = new AbortController().signal
 
@@ -99,9 +99,9 @@ const requirement: PaymentRequirement = {
   asset: targetAddress,
   amount: 100n,
 }
-const attemptId = 'attempt-1'
+const operationId = 'attempt-1'
 const context: FundContext = {
-  attemptId,
+  operationId,
   signal,
   policy: { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineSeconds: 30 },
 }
@@ -122,7 +122,7 @@ vi.mock('viem/actions', () => ({ readContract: vi.fn() }))
 test('passes the request signal to EVM execution', async () => {
   const controller = new AbortController()
   let funded = false
-  const funder = evmFund({
+  const funder = evmFunder({
     outputs: [target],
     inputs: [usdc],
     client: () => client,
@@ -145,7 +145,7 @@ test('cancels EVM quotes before submission', async () => {
   const controller = new AbortController()
   const reason = new Error('cancelled')
   const execute = vi.fn()
-  const funder = evmFund({
+  const funder = evmFunder({
     outputs: [target],
     inputs: [usdc],
     client: () => client,
@@ -179,7 +179,7 @@ test.each([
     return client
   })
   const balance = vi.fn(() => 0n)
-  const funder = evmFund({
+  const funder = evmFunder({
     outputs: [target],
     inputs: [usdc],
     client: resolveClient,
@@ -202,7 +202,7 @@ function route(overrides: Partial<EvmRoute> = {}): EvmRoute {
   })
 }
 
-describe('evmFund', () => {
+describe('evmFunder', () => {
   test.each([
     [eurc, usdc, tokenWithoutCurrency],
     [tokenWithoutCurrency, eurc, usdc],
@@ -218,7 +218,7 @@ describe('evmFund', () => {
       [eurcAddress, 10n],
       [tokenWithoutCurrencyAddress, 5n],
     ])
-    const funder = evmFund({
+    const funder = evmFunder({
       outputs: [target],
       inputs,
       client: () => client,
@@ -238,7 +238,7 @@ describe('evmFund', () => {
   test('fails when a source balance cannot be read', async () => {
     const error = new Error('rpc down')
     const quote = vi.fn()
-    const funder = evmFund({
+    const funder = evmFunder({
       outputs: [target],
       inputs: [usdc, dai],
       client: () => client,
@@ -275,7 +275,7 @@ describe('evmFund', () => {
     },
   ])('orders non-target currencies by $name', async ({ inputs, selected }) => {
     let funded = false
-    const funder = evmFund({
+    const funder = evmFunder({
       outputs: [target],
       inputs,
       client: () => client,
@@ -335,7 +335,7 @@ describe('evmFund', () => {
           funded = true
           return undefined
         })
-        const source = evmFund({
+        const source = evmFunder({
           outputs: [target],
           inputs,
           routes: routes.map((index) =>
@@ -368,7 +368,7 @@ describe('evmFund', () => {
   })
 
   test('enriches payment metadata from Viem tokens', async () => {
-    const source = evmFund({
+    const source = evmFunder({
       outputs: [target],
       inputs: [usdc],
       routes: [route()],
@@ -384,7 +384,7 @@ describe('evmFund', () => {
 
   test('uses an existing target balance without a route transaction', async () => {
     const execute = vi.fn(() => undefined)
-    const source = evmFund({
+    const source = evmFunder({
       outputs: [target],
       inputs: [usdc],
       routes: [route({ execute })],
@@ -407,7 +407,7 @@ describe('evmFund', () => {
       funded = true
       return reported
     })
-    const source = evmFund({
+    const source = evmFunder({
       outputs: [target],
       inputs: [usdc],
       routes: [route({ execute })],
@@ -438,7 +438,7 @@ describe('evmFund', () => {
     { name: 'the client account', overrides: {}, payer: account },
     { name: 'a configured account', overrides: { account: payer }, payer },
   ])(
-    'passes $name and the attempt ID to route quotes and execution',
+    'passes $name and the operation ID to route quotes and execution',
     async ({ overrides, payer: expected }) => {
       let funded = false
       const quote = vi.fn((_request: EvmQuoteRequest) => ({ amountIn: 50n }))
@@ -446,7 +446,7 @@ describe('evmFund', () => {
         funded = true
         return undefined
       })
-      const source = evmFund({
+      const source = evmFunder({
         outputs: [target],
         inputs: [usdc],
         routes: [route({ quote, execute })],
@@ -454,10 +454,10 @@ describe('evmFund', () => {
         balance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
         ...overrides,
       })
-      await source.prepare(requirement, { ...context, attemptId: 'attempt-2' })
+      await source.prepare(requirement, { ...context, operationId: 'attempt-2' })
       for (const mock of [quote, execute])
         expect(mock).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ account: expected, attemptId: 'attempt-2' }),
+          expect.objectContaining({ account: expected, operationId: 'attempt-2' }),
         )
     },
   )
@@ -469,7 +469,7 @@ describe('evmFund', () => {
   ])('rejects a payment signed by $name before any balance read', async ({ overrides, signer }) => {
     const quote = vi.fn()
     const balance = vi.fn(() => 0n)
-    const source = evmFund({
+    const source = evmFunder({
       outputs: [target],
       inputs: [usdc],
       routes: [route({ quote })],
@@ -492,7 +492,7 @@ describe('evmFund', () => {
       signer: payer.toLowerCase(),
     },
   ])('funds a payment signed by $name', async ({ overrides, signer }) => {
-    const source = evmFund({
+    const source = evmFunder({
       outputs: [target],
       inputs: [usdc],
       routes: [route()],
@@ -511,7 +511,7 @@ describe('evmFund', () => {
       funded = true
       return undefined
     })
-    const source = evmFund({
+    const source = evmFunder({
       outputs: [target],
       inputs: [usdc],
       routes: [
@@ -530,7 +530,7 @@ describe('evmFund', () => {
 
   test('preserves the only route quote failure', async () => {
     const cause = new Error('route offline')
-    const source = evmFund({
+    const source = evmFunder({
       outputs: [target],
       inputs: [usdc],
       routes: [route({ quote: () => Promise.reject(cause) })],
@@ -545,7 +545,7 @@ describe('evmFund', () => {
 
   test('collects multiple route quote failures', async () => {
     const failures = [new Error('one'), new Error('two')]
-    const source = evmFund({
+    const source = evmFunder({
       outputs: [target],
       inputs: [usdc],
       routes: failures.map((failure) =>
@@ -569,7 +569,7 @@ describe('evmFund', () => {
   test('reports a timed-out route quote as the failure cause', async () => {
     vi.useFakeTimers()
     const execute = vi.fn()
-    const source = evmFund({
+    const source = evmFunder({
       outputs: [target],
       inputs: [usdc],
       routes: [route({ name: 'hung', quote: () => new Promise(() => undefined), execute })],
@@ -611,7 +611,7 @@ describe('evmFund', () => {
         },
       }),
     )
-    const source = evmFund({
+    const source = evmFunder({
       outputs: [target],
       inputs: [usdc],
       routes,
@@ -624,7 +624,7 @@ describe('evmFund', () => {
     await vi.waitFor(() => expect(maximum).toBe(2))
     release()
     await expect(preparation).rejects.toStrictEqual(
-      new FundingRecoveryError(attemptId, { message: shortfall }),
+      new FundingRecoveryError(operationId, { message: shortfall }),
     )
     expect(maximum).toBe(2)
   })
@@ -638,7 +638,7 @@ describe('evmFund', () => {
       funded = true
       return undefined
     })
-    const source = evmFund({
+    const source = evmFunder({
       outputs: [target],
       inputs: [usdc],
       routes: [
@@ -677,7 +677,7 @@ describe('evmFund', () => {
       funded = true
       return undefined
     })
-    const source = evmFund({
+    const source = evmFunder({
       outputs: [target],
       inputs: [usdc],
       routes: [
@@ -702,7 +702,7 @@ describe('evmFund', () => {
   test('does not execute after quote collection exhausts the funding deadline', async () => {
     vi.useFakeTimers()
     const execute = vi.fn()
-    const source = evmFund({
+    const source = evmFunder({
       outputs: [target],
       inputs: [usdc],
       routes: [
@@ -741,7 +741,7 @@ describe('evmFund', () => {
         return undefined
       }
     }
-    const source = evmFund({
+    const source = evmFunder({
       outputs: [target],
       inputs: [usdc],
       routes: [new PrototypeRoute()],
@@ -772,7 +772,7 @@ describe('evmFund', () => {
       symbol: 'USDC',
     } as unknown as Token
     let funded = false
-    const source = evmFund({
+    const source = evmFunder({
       outputs: [mutableTarget],
       inputs: [mutableInput],
       routes: [
@@ -819,7 +819,7 @@ describe('evmFund', () => {
         return undefined
       },
     })
-    const source = evmFund({
+    const source = evmFunder({
       outputs: [target],
       inputs: [usdc],
       routes: [trustedRoute],
@@ -834,7 +834,7 @@ describe('evmFund', () => {
   test('acquires only the target balance shortfall', async () => {
     let funded = false
     const quote = vi.fn(({ amountOut }) => ({ amountIn: amountOut }))
-    const source = evmFund({
+    const source = evmFunder({
       outputs: [target],
       inputs: [usdc],
       routes: [
@@ -860,23 +860,23 @@ describe('evmFund', () => {
       name: 'a route that does not deliver the target balance',
       reported: undefined,
       funded: 99n,
-      expected: new FundingRecoveryError(attemptId, { message: shortfall }),
+      expected: new FundingRecoveryError(operationId, { message: shortfall }),
     },
     {
       name: 'a referenced route that does not deliver the target balance',
       reported: { reference: '0xtx' },
       funded: 99n,
-      expected: new FundingRecoveryError(attemptId, { message: shortfall, reference: '0xtx' }),
+      expected: new FundingRecoveryError(operationId, { message: shortfall, reference: '0xtx' }),
     },
     {
       name: 'an unreadable balance after execution',
       reported: { reference: '0xtx' },
       funded: unreadable,
-      expected: new FundingRecoveryError(attemptId, { cause: unreadable, reference: '0xtx' }),
+      expected: new FundingRecoveryError(operationId, { cause: unreadable, reference: '0xtx' }),
     },
   ])('requires recovery after $name', async ({ reported, funded, expected }) => {
     let executed = false
-    const source = evmFund({
+    const source = evmFunder({
       outputs: [target],
       inputs: [usdc],
       routes: [
@@ -932,7 +932,7 @@ describe('evmFund', () => {
     const balance = vi.fn(({ token }: { token: EvmToken }) =>
       token.address === asset ? 0n : 1_000n,
     )
-    const source = evmFund({
+    const source = evmFunder({
       outputs,
       inputs,
       routes: [route({ quote })],
@@ -947,7 +947,7 @@ describe('evmFund', () => {
   })
 
   test('reports empty source balances', async () => {
-    const source = evmFund({
+    const source = evmFunder({
       outputs: [target],
       inputs: [usdc],
       routes: [route()],
@@ -965,7 +965,7 @@ describe('evmFund', () => {
       funded = true
       return undefined
     })
-    const source = evmFund({
+    const source = evmFunder({
       outputs: [target],
       inputs: [usdc],
       routes: [route({ execute })],
@@ -995,7 +995,7 @@ describe('evmFund', () => {
       release = resolve
     })
     const reads: Address[] = []
-    const source = evmFund({
+    const source = evmFunder({
       outputs: [target],
       inputs: [usdc],
       routes: [route()],
@@ -1020,7 +1020,7 @@ describe('evmFund', () => {
 
   test('keeps later acquisitions queued after an earlier one finishes', async () => {
     const releases: (() => void)[] = []
-    const source = evmFund({
+    const source = evmFunder({
       outputs: [target],
       inputs: [usdc],
       routes: [route()],
@@ -1059,7 +1059,7 @@ describe('evmFund', () => {
     'eip155:0',
     'eip155:9007199254740992',
   ])('ignores unsupported payment network %s', async (network) => {
-    const source = evmFund({
+    const source = evmFunder({
       outputs: [target, tokenOnInvalidChains],
       inputs: [usdc],
       routes: [route()],
@@ -1083,7 +1083,7 @@ describe('evmFund', () => {
     'matches a payment asset with $name case-insensitively as an EVM address',
     async ({ asset, resolved }) => {
       const output = defineToken({ addresses: { 8453: payer }, currency: 'USD', decimals: 6 })
-      const source = evmFund({
+      const source = evmFunder({
         outputs: [output],
         inputs: [usdc],
         routes: [route()],
@@ -1099,7 +1099,7 @@ describe('evmFund', () => {
   )
 
   test('ignores unknown tokens and token definitions without the target chain', async () => {
-    const source = evmFund({
+    const source = evmFunder({
       outputs: [target, tokenOnAnotherChain],
       inputs: [usdc],
       routes: [route()],
@@ -1116,7 +1116,7 @@ describe('evmFund', () => {
   })
 
   test('omits currency when token metadata has none', async () => {
-    const source = evmFund({
+    const source = evmFunder({
       outputs: [tokenWithoutCurrency],
       inputs: [usdc],
       routes: [route()],
@@ -1133,14 +1133,14 @@ describe('evmFund', () => {
   })
 
   test('requires a configured client and account', async () => {
-    const withoutClient = evmFund({
+    const withoutClient = evmFunder({
       outputs: [target],
       inputs: [usdc],
       routes: [route()],
       client: () => undefined,
       balance: () => 100n,
     })
-    const withoutAccount = evmFund({
+    const withoutAccount = evmFunder({
       outputs: [target],
       inputs: [usdc],
       routes: [route()],
@@ -1159,7 +1159,7 @@ describe('evmFund', () => {
   test('uses an explicit account and Viem balanceOf by default', async () => {
     vi.mocked(readContract).mockResolvedValueOnce(100n)
     const viemClient = { account: undefined } as unknown as EvmClient
-    const source = evmFund({
+    const source = evmFunder({
       account,
       outputs: [target],
       inputs: [usdc],
@@ -1180,7 +1180,7 @@ describe('evmFund', () => {
 
   test('allows cross-currency acquisition when configured', async () => {
     let funded = false
-    const source = evmFund({
+    const source = evmFunder({
       outputs: [target],
       inputs: [target, eurc],
       routes: [
@@ -1207,7 +1207,7 @@ describe('evmFund', () => {
     { name: 'unaffordable', quote: () => ({ amountIn: 2_000n }) },
   ])('rejects a $name route quote without a failure cause', async ({ quote }) => {
     const execute = vi.fn()
-    const source = evmFund({
+    const source = evmFunder({
       outputs: [target],
       inputs: [usdc],
       routes: [route({ quote, execute })],
@@ -1235,7 +1235,7 @@ describe('evmFund', () => {
         funded = true
         return undefined
       })
-      const source = evmFund({
+      const source = evmFunder({
         outputs: [target],
         inputs: [usdc],
         routes: [route({ quote: () => ({ amountIn: 50n }), execute })],
@@ -1275,7 +1275,7 @@ describe('evmFund', () => {
       return undefined
     })
     const quoteRoute = vi.fn(() => quote)
-    const source = evmFund({
+    const source = evmFunder({
       outputs: [target],
       inputs: [usdc],
       routes: [route({ execute, quote: quoteRoute })],
@@ -1310,7 +1310,7 @@ describe('evmFund', () => {
         funded = true
         return undefined
       })
-      const source = evmFund({
+      const source = evmFunder({
         outputs: [target],
         inputs: payWith,
         routes: [
@@ -1337,7 +1337,7 @@ describe('evmFund', () => {
   const decimalsMessage = 'Token decimals must be an integer from 0 to 255'
   const addressMessage = 'Token addresses must be EVM addresses'
 
-  test.each<Readonly<{ name: string; overrides: Partial<EvmFundOptions>; message: string }>>([
+  test.each<Readonly<{ name: string; overrides: Partial<EvmFunderOptions>; message: string }>>([
     {
       name: 'no outputs',
       overrides: { outputs: [] },
@@ -1402,7 +1402,7 @@ describe('evmFund', () => {
     },
   ])('rejects options with $name', ({ overrides, message }) => {
     expect(() =>
-      evmFund({
+      evmFunder({
         outputs: [target],
         inputs: [usdc],
         routes: [route()],
@@ -1414,7 +1414,7 @@ describe('evmFund', () => {
 
   test.each([0, 255])('accepts token decimals at the bound %i', (decimals) => {
     expect(() =>
-      evmFund({
+      evmFunder({
         outputs: [token(decimals)],
         inputs: [token(decimals, usdcAddress)],
         routes: [route()],

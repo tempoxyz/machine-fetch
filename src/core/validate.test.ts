@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import { FundingError, MachineFetchError } from './errors.js'
 import {
-  assertAttemptId,
+  assertOperationId,
   assertPayer,
   assertQuoteOptions,
   assetKey,
@@ -138,21 +138,21 @@ describe('validate', () => {
     expect(assetKey({ network: 'eip155:1', asset: upper })).toBe(`["eip155:1","${address}"]`)
   })
 
-  test.each(['attempt-1', 'a', ' padded '])('assertAttemptId accepts %j', (attemptId) => {
-    expect(() => assertAttemptId(attemptId)).not.toThrow()
+  test.each(['attempt-1', 'a', ' padded '])('assertOperationId accepts %j', (operationId) => {
+    expect(() => assertOperationId(operationId)).not.toThrow()
   })
 
-  test.each<{ name: string; attemptId: unknown }>([
-    { name: 'an empty string', attemptId: '' },
-    { name: 'spaces', attemptId: '   ' },
-    { name: 'a newline', attemptId: '\n' },
-    { name: 'a number', attemptId: 1 },
-    { name: 'undefined', attemptId: undefined },
-    { name: 'null', attemptId: null },
-    { name: 'an object', attemptId: { toString: () => 'attempt' } },
-  ])('assertAttemptId rejects $name', ({ attemptId }) => {
-    expect(thrown(() => assertAttemptId(attemptId))).toStrictEqual(
-      new MachineFetchError('Attempt ID must be a non-empty string', {
+  test.each<{ name: string; operationId: unknown }>([
+    { name: 'an empty string', operationId: '' },
+    { name: 'spaces', operationId: '   ' },
+    { name: 'a newline', operationId: '\n' },
+    { name: 'a number', operationId: 1 },
+    { name: 'undefined', operationId: undefined },
+    { name: 'null', operationId: null },
+    { name: 'an object', operationId: { toString: () => 'attempt' } },
+  ])('assertOperationId rejects $name', ({ operationId }) => {
+    expect(thrown(() => assertOperationId(operationId))).toStrictEqual(
+      new MachineFetchError('Operation ID must be a non-empty string', {
         code: 'INVALID_CONFIGURATION',
       }),
     )

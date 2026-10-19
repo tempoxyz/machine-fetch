@@ -23,6 +23,23 @@
 - JSDoc every public export. Comments explain constraints, security, or non-obvious reasons.
 - Never log keys, credentials, signatures, authorization headers, or unbounded upstream errors.
 
+## Naming
+
+Public names follow one pattern so a reader can predict them. Apply it to every new export.
+
+- A factory is named `<scope><Kind>`, where Kind is the interface it returns: `…Fetch`
+  (`MachineFetch`), `…Funder`, `…Route`, `…Store`, `…Requirement`, `…Account`
+  (`EvmTokenAccount`), `…Token` (Viem `Token`), and `…Extension`. Scope is the protocol, chain,
+  provider, or asset, such as `mppxFetch`, `crossChainFunder`, `relayProtocolRoute`, `fileStore`,
+  and `baseUsdcAccount`.
+- Add the route kind to the scope only when one provider offers several: `privyEvmRoute` and
+  `privyCrossChainRoute`.
+- `from<Client>` adapts an existing client into a `PaymentClient`: `fromMppx`, `fromX402`.
+- Options types are the factory name in PascalCase plus `Options`: `CrossChainFunderOptions`.
+- Use `operationId` for the identity of a paid request and its funding work, everywhere: payment
+  context, events, route requests, durable operations, and recovery. Do not introduce synonyms.
+- An address that holds a token is its `owner`; `account` means a wallet address elsewhere.
+
 ## Verification
 
 - Add table-driven tests or fixtures for behavior changes.

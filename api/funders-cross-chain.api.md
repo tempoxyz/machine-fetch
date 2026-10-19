@@ -7,7 +7,7 @@
 import type { Address } from 'viem';
 
 // @public
-export function crossChainFund(options: CrossChainFundOptions): CrossChainFunder;
+export function crossChainFunder(options: CrossChainFunderOptions): CrossChainFunder;
 
 // (No @packageDocumentation comment for this package)
 

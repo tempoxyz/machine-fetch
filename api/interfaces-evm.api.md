@@ -36,11 +36,11 @@ export type CrossChainFunder = Funder & Readonly<{
 }>;
 
 // @public
-export type CrossChainFundOptions = Readonly<{
-    balance(account: EvmAccount): MaybePromise<bigint>;
-    from: EvmAccount;
+export type CrossChainFunderOptions = Readonly<{
+    balance(account: EvmTokenAccount): MaybePromise<bigint>;
+    from: EvmTokenAccount;
     routes: readonly CrossChainRoute[];
-    to: EvmAccount;
+    to: EvmTokenAccount;
     concurrency?: number;
     timeoutMs?: number;
     operations: CrossChainOperationStore;
@@ -60,6 +60,7 @@ export type CrossChainOperation<quote extends CrossChainQuote = CrossChainQuote>
 // @public
 export type CrossChainOperationStore = Readonly<{
     get(id: string): MaybePromise<CrossChainOperation | undefined>;
+    list(): MaybePromise<readonly CrossChainOperation[]>;
     claim(operation: CrossChainOperation): MaybePromise<boolean>;
     setReference(id: string, reference: string): MaybePromise<void>;
     release?(id: string): MaybePromise<void>;
@@ -80,11 +81,11 @@ export type CrossChainQuoteBase = Readonly<{
 export type CrossChainRequest = Readonly<{
     amountOut: bigint;
     deadline: number;
-    from: EvmAccount;
+    from: EvmTokenAccount;
     maxSlippageBps: number;
-    id: string;
+    operationId: string;
     signal: AbortSignal;
-    to: EvmAccount;
+    to: EvmTokenAccount;
 }>;
 
 // @public
@@ -127,16 +128,6 @@ export type EstimatedCrossChainQuote = CrossChainQuoteBase & Readonly<{
 }>;
 
 // @public
-export type EvmAccount = Readonly<{
-    account: Address;
-    asset: Address;
-    chainId: number;
-    currency: string;
-    decimals: number;
-    network: `eip155:${number}`;
-}>;
-
-// @public
 export type EvmClient = Client<Transport, Chain | undefined, Account | undefined>;
 
 // @public
@@ -146,7 +137,7 @@ export type EvmExecuteRequest = EvmQuoteRequest & Readonly<{
 }>;
 
 // @public
-export type EvmFundOptions = Readonly<{
+export type EvmFunderOptions = Readonly<{
     outputs: readonly Token[];
     inputs: readonly Token[];
     routes: readonly EvmRoute[];
@@ -171,7 +162,7 @@ export type EvmQuote = Readonly<{
 // @public
 export type EvmQuoteRequest = Readonly<{
     account: Address;
-    attemptId: string;
+    operationId: string;
     amountOut: bigint;
     chainId: number;
     client: EvmClient;
@@ -200,6 +191,16 @@ export type EvmToken = Readonly<{
     currency?: string | undefined;
     name?: string | undefined;
     symbol?: string | undefined;
+}>;
+
+// @public
+export type EvmTokenAccount = Readonly<{
+    owner: Address;
+    asset: Address;
+    chainId: number;
+    currency: string;
+    decimals: number;
+    network: `eip155:${number}`;
 }>;
 
 // (No @packageDocumentation comment for this package)

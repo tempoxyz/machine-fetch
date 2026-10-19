@@ -40,7 +40,7 @@ const forged = configuration('Payment plans must come from planPayment')
 const unenforced = configuration('Funder does not enforce maxFundingSpend')
 
 function context(signal: AbortSignal = neverAborted): PaymentContext {
-  return { attemptId: 'attempt-1', signal }
+  return { operationId: 'attempt-1', signal }
 }
 
 function flush(): Promise<void> {
@@ -460,18 +460,22 @@ describe('opaque plans', () => {
 })
 
 describe('fundPayment', () => {
-  test.each<{ name: string; context?: Partial<PaymentContext>; attemptId?: string }>([
+  test.each<{ name: string; context?: Partial<PaymentContext>; operationId?: string }>([
     { name: 'no context' },
     { name: 'an empty context', context: {} },
-    { name: 'only an attempt ID', context: { attemptId: 'attempt-1' }, attemptId: 'attempt-1' },
-  ])('fills a missing attempt ID and signal with $name', async ({ context, attemptId }) => {
+    {
+      name: 'only an operation ID',
+      context: { operationId: 'attempt-1' },
+      operationId: 'attempt-1',
+    },
+  ])('fills a missing operation ID and signal with $name', async ({ context, operationId }) => {
     const prepare = vi.fn(() => undefined)
     const paymentPlan = await planPayment(requirement, { funders: [{ name: 'wallet', prepare }] })
 
     await fundPayment(paymentPlan, context)
 
     expect(prepare).toHaveBeenCalledWith(paymentPlan.requirement, {
-      attemptId: attemptId ?? expect.stringMatching(uuid),
+      operationId: operationId ?? expect.stringMatching(uuid),
       policy: paymentPlan.policy,
       signal: neverAborted,
     })
@@ -481,10 +485,10 @@ describe('fundPayment', () => {
     const prepare = vi.fn(() => undefined)
     const paymentPlan = await planPayment(requirement, { funders: [{ name: 'wallet', prepare }] })
 
-    await fundPayment(paymentPlan, { attemptId: 'attempt-1', payer: recipient })
+    await fundPayment(paymentPlan, { operationId: 'attempt-1', payer: recipient })
 
     expect(prepare).toHaveBeenCalledWith(paymentPlan.requirement, {
-      attemptId: 'attempt-1',
+      operationId: 'attempt-1',
       policy: paymentPlan.policy,
       signal: neverAborted,
       payer: recipient,
@@ -509,33 +513,33 @@ describe('fundPayment', () => {
     expect(prepare).not.toHaveBeenCalled()
   })
 
-  test.each<{ name: string; attemptId: unknown }>([
-    { name: 'an empty string', attemptId: '' },
-    { name: 'spaces', attemptId: '  ' },
-    { name: 'a number', attemptId: 1 },
-    { name: 'an object', attemptId: { toString: () => 'attempt' } },
-  ])('rejects $name as the attempt ID before funding', async ({ attemptId }) => {
+  test.each<{ name: string; operationId: unknown }>([
+    { name: 'an empty string', operationId: '' },
+    { name: 'spaces', operationId: '  ' },
+    { name: 'a number', operationId: 1 },
+    { name: 'an object', operationId: { toString: () => 'attempt' } },
+  ])('rejects $name as the operation ID before funding', async ({ operationId }) => {
     const prepare = vi.fn(() => undefined)
     const paymentPlan = await planPayment(requirement, { funders: [{ name: 'wallet', prepare }] })
 
     await expect(
-      fundPayment(paymentPlan, { attemptId } as Partial<PaymentContext>),
+      fundPayment(paymentPlan, { operationId } as Partial<PaymentContext>),
     ).rejects.toStrictEqual(
-      new MachineFetchError('Attempt ID must be a non-empty string', {
+      new MachineFetchError('Operation ID must be a non-empty string', {
         code: 'INVALID_CONFIGURATION',
       }),
     )
     expect(prepare).not.toHaveBeenCalled()
   })
 
-  test('creates a new attempt ID for each call without one', async () => {
+  test('creates a new operation ID for each call without one', async () => {
     const prepare = vi.fn<Funder['prepare']>(() => undefined)
     const paymentPlan = await planPayment(requirement, { funders: [{ name: 'wallet', prepare }] })
 
     await fundPayment(paymentPlan)
     await fundPayment(paymentPlan)
 
-    const [first, second] = prepare.mock.calls.map(([, fundContext]) => fundContext.attemptId)
+    const [first, second] = prepare.mock.calls.map(([, fundContext]) => fundContext.operationId)
     expect(first).not.toBe(second)
   })
 
@@ -549,7 +553,7 @@ describe('fundPayment', () => {
     expect(prepare).toHaveBeenCalledOnce()
     const [, fundContext] = prepare.mock.calls[0] ?? []
     expect(fundContext).toStrictEqual({
-      attemptId: 'attempt-1',
+      operationId: 'attempt-1',
       policy: paymentPlan.policy,
       signal: controller.signal,
     })
@@ -644,14 +648,14 @@ describe('createBeforePayment', () => {
     await beforePayment(requirement, { ...context(), payer: recipient })
 
     expect(prepare.mock.calls[0]?.[1]).toStrictEqual({
-      attemptId: 'attempt-1',
+      operationId: 'attempt-1',
       policy: resolvePolicy(),
       signal: neverAborted,
       payer: recipient,
     })
   })
 
-  test('threads the attempt ID through funding and every event', async () => {
+  test('threads the operation ID through funding and every event', async () => {
     const prepare = vi.fn<Funder['prepare']>(() => ({ funding: receipt }))
     const resolved = { ...requirement, currency: 'USD', decimals: 6 }
     const { beforePayment, events } = pipeline([
@@ -666,20 +670,20 @@ describe('createBeforePayment', () => {
 
     const [, fundContext] = prepare.mock.calls[0] ?? []
     expect(fundContext).toStrictEqual({
-      attemptId: 'attempt-1',
+      operationId: 'attempt-1',
       policy: resolvePolicy(),
       signal: controller.signal,
     })
     expect(events).toStrictEqual([
-      { type: 'payment.challenge', attemptId: 'attempt-1', requirement },
+      { type: 'payment.challenge', operationId: 'attempt-1', requirement },
       {
         type: 'funding.complete',
-        attemptId: 'attempt-1',
+        operationId: 'attempt-1',
         funder: 'wallet',
         requirement: resolved,
         receipt,
       },
-      { type: 'payment.ready', attemptId: 'attempt-1', requirement: resolved },
+      { type: 'payment.ready', operationId: 'attempt-1', requirement: resolved },
     ])
     for (const event of events) expect(Object.isFrozen(event)).toBe(true)
     expect(events[1]).toMatchObject({ type: 'funding.complete' })
@@ -733,8 +737,8 @@ describe('createBeforePayment', () => {
 
     expect(error).toBeInstanceOf(Error)
     expect(events).toStrictEqual([
-      { type: 'payment.challenge', attemptId: 'attempt-1', requirement },
-      { type: 'payment.failed', attemptId: 'attempt-1', requirement: reported, error },
+      { type: 'payment.challenge', operationId: 'attempt-1', requirement },
+      { type: 'payment.failed', operationId: 'attempt-1', requirement: reported, error },
     ])
   })
 
@@ -819,7 +823,7 @@ describe('createBeforePayment', () => {
     await beforePayment(requirement, context())
 
     expect(prepare).toHaveBeenCalledWith(expect.anything(), {
-      attemptId: 'attempt-1',
+      operationId: 'attempt-1',
       policy: resolvePolicy({ maxSlippageBps: 50 }),
       signal: neverAborted,
     })

@@ -1,5 +1,5 @@
 import { mppxFetch } from 'machine-fetch/adapters/mppx'
-import { tempoDex } from 'machine-fetch/funders/tempo'
+import { tempoDexFunder } from 'machine-fetch/funders/tempo'
 import { evm, tempo } from 'mppx/client'
 import { privateKeyToAccount } from 'viem/accounts'
 import { base, tempo as tempoChain } from 'viem/chains'
@@ -11,7 +11,7 @@ const account = privateKeyToAccount(process.env.EVM_PRIVATE_KEY as `0x${string}`
 // six-decimal stablecoin) apply to every payment, including x402 offers that no funder resolves.
 const fetchPaid = mppxFetch({
   methods: [tempo({ account }), evm({ account })],
-  funders: [tempoDex({ preferredInputs: [ousd.addresses[tempoChain.id]] })],
+  funders: [tempoDexFunder({ preferredInputs: [ousd.addresses[tempoChain.id]] })],
   policy: {
     maxPayment: [
       {

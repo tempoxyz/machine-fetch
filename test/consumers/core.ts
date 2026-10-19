@@ -34,8 +34,8 @@ const paid = machineFetch({
   funders: [funder],
   policy: { maxPayment: [{ network: 'custom', asset: 'credits', amount: 1n }] },
 })
-const response = await paid.withAttempt('attempt-1')('data:text/plain,ok')
-if ((await response.text()) !== 'ok' || contexts[0]?.attemptId !== 'attempt-1')
+const response = await paid.withOperation('attempt-1')('data:text/plain,ok')
+if ((await response.text()) !== 'ok' || contexts[0]?.operationId !== 'attempt-1')
   throw new Error('Core fetch failed')
 paid.dispose()
 const disposed = await paid('data:text/plain,ok').then(

@@ -14,7 +14,7 @@ import { neverAborted } from './time.js'
 const url = 'https://api.example.com/data'
 const uuid = /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/
 const disposed = new MachineFetchError('machine-fetch wrapper was disposed', { code: 'DISPOSED' })
-const invalidAttempt = new MachineFetchError('Attempt ID must be a non-empty string', {
+const invalidAttempt = new MachineFetchError('Operation ID must be a non-empty string', {
   code: 'INVALID_CONFIGURATION',
 })
 
@@ -142,64 +142,92 @@ describe('machineFetch', () => {
 
     const [context] = contexts
     expect(context).toStrictEqual({
-      attemptId: expect.stringMatching(uuid),
+      operationId: expect.stringMatching(uuid),
       signal: controller.signal,
     })
     expect(Object.isFrozen(context)).toBe(true)
     expect(prepare).toHaveBeenCalledWith(expect.objectContaining(requirement), {
-      attemptId: context?.attemptId,
+      operationId: context?.operationId,
       policy: expect.any(Object),
       signal: controller.signal,
     })
-    expect(events.map((event) => [event.type, event.attemptId])).toEqual(
+    expect(events.map((event) => [event.type, event.operationId])).toEqual(
       ['payment.challenge', 'funding.complete', 'payment.ready'].map((type) => [
         type,
-        context?.attemptId,
+        context?.operationId,
       ]),
     )
   })
 
-  test('creates a new random attempt ID for every call', async () => {
+  test('carries the configured payer in every payment context', async () => {
+    const payer = '0x0000000000000000000000000000000000000003'
+    const { client, contexts } = paymentClient()
+    const fetcher = machineFetch({ client, payer })
+
+    await fetcher(url)
+    await fetcher.withOperation('operation-1')(url)
+
+    expect(contexts).toStrictEqual([
+      { operationId: expect.stringMatching(uuid), signal: neverAborted, payer },
+      { operationId: 'operation-1', signal: neverAborted, payer },
+    ])
+  })
+
+  test.each<{ name: string; payer: unknown }>([
+    { name: 'an empty string', payer: '' },
+    { name: 'spaces', payer: '  ' },
+    { name: 'a number', payer: 1 },
+  ])('rejects $name as the payer before binding', ({ payer }) => {
+    const { client } = paymentClient()
+    const bind = vi.spyOn(client, 'bind')
+
+    expect(thrown(() => machineFetch({ client, payer: payer as string }))).toStrictEqual(
+      new MachineFetchError('Payer must be a non-empty string', { code: 'INVALID_CONFIGURATION' }),
+    )
+    expect(bind).not.toHaveBeenCalled()
+  })
+
+  test('creates a new random operation ID for every call', async () => {
     const { client, contexts } = paymentClient()
     const fetcher = machineFetch({ client })
 
     await fetcher(url)
     await fetcher(url)
 
-    const [first, second] = contexts.map((context) => context.attemptId)
+    const [first, second] = contexts.map((context) => context.operationId)
     expect(first).toMatch(uuid)
     expect(second).toMatch(uuid)
     expect(first).not.toBe(second)
   })
 
   test.each(['attempt-1', 'a', ' padded '])(
-    'withAttempt uses %j unchanged for every call',
-    async (attemptId) => {
+    'withOperation uses %j unchanged for every call',
+    async (operationId) => {
       const { client, contexts } = paymentClient()
       const fetcher = machineFetch({ client })
-      const attempt = fetcher.withAttempt(attemptId)
+      const attempt = fetcher.withOperation(operationId)
 
       await attempt(url)
       await attempt(url)
 
-      expect(contexts.map((context) => context.attemptId)).toEqual([attemptId, attemptId])
+      expect(contexts.map((context) => context.operationId)).toEqual([operationId, operationId])
       expect(contexts[0]).not.toBe(contexts[1])
     },
   )
 
-  test.each<{ name: string; attemptId: unknown }>([
-    { name: 'an empty string', attemptId: '' },
-    { name: 'spaces', attemptId: '   ' },
-    { name: 'a newline', attemptId: '\n' },
-    { name: 'a number', attemptId: 1 },
-    { name: 'undefined', attemptId: undefined },
-    { name: 'null', attemptId: null },
-    { name: 'an object', attemptId: { toString: () => 'attempt' } },
-  ])('withAttempt rejects $name before any request', ({ attemptId }) => {
+  test.each<{ name: string; operationId: unknown }>([
+    { name: 'an empty string', operationId: '' },
+    { name: 'spaces', operationId: '   ' },
+    { name: 'a newline', operationId: '\n' },
+    { name: 'a number', operationId: 1 },
+    { name: 'undefined', operationId: undefined },
+    { name: 'null', operationId: null },
+    { name: 'an object', operationId: { toString: () => 'attempt' } },
+  ])('withOperation rejects $name before any request', ({ operationId }) => {
     const { client, fetch } = paymentClient()
     const fetcher = machineFetch({ client })
 
-    expect(thrown(() => fetcher.withAttempt(attemptId as string))).toStrictEqual(invalidAttempt)
+    expect(thrown(() => fetcher.withOperation(operationId as string))).toStrictEqual(invalidAttempt)
     expect(fetch).not.toHaveBeenCalled()
   })
 
@@ -218,20 +246,20 @@ describe('machineFetch', () => {
   test('exposes a frozen wrapper', () => {
     const fetcher = machineFetch({ client: paymentClient().client })
 
-    expect(Object.keys(fetcher)).toEqual(['withAttempt', 'raw', 'dispose'])
+    expect(Object.keys(fetcher)).toEqual(['withOperation', 'raw', 'dispose'])
     expect(Object.isFrozen(fetcher)).toBe(true)
   })
 
   test('dispose releases the binding and rejects later calls without touching it', async () => {
     const { client, dispose, fetch, raw } = paymentClient()
     const fetcher = machineFetch({ client })
-    const attempt = fetcher.withAttempt('attempt-1')
+    const attempt = fetcher.withOperation('attempt-1')
 
     expect(fetcher.dispose()).toBeUndefined()
     expect(dispose).toHaveBeenCalledOnce()
     await expect(fetcher(url)).rejects.toStrictEqual(disposed)
     await expect(attempt(url)).rejects.toStrictEqual(disposed)
-    await expect(fetcher.withAttempt('attempt-2')(url)).rejects.toStrictEqual(disposed)
+    await expect(fetcher.withOperation('attempt-2')(url)).rejects.toStrictEqual(disposed)
     expect(fetch).not.toHaveBeenCalled()
     expect(raw).not.toHaveBeenCalled()
     expect(dispose).toHaveBeenCalledOnce()
@@ -293,11 +321,11 @@ describe('machineFetch', () => {
       },
     })
 
-    await expect(fetcher.withAttempt('attempt-1')(url)).rejects.toBe(failure)
+    await expect(fetcher.withOperation('attempt-1')(url)).rejects.toBe(failure)
     await flush()
     expect(events).toMatchObject([
-      { type: 'payment.challenge', attemptId: 'attempt-1' },
-      { type: 'payment.failed', attemptId: 'attempt-1', error: failure },
+      { type: 'payment.challenge', operationId: 'attempt-1' },
+      { type: 'payment.failed', operationId: 'attempt-1', error: failure },
     ])
   })
 

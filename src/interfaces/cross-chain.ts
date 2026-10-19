@@ -3,9 +3,11 @@ import type { MaybePromise } from './common.js'
 import type { Funder, FundingReceipt } from './funder.js'
 import type { AssetAmount, FundingPolicy } from './policy.js'
 
-/** Canonical metadata for one account-held EVM asset used by a relay route. */
-export type EvmAccount = Readonly<{
-  account: Address
+/** One EVM token held by one owner: the source or destination of cross-chain funding. */
+export type EvmTokenAccount = Readonly<{
+  /** Address that holds the token and signs or receives funding. */
+  owner: Address
+  /** Token contract address. */
   asset: Address
   chainId: number
   currency: string
@@ -19,16 +21,16 @@ export type CrossChainRequest = Readonly<{
   amountOut: bigint
   /** Unix timestamp in seconds bounding the funding operation. */
   deadline: number
-  from: EvmAccount
+  from: EvmTokenAccount
   maxSlippageBps: number
   /**
-   * Operation identity shared by quoting and execution: the attempt ID of the paid request, or the
-   * explicit top-up ID. Use it as the provider idempotency key.
+   * Shared by quoting and execution: the paid request's operation ID, or the explicit top-up ID.
+   * Use it as the provider idempotency key.
    */
-  id: string
+  operationId: string
   /** Cooperative cancellation signal; abort does not prove funds have not moved. */
   signal: AbortSignal
-  to: EvmAccount
+  to: EvmTokenAccount
 }>
 
 /** Fields every route-bound exact-output quote carries. */
@@ -84,6 +86,11 @@ export type CrossChainOperation<quote extends CrossChainQuote = CrossChainQuote>
 /** Application-owned durable storage; claim must atomically insert only when absent. */
 export type CrossChainOperationStore = Readonly<{
   get(id: string): MaybePromise<CrossChainOperation | undefined>
+  /**
+   * Every claimed operation that was not released, with its reference when attached, in no
+   * particular order. Completed operations are retained, so reconcile each with `recover`.
+   */
+  list(): MaybePromise<readonly CrossChainOperation[]>
   claim(operation: CrossChainOperation): MaybePromise<boolean>
   /** Atomically attach a reference; reject attempts to replace a different reference. */
   setReference(id: string, reference: string): MaybePromise<void>
@@ -124,12 +131,12 @@ export type CrossChainRoute<quote extends CrossChainQuote = CrossChainQuote> = R
 }>
 
 /** Options for exact-output cross-network payment funding. */
-export type CrossChainFundOptions = Readonly<{
+export type CrossChainFunderOptions = Readonly<{
   /** Read the destination balance independently of the relay; return atomic units. */
-  balance(account: EvmAccount): MaybePromise<bigint>
-  from: EvmAccount
+  balance(account: EvmTokenAccount): MaybePromise<bigint>
+  from: EvmTokenAccount
   routes: readonly CrossChainRoute[]
-  to: EvmAccount
+  to: EvmTokenAccount
   /** Maximum simultaneous route quote calls. @default 4 */
   concurrency?: number
   /** Maximum time allowed for one route quote. @default 10000 */

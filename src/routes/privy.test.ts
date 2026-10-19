@@ -3,8 +3,8 @@ import type { Address } from 'viem'
 import { defineToken } from 'viem/tokens'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { FundingError, FundingRecoveryError, NoRouteError } from '../core/errors.js'
-import { crossChainFund } from '../funders/cross-chain.js'
-import { evmFund } from '../funders/evm.js'
+import { crossChainFunder } from '../funders/cross-chain.js'
+import { evmFunder } from '../funders/evm.js'
 import type {
   CrossChainOperation,
   CrossChainRequest,
@@ -15,15 +15,15 @@ import type {
 } from '../interfaces/evm.js'
 import type { FundContext } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
-import { baseUsdc, tempoOusd } from '../presets.js'
+import { baseUsdcAccount, tempoOusdAccount } from '../presets.js'
 import { memoryStore } from '../stores/memory.js'
 import {
   type PrivyAction,
   type PrivyClient,
   type PrivyQuoteResponse,
   type PrivyRouteOptions,
-  privyRoute,
-  privySwap,
+  privyCrossChainRoute,
+  privyEvmRoute,
 } from './privy.js'
 
 const signal = new AbortController().signal
@@ -47,7 +47,7 @@ const identityMismatch = 'Privy action does not match the configured wallet or a
 const walletMismatch = 'Privy wallet does not match the funding account'
 const invalidAction = 'Invalid Privy wallet action'
 const deadlineExpired = 'Privy swap deadline expired before execution'
-const attemptId = 'attempt-1'
+const operationId = 'attempt-1'
 
 function invalidConfiguration(message: string): FundingError {
   return new FundingError(message, { code: 'INVALID_CONFIGURATION' })
@@ -55,7 +55,7 @@ function invalidConfiguration(message: string): FundingError {
 
 /** Funds may have moved for the attempt; `reference` is set once Privy returned a valid action. */
 function recovery(cause: unknown, reference?: string): FundingRecoveryError {
-  return new FundingRecoveryError(attemptId, {
+  return new FundingRecoveryError(operationId, {
     cause,
     ...(reference === undefined ? {} : { reference }),
   })
@@ -114,13 +114,13 @@ function mockPrivy(
 }
 
 function swap(client: PrivyClient, overrides: Partial<Omit<PrivyRouteOptions, 'client'>> = {}) {
-  return privySwap({ client, wallet, ...overrides })
+  return privyEvmRoute({ client, wallet, ...overrides })
 }
 
 function quoteRequest(overrides: Partial<EvmQuoteRequest> = {}): EvmQuoteRequest {
   return {
     account: walletAddress,
-    attemptId,
+    operationId,
     amountOut: 100n,
     chainId: 8453,
     client: {} as EvmClient,
@@ -138,14 +138,14 @@ function execRequest(overrides: Partial<EvmExecuteRequest> = {}): EvmExecuteRequ
 }
 
 function relayRequest(overrides: Partial<CrossChainRequest> = {}): CrossChainRequest {
-  const from = { ...tempoOusd(walletAddress), asset: inputAddress }
-  const to = baseUsdc(walletAddress)
+  const from = { ...tempoOusdAccount(walletAddress), asset: inputAddress }
+  const to = baseUsdcAccount(walletAddress)
   return {
     amountOut: 100n,
     deadline: Math.floor(Date.now() / 1_000) + 30,
     from,
     maxSlippageBps: 50,
-    id: 'operation-id',
+    operationId: 'operation-id',
     signal: new AbortController().signal,
     to,
     ...overrides,
@@ -176,7 +176,7 @@ function savedQuote(request: CrossChainRequest): EstimatedCrossChainQuote {
     amountOut: 100n,
     minAmountOut: 100n,
     expiresAt: request.deadline,
-    reference: request.id,
+    reference: request.operationId,
   }
 }
 
@@ -186,7 +186,7 @@ function savedOperation(
 ): CrossChainOperation<EstimatedCrossChainQuote> {
   const { signal: _signal, ...savedRequest } = request
   return {
-    id: request.id,
+    id: request.operationId,
     route: 'privy',
     requirementKey: 'key',
     request: savedRequest,
@@ -215,8 +215,11 @@ const authorizationCases = [
 
 describe('privy routes', () => {
   test.each([
-    { name: 'privySwap', create: (client: PrivyClient) => swap(client) },
-    { name: 'privyRoute', create: (client: PrivyClient) => privyRoute({ client, wallet }) },
+    { name: 'privyEvmRoute', create: (client: PrivyClient) => swap(client) },
+    {
+      name: 'privyCrossChainRoute',
+      create: (client: PrivyClient) => privyCrossChainRoute({ client, wallet }),
+    },
   ])('$name is a frozen provider-managed route', ({ create }) => {
     const route = create(mockPrivy().client)
     expect(route).toMatchObject({ name: 'privy', executionMode: 'provider-managed' })
@@ -259,12 +262,12 @@ describe('privy routes', () => {
       wallet: invalidWallet ?? wallet,
       ...(pollIntervalMs === undefined ? {} : { pollIntervalMs }),
     }
-    expect(() => privySwap(options)).toThrow(invalidConfiguration(message))
-    expect(() => privyRoute(options)).toThrow(invalidConfiguration(message))
+    expect(() => privyEvmRoute(options)).toThrow(invalidConfiguration(message))
+    expect(() => privyCrossChainRoute(options)).toThrow(invalidConfiguration(message))
   })
 })
 
-describe('privySwap', () => {
+describe('privyEvmRoute', () => {
   test('quotes and executes exact output with provider-managed slippage', async () => {
     const privy = mockPrivy()
     let funded = false
@@ -282,7 +285,7 @@ describe('privySwap', () => {
       currency: 'USD',
       decimals: 6,
     })
-    const funder = evmFund({
+    const funder = evmFunder({
       outputs: [output],
       inputs: [input],
       routes: [swap(privy.client, { pollIntervalMs: 1 })],
@@ -299,7 +302,7 @@ describe('privySwap', () => {
     }
 
     await expect(
-      funder.prepare(requirement, { attemptId: 'fetch-attempt', signal, policy }),
+      funder.prepare(requirement, { operationId: 'fetch-attempt', signal, policy }),
     ).resolves.toMatchObject({
       funding: { input: { amount: 52n, quotedAmount: 50n }, reference: 'action-id' },
     })
@@ -343,7 +346,7 @@ describe('privySwap', () => {
       expect(privy.quote).toHaveBeenCalledExactlyOnceWith(wallet.id, parameters)
       expect(privy.execute).toHaveBeenCalledExactlyOnceWith(wallet.id, {
         ...parameters,
-        idempotency_key: attemptId,
+        idempotency_key: operationId,
       })
       expect(privy.get).toHaveBeenCalledExactlyOnceWith('action-id', { wallet_id: wallet.id })
     },
@@ -518,10 +521,10 @@ describe('privySwap', () => {
     { name: 'blank', invalid: ' ' },
     { name: 'undefined', invalid: undefined },
     { name: 'number', invalid: 5 },
-  ])('rejects an invalid attempt ID before execution: $name', async ({ invalid }) => {
+  ])('rejects an invalid operation ID before execution: $name', async ({ invalid }) => {
     const privy = mockPrivy()
     await expect(
-      swap(privy.client).execute(raw(execRequest(), { attemptId: invalid })),
+      swap(privy.client).execute(raw(execRequest(), { operationId: invalid })),
     ).rejects.toStrictEqual(
       invalidConfiguration('Privy idempotency key must be a non-empty string'),
     )
@@ -757,19 +760,19 @@ describe('privySwap', () => {
   })
 })
 
-describe('privyRoute', () => {
+describe('privyCrossChainRoute', () => {
   test('quotes, submits, and reconciles one action under the operation ID', async () => {
     const request = relayRequest()
     const privy = mockPrivy({
       quote: relayQuote(request, { expires_at: Math.floor(Date.now() / 1_000) + 60 }),
       status: relayAction(request),
     })
-    const route = privyRoute({ client: privy.client, wallet })
+    const route = privyCrossChainRoute({ client: privy.client, wallet })
     const quoted = await route.quote(request)
     const submitted = await route.submit({ request, quote: quoted })
     const { signal: _signal, ...saved } = request
     const operation = {
-      id: request.id,
+      id: request.operationId,
       route: route.name,
       requirementKey: 'key',
       request: saved,
@@ -795,9 +798,9 @@ describe('privyRoute', () => {
   test.each(authorizationCases)(
     'quotes and submits exact cross-chain parameters $name',
     async ({ options, authorization }) => {
-      const request = relayRequest({ to: baseUsdc(otherAddress) })
+      const request = relayRequest({ to: baseUsdcAccount(otherAddress) })
       const privy = mockPrivy({ quote: relayQuote(request) })
-      const route = privyRoute({ client: privy.client, wallet, ...options })
+      const route = privyCrossChainRoute({ client: privy.client, wallet, ...options })
       const parameters = {
         base_amount: '100',
         amount_type: 'exact_output',
@@ -837,7 +840,7 @@ describe('privyRoute', () => {
         ...(offset === undefined ? {} : { expires_at: request.deadline + offset }),
       }),
     })
-    const quoted = await privyRoute({ client: privy.client, wallet }).quote(request)
+    const quoted = await privyCrossChainRoute({ client: privy.client, wallet }).quote(request)
     expect(quoted).toStrictEqual({
       amountIn: 50n,
       amountOut: 101n,
@@ -851,9 +854,11 @@ describe('privyRoute', () => {
   test.each(['quote', 'submit'] as const)(
     'rejects a mismatched wallet before Privy %s calls',
     async (method) => {
-      const request = relayRequest({ from: { ...tempoOusd(otherAddress), asset: inputAddress } })
+      const request = relayRequest({
+        from: { ...tempoOusdAccount(otherAddress), asset: inputAddress },
+      })
       const privy = mockPrivy({ quote: relayQuote(request) })
-      const route = privyRoute({ client: privy.client, wallet })
+      const route = privyCrossChainRoute({ client: privy.client, wallet })
       await expect(
         method === 'quote'
           ? route.quote(request)
@@ -870,7 +875,10 @@ describe('privyRoute', () => {
     const request = relayRequest({ deadline: now })
     const privy = mockPrivy()
     await expect(
-      privyRoute({ client: privy.client, wallet }).submit({ request, quote: savedQuote(request) }),
+      privyCrossChainRoute({ client: privy.client, wallet }).submit({
+        request,
+        quote: savedQuote(request),
+      }),
     ).rejects.toStrictEqual(new FundingError(deadlineExpired))
     expect(privy.execute).not.toHaveBeenCalled()
   })
@@ -879,10 +887,13 @@ describe('privyRoute', () => {
     { name: 'empty', id: '' },
     { name: 'blank', id: ' ' },
   ])('rejects an $name operation ID before submission', async ({ id }) => {
-    const request = relayRequest({ id })
+    const request = relayRequest({ operationId: id })
     const privy = mockPrivy()
     await expect(
-      privyRoute({ client: privy.client, wallet }).submit({ request, quote: savedQuote(request) }),
+      privyCrossChainRoute({ client: privy.client, wallet }).submit({
+        request,
+        quote: savedQuote(request),
+      }),
     ).rejects.toStrictEqual(
       invalidConfiguration('Privy idempotency key must be a non-empty string'),
     )
@@ -897,7 +908,7 @@ describe('privyRoute', () => {
       controller.abort(reason)
       const request = relayRequest({ signal: controller.signal })
       const privy = mockPrivy()
-      const route = privyRoute({ client: privy.client, wallet })
+      const route = privyCrossChainRoute({ client: privy.client, wallet })
       await expect(
         method === 'submit'
           ? route.submit({ request, quote: savedQuote(request) })
@@ -913,7 +924,7 @@ describe('privyRoute', () => {
     async (status) => {
       const request = relayRequest()
       const privy = mockPrivy({ execute: raw(relayAction(request), { status }) })
-      const route = privyRoute({ client: privy.client, wallet })
+      const route = privyCrossChainRoute({ client: privy.client, wallet })
       await expect(route.submit({ request, quote: savedQuote(request) })).resolves.toStrictEqual({
         reference: 'action-id',
       })
@@ -931,7 +942,7 @@ describe('privyRoute', () => {
     privy.execute.mockResolvedValueOnce(
       (submitted === null ? null : raw(relayAction(request), submitted)) as PrivyAction,
     )
-    const route = privyRoute({ client: privy.client, wallet })
+    const route = privyCrossChainRoute({ client: privy.client, wallet })
     await expect(route.submit({ request, quote: savedQuote(request) })).rejects.toStrictEqual(
       new FundingError(message),
     )
@@ -944,7 +955,7 @@ describe('privyRoute', () => {
       caip2: request.from.network,
       output_token: request.to.asset,
     })
-    const invalidQuote = privyRoute({
+    const invalidQuote = privyCrossChainRoute({
       client: mockPrivy({ quote: withoutDestination }).client,
       wallet,
     })
@@ -954,7 +965,7 @@ describe('privyRoute', () => {
       quote: { ...withoutDestination, destination_caip2: request.to.network },
       status: action({ caip2: request.from.network, output_token: request.to.asset }),
     })
-    const route = privyRoute({ client: privy.client, wallet })
+    const route = privyCrossChainRoute({ client: privy.client, wallet })
     await expect(
       route.status(savedOperation(request, 'action-id'), { signal: request.signal }),
     ).rejects.toThrow(new FundingError(actionMismatch))
@@ -963,7 +974,7 @@ describe('privyRoute', () => {
   test('reports actual cross-chain spend for a completed action', async () => {
     const request = relayRequest()
     const privy = mockPrivy({ status: relayAction(request, { output_amount: '101' }) })
-    const route = privyRoute({ client: privy.client, wallet })
+    const route = privyCrossChainRoute({ client: privy.client, wallet })
     await expect(
       route.status(savedOperation(request, 'action-id'), { signal: request.signal }),
     ).resolves.toStrictEqual({ status: 'completed', amountIn: 52n, amountOut: 101n })
@@ -978,7 +989,7 @@ describe('privyRoute', () => {
   ])('maps $status actions to $expected', async ({ status, expected }) => {
     const request = relayRequest()
     const privy = mockPrivy({ status: raw(relayAction(request), { status }) })
-    const route = privyRoute({ client: privy.client, wallet })
+    const route = privyCrossChainRoute({ client: privy.client, wallet })
     await expect(
       route.status(savedOperation(request, 'action-id'), { signal: request.signal }),
     ).resolves.toStrictEqual({ status: expected })
@@ -1011,7 +1022,7 @@ describe('privyRoute', () => {
     privy.get.mockResolvedValueOnce(
       (status === null ? null : raw(relayAction(request), status)) as PrivyAction,
     )
-    const route = privyRoute({ client: privy.client, wallet })
+    const route = privyCrossChainRoute({ client: privy.client, wallet })
     await expect(
       route.status(savedOperation(request, 'action-id'), { signal: request.signal }),
     ).rejects.toThrow(new FundingError(message))
@@ -1020,7 +1031,7 @@ describe('privyRoute', () => {
   test('requires a saved action ID', async () => {
     const request = relayRequest()
     const privy = mockPrivy()
-    const route = privyRoute({ client: privy.client, wallet })
+    const route = privyCrossChainRoute({ client: privy.client, wallet })
     await expect(route.status(savedOperation(request), { signal: request.signal })).rejects.toThrow(
       new FundingError(
         'Privy action ID is unavailable for operation operation-id; reconcile it in Privy',
@@ -1039,7 +1050,7 @@ describe('privyRoute', () => {
         async (value) => {
           const privy = mockPrivy()
           privy.get.mockResolvedValueOnce(value as PrivyAction)
-          const route = privyRoute({ client: privy.client, wallet })
+          const route = privyCrossChainRoute({ client: privy.client, wallet })
           await Promise.resolve(
             route.status(savedOperation(request, 'action-id'), { signal: request.signal }),
           ).then(
@@ -1053,8 +1064,8 @@ describe('privyRoute', () => {
   })
 })
 
-describe('privyRoute with crossChainFund', () => {
-  test('funds under the attempt ID, persists the action ID, and reports actual spend', async () => {
+describe('privyCrossChainRoute with crossChainFunder', () => {
+  test('funds under the operation ID, persists the action ID, and reports actual spend', async () => {
     const request = relayRequest()
     const { from, to } = request
     let balance = 0n
@@ -1069,7 +1080,7 @@ describe('privyRoute with crossChainFund', () => {
     const options = {
       from,
       to,
-      routes: [privyRoute({ client: privy.client, wallet })],
+      routes: [privyCrossChainRoute({ client: privy.client, wallet })],
       balance: () => balance,
       pollIntervalMs: 1,
     }
@@ -1083,8 +1094,8 @@ describe('privyRoute with crossChainFund', () => {
     }
 
     await expect(
-      crossChainFund({ ...options, operations }).prepare(requirement, {
-        attemptId,
+      crossChainFunder({ ...options, operations }).prepare(requirement, {
+        operationId,
         policy,
         signal,
       }),
@@ -1097,18 +1108,18 @@ describe('privyRoute with crossChainFund', () => {
         reference: 'action-id',
       },
     })
-    expect((await operations.get(attemptId))?.reference).toBe('action-id')
+    expect((await operations.get(operationId))?.reference).toBe('action-id')
     expect(privy.execute).toHaveBeenCalledExactlyOnceWith(
       wallet.id,
-      expect.objectContaining({ idempotency_key: attemptId }),
+      expect.objectContaining({ idempotency_key: operationId }),
     )
 
     // Provider-managed routes cannot bound the debit, so a spending cap makes them ineligible.
     await expect(
-      crossChainFund({ ...options, balance: () => 0n, operations: memoryStore() }).prepare(
+      crossChainFunder({ ...options, balance: () => 0n, operations: memoryStore() }).prepare(
         requirement,
         {
-          attemptId: 'capped-attempt',
+          operationId: 'capped-attempt',
           signal,
           policy: {
             ...policy,

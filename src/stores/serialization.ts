@@ -23,9 +23,23 @@ export function serialize(operation: CrossChainOperation): string {
 
 /** Corrupt, incompatible, or incomplete records fail closed instead of appearing absent. */
 export function deserialize(serialized: string, id: string): CrossChainOperation {
-  let record: unknown
+  const record = parse(serialized)
+  if (!isRecord(record) || record.version !== 1 || !isOperation(record.operation, id))
+    throw new OperationStoreError('Invalid operation record')
+  return record.operation
+}
+
+/** The operation ID a record claims to hold; {@link deserialize} still validates the record. */
+export function recordId(serialized: string): string {
+  const record = parse(serialized)
+  const id = isRecord(record) && isRecord(record.operation) ? record.operation.id : undefined
+  if (!isText(id)) throw new OperationStoreError('Invalid operation record')
+  return id
+}
+
+function parse(serialized: string): unknown {
   try {
-    record = JSON.parse(serialized, (_key, value) => {
+    return JSON.parse(serialized, (_key, value) => {
       if (typeof value !== 'string') return value
       if (value.startsWith(`${prefix}string:`)) return value.slice(`${prefix}string:`.length)
       if (value.startsWith(`${prefix}bigint:`))
@@ -35,9 +49,6 @@ export function deserialize(serialized: string, id: string): CrossChainOperation
   } catch (cause) {
     throw new OperationStoreError('Invalid operation record', { cause })
   }
-  if (!isRecord(record) || record.version !== 1 || !isOperation(record.operation, id))
-    throw new OperationStoreError('Invalid operation record')
-  return record.operation
 }
 
 /** References are immutable once attached, including when writes race or are retried. */
@@ -76,6 +87,7 @@ export function guardStore(store: Required<CrossChainOperationStore>): CrossChai
     }
   return Object.freeze({
     get: guarded(store.get),
+    list: guarded(store.list),
     claim: guarded(store.claim),
     setReference: guarded(store.setReference),
     release: guarded(store.release),
@@ -99,7 +111,7 @@ function isOperation(value: unknown, id: string): value is CrossChainOperation {
 function isRequest(value: unknown, id: string): boolean {
   return (
     isRecord(value) &&
-    value.id === id &&
+    value.operationId === id &&
     typeof value.amountOut === 'bigint' &&
     Number.isSafeInteger(value.deadline) &&
     Number.isInteger(value.maxSlippageBps) &&
@@ -111,8 +123,8 @@ function isRequest(value: unknown, id: string): boolean {
 function isAccount(value: unknown): boolean {
   return (
     isRecord(value) &&
-    typeof value.account === 'string' &&
-    isEvmAddress(value.account) &&
+    typeof value.owner === 'string' &&
+    isEvmAddress(value.owner) &&
     typeof value.asset === 'string' &&
     isEvmAddress(value.asset) &&
     Number.isSafeInteger(value.chainId) &&
