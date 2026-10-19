@@ -11,7 +11,7 @@ import { tempoOusdToBaseUsdc } from '../../examples/tempo-base-relay.js'
 import { fundingState } from '../../test/fixtures/cross-chain.js'
 import { PaymentPolicyError } from '../core/errors.js'
 import type { CrossChainRequest } from '../interfaces/evm.js'
-import { tempoOusd } from '../presets.js'
+import { tempoOusdAccount } from '../presets.js'
 import { mppxFetch } from './mppx.js'
 
 const servers: Server[] = []
@@ -80,17 +80,17 @@ describe('Mppx live HTTP integration', () => {
       policy: { maxPayment: [{ network: 'mpp:test', asset: 'OUSD', amount: 100n }] },
       funders: [{ name: 'tempo-ousd', prepare }],
       onEvent(event) {
-        events.push([event.type, event.attemptId])
+        events.push([event.type, event.operationId])
       },
     })
 
-    const response = await fetch.withAttempt('live-attempt')(`${origin}/weather`)
+    const response = await fetch.withOperation('live-attempt')(`${origin}/weather`)
 
     expect(await response.text()).toBe('paid with OUSD')
     expect(requests).toBe(2)
     expect(prepare).toHaveBeenCalledWith(
       expect.objectContaining({ asset: 'OUSD', protocol: 'mpp' }),
-      expect.objectContaining({ attemptId: 'live-attempt' }),
+      expect.objectContaining({ operationId: 'live-attempt' }),
     )
     await vi.waitFor(() =>
       expect(events).toEqual([
@@ -130,7 +130,7 @@ describe('Mppx live HTTP integration', () => {
     let tempoOusdBalance = 101n
     const steps: string[] = []
     const payer = '0x0000000000000000000000000000000000000004' as Address
-    const ousd = tempoOusd(zeroAddress).asset
+    const ousd = tempoOusdAccount(zeroAddress).asset
     const baseUsdcc = usdc.addresses[base.id]
     if (!baseUsdcc) throw new Error('Base USDC is not defined')
     const { origin } = await listen((request, response) => {
@@ -165,12 +165,12 @@ describe('Mppx live HTTP integration', () => {
     >(async (request) => {
       steps.push('relay')
       expect(request).toMatchObject({
-        id: 'live-attempt',
-        from: { network: `eip155:${tempo.id}`, asset: ousd, account: payer },
+        operationId: 'live-attempt',
+        from: { network: `eip155:${tempo.id}`, asset: ousd, owner: payer },
         to: {
           network: `eip155:${base.id}`,
           asset: baseUsdcc,
-          account: payer,
+          owner: payer,
         },
         amountOut: 100n,
       })
@@ -216,7 +216,7 @@ describe('Mppx live HTTP integration', () => {
       },
     })
 
-    const response = await fetch.withAttempt('live-attempt')(`${origin}/tempo-ousd`)
+    const response = await fetch.withOperation('live-attempt')(`${origin}/tempo-ousd`)
 
     expect(await response.text()).toBe('paid over x402')
     expect(requests).toBe(2)

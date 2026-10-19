@@ -42,7 +42,7 @@ export function relayCalls(
     const data = step.items[0]?.data
     assert(data)
     assert.equal(data.chainId, request.from.chainId)
-    assert.equal(data.from?.toLowerCase(), request.from.account.toLowerCase())
+    assert.equal(data.from?.toLowerCase(), request.from.owner.toLowerCase())
     assert.equal(data.to?.toLowerCase(), request.from.asset.toLowerCase())
     assert.equal(BigInt(data.value ?? '0'), 0n)
     const expected = encodeFunctionData({
@@ -77,7 +77,7 @@ export function relayCalls(
   assert.equal(order.output.payments.length, 1)
   const output = order.output.payments[0]
   assert(output)
-  assert.equal(output.recipient.toLowerCase(), request.to.account.toLowerCase())
+  assert.equal(output.recipient.toLowerCase(), request.to.owner.toLowerCase())
   assert.equal(output.currency.toLowerCase(), request.to.asset.toLowerCase())
   assert(BigInt(output.minimumAmount) >= request.amountOut)
   assert(order.output.deadline > Math.floor(Date.now() / 1000))
@@ -92,7 +92,7 @@ export function relayCalls(
             ? request.to
             : undefined
       assert(endpoint, 'Unexpected refund chain')
-      assert.equal(refund.recipient.toLowerCase(), endpoint.account.toLowerCase())
+      assert.equal(refund.recipient.toLowerCase(), endpoint.owner.toLowerCase())
       assert.equal(refund.currency.toLowerCase(), endpoint.asset.toLowerCase())
     }
   const orderId = getOrderId(order, protocolChains)
@@ -105,7 +105,7 @@ export function relayCalls(
       const tx = item.data
       assert(tx)
       assert.equal(tx.chainId, request.from.chainId)
-      assert.equal(tx.from?.toLowerCase(), request.from.account.toLowerCase())
+      assert.equal(tx.from?.toLowerCase(), request.from.owner.toLowerCase())
       assert.equal(BigInt(tx.value ?? '0'), 0n)
       assert(tx.data && tx.to)
       if (tx.to.toLowerCase() === request.from.asset.toLowerCase()) {
@@ -127,7 +127,7 @@ export function relayCalls(
         const expected = encodeFunctionData({
           abi: depositAbi,
           functionName: 'depositErc20',
-          args: [request.from.account, request.from.asset, amount, orderId],
+          args: [request.from.owner, request.from.asset, amount, orderId],
         })
         assert.equal(tx.data.toLowerCase(), expected.toLowerCase())
         calls.push({ to: depository, data: expected, value: 0n })

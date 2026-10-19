@@ -48,6 +48,12 @@ export type PrivyClient = Readonly<{
 }>;
 
 // @public
+export function privyCrossChainRoute(options: PrivyRouteOptions): CrossChainRoute<EstimatedCrossChainQuote>;
+
+// @public
+export function privyEvmRoute(options: PrivyRouteOptions): EvmRoute;
+
+// @public
 export type PrivyQuoteResponse = Readonly<{
     caip2: string;
     destination_caip2?: string;
@@ -60,18 +66,12 @@ export type PrivyQuoteResponse = Readonly<{
 }>;
 
 // @public
-export function privyRoute(options: PrivyRouteOptions): CrossChainRoute<EstimatedCrossChainQuote>;
-
-// @public
 export type PrivyRouteOptions = Readonly<{
     client: PrivyClient;
     wallet: PrivyWallet;
     authorizationContext?: PrivyAuthorizationContext;
     pollIntervalMs?: number;
 }>;
-
-// @public
-export function privySwap(options: PrivyRouteOptions): EvmRoute;
 
 // @public
 export type PrivySwapParameters = Readonly<{

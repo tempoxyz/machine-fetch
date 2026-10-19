@@ -21,6 +21,11 @@
 and [x402](https://github.com/coinbase/x402) clients. Make a Fetch request; the client handles payment,
 and configured funders acquire the requested token when needed.
 
+**Terms.** [MPP](https://mpp.dev) is the Machine Payments Protocol, and Mppx is its TypeScript
+client. Tempo is a stablecoin payments chain whose TIP-20 tokens include pathUSD, USDC, and OUSD.
+Networks use [CAIP-2](https://chainagnostic.org/CAIPs/caip-2) identifiers such as `eip155:8453`
+(Base). Amounts in limits are atomic units unless written as a decimal `Money` string.
+
 ## Install
 
 Requires Node.js 22+ and ESM. Install the integration you use:
@@ -31,10 +36,12 @@ npm install machine-fetch mppx viem
 
 # x402
 npm install machine-fetch @x402/core @x402/fetch @x402/evm viem
-
-# Privy-managed wallets and swaps
-npm install machine-fetch @privy-io/node viem
 ```
+
+`mppx`, `viem`, `@x402/core`, and `@x402/fetch` are optional peer dependencies: install the ones
+for the adapter you import. `@x402/evm` is not used by machine-fetch; it provides the
+`ExactEvmScheme` your x402 client registers. For Privy-managed wallets, also install
+`@privy-io/node` 0.20 or later alongside either adapter.
 
 ## Quick Start
 
@@ -42,7 +49,7 @@ Pay an API over Tempo with automatic stablecoin swaps and a $0.25 payment limit:
 
 ```ts
 import { mppxFetch } from 'machine-fetch/adapters/mppx'
-import { tempoDex } from 'machine-fetch/funders/tempo'
+import { tempoDexFunder } from 'machine-fetch/funders/tempo'
 import { tempo } from 'mppx/client'
 import { privateKeyToAccount } from 'viem/accounts'
 
@@ -50,7 +57,7 @@ const account = privateKeyToAccount(process.env.TEMPO_PRIVATE_KEY as `0x${string
 
 const fetchPaid = mppxFetch({
   methods: [tempo.charge({ account })],
-  funders: [tempoDex()],
+  funders: [tempoDexFunder()],
   policy: {
     maxPayment: { amount: '0.25', currency: 'USD' },
     maxSlippageBps: 50,
@@ -60,8 +67,10 @@ const fetchPaid = mppxFetch({
 const response = await fetchPaid('https://api.example.com/data')
 ```
 
-The policy rejects any payment above $0.25 before anything is signed. `tempoDex()` defaults to
-pathUSD and USDC on Tempo mainnet. When a swap is needed, it executes atomically with the payment.
+The policy rejects any payment above $0.25 before anything is signed. A `Money` limit compares
+only payments whose currency and decimals a funder resolved from trusted token metadata, so it also
+rejects payments that `tempoDexFunder` does not resolve, such as another token or chain; use
+per-asset limits for those. `tempoDexFunder()` defaults to pathUSD and USDC on Tempo mainnet. When a swap is needed, it executes atomically with the payment.
 Set `preferredInputs` and `outputs` to use other supported tokens.
 
 ### Existing x402 client
@@ -69,12 +78,20 @@ Set `preferredInputs` and `outputs` to use other supported tokens.
 Wrap your configured client, keeping its registered schemes and hooks:
 
 ```ts
+import { x402Client } from '@x402/core/client'
+import { ExactEvmScheme } from '@x402/evm/exact/client'
 import { x402Fetch } from 'machine-fetch/adapters/x402'
+import { privateKeyToAccount } from 'viem/accounts'
+import { base } from 'viem/chains'
+import { usdc } from 'viem/tokens'
 
-const fetchPaid = x402Fetch(client, {
+const account = privateKeyToAccount(process.env.EVM_PRIVATE_KEY as `0x${string}`)
+const x402 = new x402Client().register(`eip155:${base.id}`, new ExactEvmScheme(account))
+
+const fetchPaid = x402Fetch(x402, {
   policy: {
     maxPayment: [
-      { network: 'eip155:8453', asset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', amount: 100_000n },
+      { network: `eip155:${base.id}`, asset: usdc.addresses[base.id], amount: 100_000n },
     ],
   },
 })
@@ -86,8 +103,8 @@ The limit is per asset, in atomic units: `100_000n` is $0.10 of Base USDC, and p
 other asset are rejected. Both wrappers accept standard Fetch arguments, and free endpoints work as
 ordinary Fetch requests. Call `fetchPaid.dispose()` when finished; later calls reject.
 
-To make funding resumable after a crash, persist an attempt ID and send the request through
-`fetchPaid.withAttempt(attemptId)`. Errors carry a stable `code`, such as `LIMIT_EXCEEDED`; see
+To make funding resumable after a crash, persist an operation ID and send the request through
+`fetchPaid.withOperation(operationId)`. Errors carry a stable `code`, such as `LIMIT_EXCEEDED`; see
 [crash recovery and typed failures](./docs/INTEGRATIONS.md#recover-funding-after-a-crash).
 
 ## Funding
@@ -96,10 +113,15 @@ Add funders to either wrapper's `funders` array. Routes and wallets are configur
 
 | Interface | Use |
 | --- | --- |
-| [`tempoDex`](./docs/API.md#machine-fetchfunderstempo) | Atomic Tempo swaps via the Stablecoin DEX (Mppx) |
-| [`evmFund`](./docs/API.md#machine-fetchfundersevm) | Swap ERC-20 tokens before payment via pluggable dexes |
-| [`crossChainFund`](./docs/API.md#machine-fetchfunderscross-chain) | Acquire the payment token on another chain |
-| [`privySwap` / `privyRoute`](./docs/API.md#machine-fetchroutesprivy) | Fund through Privy wallet actions |
+| [`tempoDexFunder`](./docs/API.md#machine-fetchfunderstempo) | Atomic Tempo swaps via the Stablecoin DEX (Mppx) |
+| [`evmFunder`](./docs/API.md#machine-fetchfundersevm) | Swap ERC-20 tokens before payment through trusted routes |
+| [`crossChainFunder`](./docs/API.md#machine-fetchfunderscross-chain) | Acquire the payment token on another chain |
+| [`relayProtocolRoute`](./docs/API.md#machine-fetchroutesrelay-protocol) | Cross-chain route through Relay Protocol |
+| [`privyEvmRoute` / `privyCrossChainRoute`](./docs/API.md#machine-fetchroutesprivy) | Fund through Privy wallet actions |
+
+Funders such as `crossChainFunder` deliver funds to a configured account. Set `payer` on the
+wrapper to the account that signs payments, and they reject a payment before any funds move when the
+two differ. Public names follow one pattern, `<scope><Kind>`; see [Naming](./SPEC.md#naming).
 
 See the [integration guide](./docs/INTEGRATIONS.md) for client setup, custom transports,
 cross-chain funding, and error handling. See the [API reference](./docs/API.md) for policy and lifecycle options.
@@ -112,7 +134,7 @@ Cross-chain funding requires an operation store. Choose an included implementati
 import { localStorageStore } from 'machine-fetch/stores/local-storage'
 
 const operations = localStorageStore({ prefix: 'my-app:funding' })
-// Pass operations to crossChainFund({ operations, ... }).
+// Pass operations to crossChainFunder({ operations, ... }).
 ```
 
 For Node on local macOS/Linux filesystems, use `fileStore('./private/operations')` from
@@ -129,7 +151,7 @@ site-data clearing can erase records. See [store behavior and limits](./docs/API
 | [Uniswap + x402](https://github.com/tempoxyz/machine-fetch/tree/main/examples/swap-x402/) | Swap USDT into USDC, then pay |
 | [Cross-chain + x402](https://github.com/tempoxyz/machine-fetch/tree/main/examples/cross-chain-swap/) | Tempo → EVM funding through a local relay |
 
-Run all four locally with Docker Compose: `pnpm test:e2e`. See [setup](https://github.com/tempoxyz/machine-fetch/tree/main/examples/README.md).
+Run all four locally with Docker Compose: `pnpm test:e2e`. See [setup](https://github.com/tempoxyz/machine-fetch/blob/main/examples/README.md).
 
 ## Development
 

@@ -41,12 +41,14 @@ the x402 client can be wrapped again. While wrapped, create x402 payments only t
 
 ```ts
 import { mppxFetch } from 'machine-fetch/adapters/mppx'
-import { tempoDex } from 'machine-fetch/funders/tempo'
+import { tempoDexFunder } from 'machine-fetch/funders/tempo'
 import { tempo } from 'mppx/client'
+import { tempo as tempoChain } from 'viem/chains'
+import { ousd } from 'viem/tokens'
 
 const fetchPaid = mppxFetch({
-  methods: [tempo({ account })],
-  funders: [tempoDex({ preferredInputs: [ousd] })],
+  methods: [tempo.charge({ account })],
+  funders: [tempoDexFunder({ preferredInputs: [ousd.addresses[tempoChain.id]] })],
   policy: {
     maxPayment: { amount: '0.25', currency: 'USD' },
     maxSlippageBps: 50,
@@ -59,10 +61,10 @@ const response = await fetchPaid('https://api.example.com/data')
 `preferredInputs` tries OUSD before Mppx's pathUSD and USDC fallbacks; it is a priority order, not
 an allowlist. The funder resolves trusted USD metadata for eligible Tempo tokens and supplies
 policy-derived swap context. Mppx handles the atomic swap and payment. The currency ceiling works
-because `tempoDex` resolves trusted currency and decimals for its tokens; a payment it does not
+because `tempoDexFunder` resolves trusted currency and decimals for its tokens; a payment it does not
 resolve is rejected rather than compared using challenge metadata.
 
-`tempoDex` returns Mppx credential context, so TypeScript rejects it in an x402 wrapper. For an
+`tempoDexFunder` returns Mppx credential context, so TypeScript rejects it in an x402 wrapper. For an
 existing Mppx client, use `machineFetch({ client: fromMppx(client, options), funders, policy })`.
 Re-supply create-time settings in `options`; original event listeners are not transferred.
 
@@ -70,23 +72,23 @@ Re-supply create-time settings in `options`; original event listeners are not tr
 
 ## Recover funding after a crash
 
-Every paid request runs under an attempt ID. Funders key durable or provider-side work on it, so a
+Every paid request runs under an operation ID. Funders key durable or provider-side work on it, so a
 retry under the same ID resumes that work instead of funding again. To survive a crash, choose and
 persist the ID before the request:
 
 ```ts
-const attemptId = crypto.randomUUID()
-await orders.save({ orderId, attemptId })
+const operationId = crypto.randomUUID()
+await orders.save({ orderId, operationId })
 
-const response = await fetchPaid.withAttempt(attemptId)('https://api.example.com/order', {
+const response = await fetchPaid.withOperation(operationId)('https://api.example.com/order', {
   method: 'POST',
   body,
 })
 ```
 
-After a restart, send the same request through `fetchPaid.withAttempt(saved.attemptId)`.
+After a restart, send the same request through `fetchPaid.withOperation(saved.operationId)`.
 Cross-chain funding reconciles the saved operation before quoting, and Privy reuses the earlier
-wallet action. Use a new attempt ID for each new payment; cross-chain funding rejects an attempt ID
+wallet action. Use a new operation ID for each new payment; cross-chain funding rejects an operation ID
 that already funded a different payment.
 
 ## Privy-managed funding
@@ -97,14 +99,15 @@ not handle or copy its authorization material.
 
 ```ts
 import { createViemAccount } from '@privy-io/node/viem'
-import { evmFund } from 'machine-fetch/funders/evm'
-import { privySwap } from 'machine-fetch/routes/privy'
+import { evmFunder } from 'machine-fetch/funders/evm'
+import { baseUsdcToken } from 'machine-fetch/presets'
+import { privyEvmRoute } from 'machine-fetch/routes/privy'
 
 const account = createViemAccount(privy, { walletId: wallet.id, address: wallet.address })
-const funding = evmFund({
-  outputs: [requestedToken],
-  inputs: [ousd],
-  routes: [privySwap({ client: privy, wallet })],
+const funding = evmFunder({
+  outputs: [baseUsdcToken()],
+  inputs: [baseUsdt],
+  routes: [privyEvmRoute({ client: privy, wallet })],
   client: () => viemClient,
   account: account.address,
 })
@@ -116,11 +119,14 @@ Privy execution is explicitly `provider-managed`: quotes are estimates, and Priv
 input. A `maxFundingSpend` policy rejects this mode because it cannot provide a hard
 pre-execution input or fee ceiling.
 
-The request's attempt ID is Privy's idempotency key. If a swap may have started but did not
+The request's operation ID is Privy's idempotency key. If a swap may have started but did not
 complete, the request fails with `FundingRecoveryError`; its `reference` is the Privy wallet-action
-ID when known. Retry with the same attempt ID to reconcile it, or inspect the action in Privy.
+ID when known. Retry with the same operation ID to reconcile it, or inspect the action in Privy.
 
-Use `privyRoute({ client, wallet })` inside `crossChainFund` for cross-chain routes. Configure a
+`baseUsdt` stands for any Viem token definition the wallet may spend.
+[Typed example](https://github.com/tempoxyz/machine-fetch/blob/main/examples/privy.ts).
+
+Use `privyCrossChainRoute({ client, wallet })` inside `crossChainFunder` for cross-chain routes. Configure a
 durable operation store as for other resumable routes; the Privy wallet-action ID is persisted and
 polled before the destination balance is verified.
 
@@ -128,18 +134,19 @@ polled before the destination balance is verified.
 
 ```ts
 import { x402Fetch } from 'machine-fetch/adapters/x402'
-import { crossChainFund } from 'machine-fetch/funders/cross-chain'
-import { baseUsdc, tempoOusd } from 'machine-fetch/presets'
-import { relayProtocol } from 'machine-fetch/routes/relay-protocol'
+import { crossChainFunder } from 'machine-fetch/funders/cross-chain'
+import { baseUsdcAccount, tempoOusdAccount } from 'machine-fetch/presets'
+import { relayProtocolRoute } from 'machine-fetch/routes/relay-protocol'
 
-const destination = baseUsdc(baseAccount.address)
+const destination = baseUsdcAccount(baseAccount.address)
 const fetchPaid = x402Fetch(x402, {
+  payer: baseAccount.address,
   funders: [
-    crossChainFund({
-      from: tempoOusd(tempoAccount.address),
+    crossChainFunder({
+      from: tempoOusdAccount(tempoAccount.address),
       to: destination,
       routes: [
-        relayProtocol({
+        relayProtocolRoute({
           guarantees: ({ quote, request }) => validateBounds(quote, request),
           submit: ({ quote, limits, request }) => signAndSubmit(quote, limits, request),
           status: checkStatus,
@@ -158,15 +165,19 @@ const fetchPaid = x402Fetch(x402, {
 
 The application validates executable bounds, signs trusted provider steps within the returned
 `limits`, and reconciles status. `readDestinationBalance` independently reads the atomic USDC
-balance on Base, and the x402 payer must match `baseAccount`. Each request's attempt ID is its
-operation ID; send the request through `withAttempt` with a persisted ID to make funding resumable
-after a crash. Funding orchestration, shortfall calculations, quote selection, deadlines, and
-post-balance verification are provided by `crossChainFund`.
+balance on Base. `payer` is the address the x402 client signs with; the funder rejects a payment
+before any funds move when it is not the destination's `owner`. Each request's operation ID is also
+its cross-chain operation ID; send the request through `withOperation` with a persisted ID to make
+funding resumable after a crash, and reconcile leftovers after a restart with
+`recover(operation.id)` for each operation in `durableStore.list()`. Funding orchestration, shortfall calculations, quote selection, deadlines, and
+post-balance verification are provided by `crossChainFunder`.
 
 Factories for [x402](https://github.com/tempoxyz/machine-fetch/blob/main/examples/cross-chain-x402.ts), [Mppx](https://github.com/tempoxyz/machine-fetch/blob/main/examples/cross-chain-mppx.ts), and
 [Mppx CLI config](https://github.com/tempoxyz/machine-fetch/blob/main/examples/mppx-cross-chain.config.ts) accept these dependencies as arguments.
-The CLI factory's result should be the default export of your config file; it requires an upstream
-Mppx CLI version supporting extensions, beyond the installed direct-client baseline of 0.12.0.
+The CLI factory's result should be the default export of your config file; Mppx 0.12 and later
+support CLI extensions. The Mppx CLI does not pass an operation ID to extensions, so each CLI
+payment funds under a random ID and cannot be resumed after a crash; hosts that need recovery drive
+Mppx themselves and pass `operationId` to `mppxExtension().preparePayment`.
 
 ## Inspect a payment before funding
 
@@ -178,7 +189,7 @@ import { fundPayment, planPayment } from 'machine-fetch'
 
 const paymentPlan = await planPayment(requirement, { policy, funders })
 if (paymentPlan.funder) console.log(paymentPlan.funder.name)
-const preparation = await fundPayment(paymentPlan, { attemptId, signal })
+const preparation = await fundPayment(paymentPlan, { operationId, signal })
 ```
 
 `planPayment` resolves metadata and enforces policy without side effects. `fundPayment` runs at most
@@ -194,17 +205,17 @@ import type { Funder } from 'machine-fetch/interfaces'
 
 const treasury: Funder = {
   name: 'treasury',
-  async prepare(requirement, { attemptId, signal }) {
-    await topUp(requirement, { idempotencyKey: attemptId, signal })
+  async prepare(requirement, { operationId, signal }) {
+    await topUp(requirement, { idempotencyKey: operationId, signal })
     return undefined
   },
 }
 ```
 
 A funder that returns credential context declares its type, such as `Funder<TempoDexContext>`, and
-then works only with clients that accept that context. Use the attempt ID as the idempotency key for
+then works only with clients that accept that context. Use the operation ID as the idempotency key for
 external work, honor the signal before each submission, and throw `FundingRecoveryError` with the
-attempt ID when funds may have moved. A funder that sets `enforcesFundingSpend: true` must enforce
+operation ID when funds may have moved. A funder that sets `enforcesFundingSpend: true` must enforce
 every `maxFundingSpend` ceiling.
 [Typed example](https://github.com/tempoxyz/machine-fetch/blob/main/examples/custom-funder.ts).
 
@@ -214,7 +225,7 @@ every `maxFundingSpend` ceiling.
 import { FundingRecoveryError, MachineFetchError } from 'machine-fetch'
 
 try {
-  await fetchPaid.withAttempt(attemptId)('https://api.example.com/data')
+  await fetchPaid.withOperation(operationId)('https://api.example.com/data')
 } catch (error) {
   if (error instanceof FundingRecoveryError) {
     await reconcileOperation(error.operationId, error.reference)
@@ -228,7 +239,7 @@ try {
 ```
 
 `reconcileOperation` is application-owned reconciliation, such as `funding.recover(operationId)`
-for cross-chain funding or a retry under the same attempt ID. Do not fund again under a new attempt
+for cross-chain funding or a retry under the same operation ID. Do not fund again under a new operation ID
 merely because a request failed: a timed-out relay may already have moved funds. Branch on `code`
 rather than messages; [Errors](../SPEC.md#errors) lists every code. Both adapters preserve typed
 preparation errors. Error messages and event metadata may contain upstream data; keep credentials

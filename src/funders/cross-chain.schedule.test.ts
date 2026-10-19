@@ -8,13 +8,16 @@ import type {
   CrossChainOperationStore,
   CrossChainRequest,
 } from '../interfaces/cross-chain.js'
-import { baseUsdc, tempoOusd } from '../presets.js'
+import { baseUsdcAccount, tempoOusdAccount } from '../presets.js'
 import { memoryStore } from '../stores/memory.js'
-import { crossChainFund } from './cross-chain.js'
+import { crossChainFunder } from './cross-chain.js'
 
 const account: Address = '0x0000000000000000000000000000000000000001'
-const from = { ...tempoOusd(account), asset: '0x0000000000000000000000000000000000000002' as const }
-const to = baseUsdc(account)
+const from = {
+  ...tempoOusdAccount(account),
+  asset: '0x0000000000000000000000000000000000000002' as const,
+}
+const to = baseUsdcAccount(account)
 const requirement = {
   protocol: 'x402',
   method: 'exact',
@@ -59,6 +62,7 @@ function world(scheduler: fc.Scheduler, faults: readonly boolean[]) {
   const backing = memoryStore()
   const store: CrossChainOperationStore = {
     get: (id) => step('get', () => backing.get(id)),
+    list: () => step('list', () => backing.list()),
     claim: (operation) => step('claim', () => backing.claim(operation)),
     setReference: (id, reference) =>
       step('setReference', () => backing.setReference(id, reference)),
@@ -70,7 +74,7 @@ function world(scheduler: fc.Scheduler, faults: readonly boolean[]) {
     status,
     submissions: () => submissions,
     worker(submitted: () => void) {
-      return crossChainFund({
+      return crossChainFunder({
         from,
         to,
         routes: [
@@ -113,7 +117,11 @@ test('concurrent workers under arbitrary interleavings, faults, and cancellation
                   .then(() => controller.abort(new Error('cancelled')))
               return shared
                 .worker(() => submitted.add(worker))
-                .prepare(requirement, { attemptId: 'operation', policy, signal: controller.signal })
+                .prepare(requirement, {
+                  operationId: 'operation',
+                  policy,
+                  signal: controller.signal,
+                })
             }),
           ),
         )
@@ -135,7 +143,7 @@ test('concurrent workers under arbitrary interleavings, faults, and cancellation
         if (shared.submissions()) expect(saved).toBeDefined()
 
         // A later fault-free process reconciles whatever survived, without submitting again.
-        const recovery = crossChainFund({
+        const recovery = crossChainFunder({
           from,
           to,
           routes: [

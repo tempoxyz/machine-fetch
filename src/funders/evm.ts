@@ -21,7 +21,7 @@ import {
 } from '../core/validate.js'
 import type {
   EvmClient,
-  EvmFundOptions,
+  EvmFunderOptions,
   EvmQuote,
   EvmQuoteRequest,
   EvmRoute,
@@ -41,7 +41,7 @@ type Resolved = Readonly<{
 
 /** Everything one locked acquisition needs; resolved once per payment. */
 type Acquisition = Readonly<{
-  options: EvmFundOptions
+  options: EvmFunderOptions
   context: FundContext
   client: EvmClient
   account: Address
@@ -77,7 +77,7 @@ export function evmRoute(route: EvmRoute): EvmRoute {
  * Creates a funder that acquires exact EVM payment assets through caller-trusted routes. It does
  * not enforce `maxFundingSpend`, so payment funding rejects that policy before calling it.
  */
-export function evmFund(options: EvmFundOptions): Funder {
+export function evmFunder(options: EvmFunderOptions): Funder {
   validateOptions(options)
   const configured = optionsSnapshot(options)
   // One settled tail per chain and account; the set of keys is bounded by the configured accounts.
@@ -129,7 +129,7 @@ async function acquire(acquisition: Acquisition): Promise<PaymentPreparation> {
   const result = await selected.route.execute(
     Object.freeze({
       account,
-      attemptId: context.attemptId,
+      operationId: context.operationId,
       chainId: resolved.chainId,
       client,
       tokenIn: selected.tokenIn,
@@ -144,7 +144,7 @@ async function acquire(acquisition: Acquisition): Promise<PaymentPreparation> {
   )
   // The route has executed, so funds may have moved even if verification fails.
   const recovery = (detail: Readonly<{ cause?: unknown; message?: string }>) =>
-    new FundingRecoveryError(context.attemptId, {
+    new FundingRecoveryError(context.operationId, {
       ...detail,
       ...(result?.reference ? { reference: result.reference } : {}),
     })
@@ -155,7 +155,7 @@ async function acquire(acquisition: Acquisition): Promise<PaymentPreparation> {
   )
   if (fundedBalance < requirement.amount)
     throw recovery({
-      message: `Route completed without acquiring the required payment balance; reconcile operation ${context.attemptId} before retrying`,
+      message: `Route completed without acquiring the required payment balance; reconcile operation ${context.operationId} before retrying`,
     })
   return Object.freeze({
     funding: acquiredReceipt({
@@ -191,7 +191,7 @@ async function selectCandidate(
         route,
         {
           account,
-          attemptId: context.attemptId,
+          operationId: context.operationId,
           amountOut,
           chainId: resolved.chainId,
           client,
@@ -276,7 +276,7 @@ function isLive(quote: EvmQuote): boolean {
 }
 
 async function balanceOf(
-  options: EvmFundOptions,
+  options: EvmFunderOptions,
   client: EvmClient,
   account: Address,
   token: EvmToken,
@@ -368,7 +368,7 @@ async function withLock<value>(
   }
 }
 
-function validateOptions(options: EvmFundOptions): void {
+function validateOptions(options: EvmFunderOptions): void {
   if (options.outputs.length === 0) throw configuration('At least one payment token is required')
   if (options.inputs.length === 0) throw configuration('At least one source token is required')
   if (options.routes.length === 0) throw configuration('At least one trusted route is required')
@@ -381,7 +381,7 @@ function validateOptions(options: EvmFundOptions): void {
   }
 }
 
-function optionsSnapshot(options: EvmFundOptions): EvmFundOptions {
+function optionsSnapshot(options: EvmFunderOptions): EvmFunderOptions {
   return Object.freeze({
     ...options,
     outputs: Object.freeze(options.outputs.map(tokenSnapshot)),

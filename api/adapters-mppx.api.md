@@ -9,9 +9,6 @@ import { Mppx } from 'mppx/client';
 import { Transport } from 'mppx/client';
 
 // @public
-export function extension(options?: MppxExtensionOptions): MppxExtension;
-
-// @public
 export function fromMppx<const methods extends Mppx.Methods, const transport extends Transport.AnyTransport>(client: MppxClient<methods, transport>, options?: FromMppxOptions<methods, transport>): PaymentClient<unknown>;
 
 // @public
@@ -30,10 +27,13 @@ export type MppxExtension = Readonly<{
         challenge: Challenge.Challenge;
         credentialContext?: unknown;
         signal?: AbortSignal;
-        attemptId?: string;
+        operationId?: string;
         payer?: string;
     }>): MaybePromise<MppxPreparation | undefined>;
 }>;
+
+// @public
+export function mppxExtension(options?: MppxExtensionOptions): MppxExtension;
 
 // @public
 export type MppxExtensionOptions = Readonly<Omit<MachineFetchOptions<unknown>, 'client'> & {

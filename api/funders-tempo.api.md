@@ -7,9 +7,6 @@
 import { Address } from 'viem';
 
 // @public
-export function tempoDex(options?: TempoDexOptions): Funder<TempoDexContext>;
-
-// @public
 export type TempoDexContext = Readonly<{
     autoSwap: false | Readonly<{
         tokenIn: readonly Address[];
@@ -18,7 +15,10 @@ export type TempoDexContext = Readonly<{
 }>;
 
 // @public
-export type TempoDexOptions = Readonly<{
+export function tempoDexFunder(options?: TempoDexFunderOptions): Funder<TempoDexContext>;
+
+// @public
+export type TempoDexFunderOptions = Readonly<{
     chainId?: number;
     preferredInputs?: readonly (Address | TempoToken)[];
     outputs?: readonly (Address | TempoToken)[];

@@ -1,5 +1,79 @@
 # machine-fetch
 
+## 0.3.0
+
+### Minor Changes
+
+- 3fd5d61, 5651a5e: Rebuild machine-fetch around explicit funders, durable cross-chain funding, and per-request
+  payment operations.
+  
+  Added:
+  
+  - `planPayment` and `fundPayment` to inspect and fund a payment before credentials are created.
+    Only plans returned by `planPayment` can be funded.
+  - `crossChainFunder` for exact-output funding across networks with durable operation stores
+    (`memoryStore`, `localStorageStore`, `fileStore`), per-asset `maxFundingSpend` limits,
+    `ensureBalance` replenishment, and status-only `recover`. Every store implements `list()`, so an
+    application can reconcile each saved operation after a restart.
+  - Routes: `relayProtocolRoute` with application-owned signing, and provider-managed
+    `privyEvmRoute` and `privyCrossChainRoute`.
+  - `tempoDexFunder` for Tempo auto-swaps through Mppx, the `mppxExtension` Mppx CLI extension, a
+    custom Fetch transport for `x402Fetch`, and the `tempoOusdAccount`, `baseUsdcAccount`,
+    `tempoOusdToken`, and `baseUsdcToken` presets.
+  - A per-request `PaymentContext { operationId, signal, payer? }` passed to every hook, funder, and
+    event. `fetchPaid.withOperation(id)` uses a caller-chosen operation ID; persist it to recover
+    funding interrupted by a crash. `mppxExtension().preparePayment` accepts the same `operationId`
+    and returns the funder's `funding` receipt beside `credentialContext`.
+  - A `payer` option on `machineFetch`, `mppxFetch`, `x402Fetch`, and `mppxExtension`, also accepted
+    per call by `fundPayment` and `preparePayment`. `crossChainFunder` and `evmFunder` reject a
+    payment whose payer is not their destination or funding account before any funds move.
+  - A stable `code` on every error, with `PolicyErrorCode` and `FundingErrorCode` exported, and
+    `FundingRecoveryError { operationId, reference? }` whenever funds may have moved. Minor releases
+    may add error codes and event types.
+  - Credential context typed by payment client: x402 rejects funders that return context at compile
+    time.
+  - One naming pattern for every export: factories are `<scope><Kind>` (`crossChainFunder`,
+    `relayProtocolRoute`, `fileStore`), `from<Client>` adapts a client, and `operationId` is the only
+    name for a payment's identity.
+  
+  Breaking changes from 0.2.2:
+  
+  | 0.2.2 | 0.3 |
+  | --- | --- |
+  | `machine-fetch/mppx`, `machine-fetch/x402`, `machine-fetch/evm` | `machine-fetch/adapters/mppx`, `machine-fetch/adapters/x402`, `machine-fetch/funders/evm`; shared types in `machine-fetch/interfaces` and `machine-fetch/interfaces/evm` |
+  | `machineFetch({ payment, sources })` | `machineFetch({ client, funders })` |
+  | `PaymentSource`, `PaymentSourceContext` | `Funder`, `FundContext` (adds `operationId`, `signal`, and `payer`) |
+  | `evmPayWith`, `defineEvmRoute` | `evmFunder`, `evmRoute` |
+  | `EvmRouteQuote`, `EvmRouteQuoteParameters`, `EvmRouteExecutionParameters` | `EvmQuote`, `EvmQuoteRequest` (with `account` and `operationId`), `EvmExecuteRequest` |
+  | `normalizeMppxChallenge`, `normalizeX402Payment` | `mppxRequirement`, `x402Requirement` |
+  | `maxPayment: 100_000n` | `maxPayment: [{ network, asset, amount: 100_000n }]`; payments in unlisted assets are rejected |
+  | `FundingReceipt { source, network, assetIn, amountIn, assetOut, amountOut }` | `{ status: 'available', network, asset, amount }` or `{ status: 'acquired', route, input: { network, asset, quotedAmount, amount? }, output: { network, asset, amount }, reference? }` |
+  | `BoundPaymentClient.fetch(input, init)`, `beforePayment(requirement)` | `fetch(input, init, context)`, `beforePayment(requirement, context)` |
+  | Events without correlation | every `MachineFetchEvent` carries `operationId` |
+  | Errors without codes; `TypeError` for invalid options | `code` on every error; invalid options use `INVALID_CONFIGURATION` |
+  
+  Safety behavior:
+  
+  - A currency `maxPayment` is evaluated only with `currency` and `decimals` from a matching
+    funder's `resolve`; challenge metadata alone is rejected with `INVALID_PAYMENT`. Use asset
+    limits for payments that no funder resolves.
+  - `deadlineSeconds` must be from 1 to 86400, `sameCurrencyOnly` a boolean, and payment decimals an
+    integer from 0 to 255.
+  - Challenge amounts must be canonical decimal integer strings, EVM networks canonical
+    `eip155:<chainId>`, Mppx chain IDs positive safe integers, and x402 challenges version 2;
+    otherwise the payment fails with `INVALID_PAYMENT`.
+  - A disposed wrapper or x402 binding rejects with `DISPOSED`, and a bound x402 client rejects
+    credential creation outside its binding.
+  - `onEvent` observers run asynchronously and never delay payment.
+  
+  Requires Node 22+, `viem` 2.57.1+, and, for the adapter you use, `mppx` 0.12 or 0.13, or
+  `@x402/core` and `@x402/fetch` 2.25+. The package no longer ships source maps. Documentation is
+  plain Markdown in the repository.
+
+### Patch Changes
+
+- de5dcae: Use viem's chain-specific token constants for built-in Tempo currency addresses.
+
 ## 0.2.2
 
 ### Patch Changes

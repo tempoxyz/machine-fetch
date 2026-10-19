@@ -12,7 +12,7 @@ export function localStorageStore(options?: LocalStorageStoreOptions): CrossChai
 // @public
 export type LocalStorageStoreOptions = Readonly<{
     prefix?: string;
-    storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+    storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'>;
     locks?: Pick<LockManager, 'request'>;
 }>;
 

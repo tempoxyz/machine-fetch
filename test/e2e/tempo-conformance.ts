@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { closeSync, openSync, writeFileSync } from 'node:fs'
 import { mppxFetch } from 'machine-fetch/adapters/mppx'
-import { tempoDex } from 'machine-fetch/funders/tempo'
+import { tempoDexFunder } from 'machine-fetch/funders/tempo'
 import { Receipt } from 'mppx'
 import { tempo } from 'mppx/client'
 import { type Address, createClient, type Hex, http, parseEventLogs } from 'viem'
@@ -69,7 +69,9 @@ await runLocal(async (local) => {
           getClient: () => payerClient,
         }),
       ],
-      funders: [tempoDex({ chainId: 31337, preferredInputs: inputs, outputs: [local.tempoUsdc] })],
+      funders: [
+        tempoDexFunder({ chainId: 31337, preferredInputs: inputs, outputs: [local.tempoUsdc] }),
+      ],
       policy: {
         maxPayment: [{ network: 'eip155:31337', asset: local.tempoUsdc, amount: 10_000n }],
         maxSlippageBps: 50,

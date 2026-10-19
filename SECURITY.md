@@ -20,24 +20,29 @@ Policy cannot be bypassed after validation. Funder resolution may only add missi
 `fundPayment` accepts only plans issued by `planPayment`, so a copied or edited plan cannot carry a
 weaker policy into funding.
 
+Funders that deliver funds to a configured account check it against the payment's `payer` when one
+is set, and reject before any funds move if they differ. Set `payer` on the wrapper, or pass it to
+`fundPayment` and `mppxExtension`, so a misconfigured destination cannot receive funds for a
+payment it will not sign. Without `payer`, the configured account is trusted to be the signer.
+
 The EVM funder executes only routes supplied by the application. It never executes a router
 address, calldata, approval target, or transaction supplied by the paid server. Route
 implementations are trusted code and must independently validate their contracts, approvals,
 quotes, and chain.
 
-The relay source contacts and executes only providers supplied by the application. Named adapters
+Cross-chain funders contact and execute only routes supplied by the application. Named adapters
 are opt-in convenience integrations, not an endorsement or automatic trust grant. Relay quotes are
 untrusted: adapters must strictly parse them and validate source and destination accounts, assets,
 chains, exact output, and operation identity. Execution callbacks own wallet signing, must stay
 within the validated limits, and must validate every step they submit. Never retry through another
 provider after ambiguous submission; reconcile the operation first.
 
-## Payment attempts and recovery
+## Payment operations and recovery
 
-Each paid request has an attempt ID that funders use as the idempotency key for durable and
+Each paid request has an operation ID that funders use as the idempotency key for durable and
 provider-side work: the cross-chain operation ID and the Privy idempotency key. Persist the ID
 before a request whose funding must survive a crash, and retry only that same request under it. One
-attempt funds one payment; never reuse an attempt ID for a different payment, and never fund again
+operation funds one payment; never reuse an operation ID for a different payment, and never fund again
 under a new ID merely because a request failed.
 
 `FundingRecoveryError` (code `RECOVERY_REQUIRED`) means funds may have moved. Reconcile its
@@ -85,8 +90,8 @@ bypasses payment handling and policy by design.
 
 ## Sensitive data
 
-Do not place private keys in source, request metadata, lifecycle events, or errors. Payment source
-and observer implementations must not log credentials, signatures, or authorization headers.
+Do not place private keys in source, request metadata, lifecycle events, or errors. Funders and
+observers must not log credentials, signatures, or authorization headers.
 
 ## Local test dependencies
 
@@ -103,5 +108,5 @@ storage can be cleared or evicted and is accessible to same-origin scripts. `fil
 trusted local POSIX directory, uses private creation modes and atomic immutable publication, and
 is not intended for network filesystems or multiple hosts. Storage and quota errors stop funding;
 there is no automatic volatile fallback. Store public operation metadata only, never credentials
-or keys. Keep attempt and operation IDs and records until reconciliation and application retention
+or keys. Keep operation IDs and records until reconciliation and application retention
 requirements allow removal; clearing a store cannot establish that a transfer failed.

@@ -38,10 +38,10 @@ export function assetKey(asset: Readonly<{ network: string; asset: string }>): s
   return JSON.stringify([asset.network, canonicalIdentifier(asset.network, asset.asset)])
 }
 
-/** Rejects attempt IDs that cannot identify a request. */
-export function assertAttemptId(attemptId: unknown): asserts attemptId is string {
-  if (typeof attemptId !== 'string' || !attemptId.trim())
-    throw new MachineFetchError('Attempt ID must be a non-empty string', {
+/** Rejects operation IDs that cannot identify a request. */
+export function assertOperationId(operationId: unknown): asserts operationId is string {
+  if (typeof operationId !== 'string' || !operationId.trim())
+    throw new MachineFetchError('Operation ID must be a non-empty string', {
       code: 'INVALID_CONFIGURATION',
     })
 }

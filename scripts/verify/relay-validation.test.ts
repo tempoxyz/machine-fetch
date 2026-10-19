@@ -12,13 +12,13 @@ const output = '0x0000000000000000000000000000000000000003'
 const depository = '0x0000000000000000000000000000000000000004'
 const address = '0x0000000000000000000000000000000000000005'
 const request: CrossChainRequest = {
-  id: 'test',
+  operationId: 'test',
   amountOut: 100n,
   deadline: 2_000_000_000,
   maxSlippageBps: 50,
   signal: new AbortController().signal,
   from: {
-    account: payer,
+    owner: payer,
     asset: token,
     chainId: 4217,
     network: 'eip155:4217',
@@ -26,7 +26,7 @@ const request: CrossChainRequest = {
     decimals: 6,
   },
   to: {
-    account: payer,
+    owner: payer,
     asset: output,
     chainId: 8453,
     network: 'eip155:8453',
@@ -153,7 +153,7 @@ describe('live Relay executor validation', () => {
       })
       const destinationRequest: CrossChainRequest = {
         ...request,
-        to: { ...request.to, account: address },
+        to: { ...request.to, owner: address },
       }
       if (variant === 'valid')
         expect(relayCalls(quote, destinationRequest, depository)).toHaveLength(2)

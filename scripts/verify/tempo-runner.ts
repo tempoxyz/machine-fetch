@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { PaymentPolicyError } from 'machine-fetch'
 import { mppxFetch } from 'machine-fetch/adapters/mppx'
-import { tempoDex } from 'machine-fetch/funders/tempo'
+import { tempoDexFunder } from 'machine-fetch/funders/tempo'
 import { Receipt } from 'mppx'
 import { tempo } from 'mppx/client'
 import {
@@ -175,7 +175,7 @@ export async function verifyTempo() {
             getClient: () => client,
           }),
         ],
-        funders: [tempoDex({ preferredInputs: [token], outputs: [token, pathUsd, usdc] })],
+        funders: [tempoDexFunder({ preferredInputs: [token], outputs: [token, pathUsd, usdc] })],
         policy: {
           maxPayment: { amount: formatUnits(paymentAmount, 6), currency: 'USD' },
           maxSlippageBps: 50,

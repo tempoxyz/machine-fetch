@@ -8,7 +8,7 @@ import { acquiredReceipt, availableReceipt } from '../core/receipt.js'
 import type {
   BoundedCrossChainQuote,
   CrossChainFee,
-  CrossChainFundOptions,
+  CrossChainFunderOptions,
   CrossChainOperation,
   CrossChainOperationStore,
   CrossChainRequest,
@@ -18,8 +18,8 @@ import type {
 import type { FundContext } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
 import type { PaymentPolicy, ResolvedPaymentPolicy } from '../interfaces/policy.js'
-import { baseUsdc, tempoOusd } from '../presets.js'
-import { crossChainFund } from './cross-chain.js'
+import { baseUsdcAccount, tempoOusdAccount } from '../presets.js'
+import { crossChainFunder } from './cross-chain.js'
 
 const signal = new AbortController().signal
 const account: Address = '0x0000000000000000000000000000000000000001'
@@ -27,8 +27,8 @@ const ousd: Address = '0x00000000000000000000000000000000000000aB'
 /** The source asset with different letter case. */
 const ousdUpper = '0x00000000000000000000000000000000000000AB'
 const gas: Address = '0x0000000000000000000000000000000000000000'
-const from = { ...tempoOusd(account), asset: ousd }
-const to = baseUsdc(account)
+const from = { ...tempoOusdAccount(account), asset: ousd }
+const to = baseUsdcAccount(account)
 const requirement: PaymentRequirement = {
   protocol: 'x402',
   method: 'exact',
@@ -59,7 +59,7 @@ const thrown = (work: () => unknown) => {
 }
 const rejectionOf = (work: unknown) => Promise.resolve(work).catch((error: unknown) => error)
 const context = (overrides: Partial<FundContext> = {}): FundContext => ({
-  attemptId: 'attempt',
+  operationId: 'attempt',
   signal,
   policy: uncapped,
   ...overrides,
@@ -99,11 +99,12 @@ function quote(
 /** One route and an inspectable store; the destination is funded once the route completes. */
 function setup(
   overrides: Partial<CrossChainRoute<BoundedCrossChainQuote>> = {},
-  options: Partial<CrossChainFundOptions> = {},
+  options: Partial<CrossChainFunderOptions> = {},
 ) {
   const entries = new Map<string, CrossChainOperation>()
   const store: CrossChainOperationStore = {
     get: (id) => entries.get(id),
+    list: () => [...entries.values()],
     claim: (operation) => {
       if (entries.has(operation.id)) return false
       entries.set(operation.id, structuredClone(operation))
@@ -132,7 +133,7 @@ function setup(
     status,
     ...overrides,
   }
-  const funder = crossChainFund({
+  const funder = crossChainFunder({
     from,
     to,
     routes: [route],
@@ -186,7 +187,7 @@ async function rejectsExactly(work: unknown, expected: unknown): Promise<void> {
 afterEach(() => vi.useRealTimers())
 
 describe('configuration', () => {
-  const valid: CrossChainFundOptions = {
+  const valid: CrossChainFunderOptions = {
     ...fundingState(),
     from,
     to,
@@ -282,7 +283,7 @@ describe('configuration', () => {
       error: configuration('Funding account network must match chainId'),
     },
     ...[
-      { ...from, account: 'invalid' },
+      { ...from, owner: 'invalid' },
       { ...from, asset: 'invalid' },
     ].map((invalid, index) => ({
       name: `source address ${index}`,
@@ -301,7 +302,7 @@ describe('configuration', () => {
     },
   ])('rejects invalid options: $name', ({ options, error }) => {
     expect(
-      thrown(() => crossChainFund({ ...valid, ...options } as CrossChainFundOptions)),
+      thrown(() => crossChainFunder({ ...valid, ...options } as CrossChainFunderOptions)),
     ).toStrictEqual(error)
   })
 
@@ -321,7 +322,7 @@ describe('configuration', () => {
     }
     const routes = [new Route()]
     const source = { ...from }
-    const funder = crossChainFund({
+    const funder = crossChainFunder({
       ...fundingState(),
       from: source,
       to,
@@ -409,12 +410,12 @@ describe('payment resolution', () => {
   })
 
   test.each(['', ' ', 1 as unknown as string])(
-    'rejects an invalid attempt ID %# before any funding work',
-    async (attemptId) => {
+    'rejects an invalid operation ID %# before any funding work',
+    async (operationId) => {
       const f = setup()
       const get = vi.spyOn(f.store, 'get')
       await rejectsExactly(
-        f.funder.prepare(requirement, context({ attemptId })),
+        f.funder.prepare(requirement, context({ operationId })),
         configuration('Cross-chain operation ID must be a non-empty string'),
       )
       expect(get).not.toHaveBeenCalled()
@@ -451,14 +452,14 @@ describe('receipts and operation identity', () => {
       status: { status: 'completed' as const, amountIn: 99n },
       amount: { amount: 99n },
     },
-  ])('acquires the shortfall $name under the attempt ID', async ({ status, amount }) => {
+  ])('acquires the shortfall $name under the operation ID', async ({ status, amount }) => {
     const f = setup()
     f.setBalance(40n)
     f.status.mockImplementation(() => {
       f.setBalance(100n)
       return status
     })
-    const prepared = await f.funder.prepare(requirement, context({ attemptId: 'attempt-1' }))
+    const prepared = await f.funder.prepare(requirement, context({ operationId: 'attempt-1' }))
     expect(prepared).toStrictEqual({
       funding: acquiredReceipt({
         route: 'relay',
@@ -475,7 +476,7 @@ describe('receipts and operation identity', () => {
       deadline: expect.any(Number),
       from,
       maxSlippageBps: 50,
-      id: 'attempt-1',
+      operationId: 'attempt-1',
       to,
     })
     expect(f.submit.mock.calls[0]?.[0].request).toMatchObject(saved)
@@ -555,7 +556,7 @@ describe('receipts and operation identity', () => {
 describe('quote selection', () => {
   test('isolates quote failures and submits the cheapest valid route', async () => {
     const submit = vi.fn(() => ({ reference: 'fill' }))
-    const funder = crossChainFund({
+    const funder = crossChainFunder({
       ...fundingState(),
       from,
       to,
@@ -580,7 +581,7 @@ describe('quote selection', () => {
         fc.array(fc.bigInt({ min: 1n, max: 3n }), { minLength: 1, maxLength: 5 }),
         async (amounts) => {
           const submitted: string[] = []
-          const funder = crossChainFund({
+          const funder = crossChainFunder({
             ...fundingState(),
             from,
             to,
@@ -620,7 +621,7 @@ describe('quote selection', () => {
     },
   ])('preserves the only route quote $name as the cause', async ({ quote, cause }) => {
     vi.useFakeTimers()
-    const funder = crossChainFund({
+    const funder = crossChainFunder({
       ...fundingState(),
       from,
       to,
@@ -638,7 +639,7 @@ describe('quote selection', () => {
   test('collects multiple route quote failures', async () => {
     const one = new Error('one')
     const two = new Error('two')
-    const funder = crossChainFund({
+    const funder = crossChainFunder({
       ...fundingState(),
       from,
       to,
@@ -663,7 +664,7 @@ describe('quote selection', () => {
       let active = 0
       let maximum = 0
       const releases: (() => void)[] = []
-      const funder = crossChainFund({
+      const funder = crossChainFunder({
         ...fundingState(),
         from,
         to,
@@ -694,7 +695,7 @@ describe('quote selection', () => {
     vi.setSystemTime(new Date('2026-09-02T18:00:00Z'))
     const expiring = vi.fn(() => ({ reference: 'expired' }))
     const live = vi.fn(() => ({ reference: 'live' }))
-    const funder = crossChainFund({
+    const funder = crossChainFunder({
       ...fundingState(),
       from,
       to,
@@ -729,7 +730,7 @@ describe('quote selection', () => {
     ]) {
       vi.useFakeTimers()
       const healthy = vi.fn(quote)
-      const funder = crossChainFund({
+      const funder = crossChainFunder({
         ...fundingState(),
         from,
         to,
@@ -757,13 +758,13 @@ describe('quote selection', () => {
       expect(request).toMatchObject({
         amountOut: 100n,
         maxSlippageBps: 50,
-        id: 'attempt',
+        operationId: 'attempt',
         from,
         to,
       })
       return quote(request)
     })
-    const funder = crossChainFund({
+    const funder = crossChainFunder({
       ...fundingState(),
       from: { ...from },
       to: { ...to },
@@ -1010,7 +1011,7 @@ describe('explicit balance replenishment', () => {
     expect(f.entries.get('top-up')).toMatchObject({
       id: 'top-up',
       requirementKey: balanceKey(target),
-      request: { id: 'top-up', amountOut: target - balance },
+      request: { operationId: 'top-up', amountOut: target - balance },
     })
   })
 

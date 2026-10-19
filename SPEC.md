@@ -101,6 +101,15 @@ machine-fetch/stores/*             memory, browser localStorage, and file operat
 
 Importing the core entrypoint does not load Mppx, x402, or Viem at runtime.
 
+### Naming
+
+Factories are named `<scope><Kind>`, where Kind is the returned interface (`Fetch`, `Funder`,
+`Route`, `Store`, `Requirement`, `Account`, `Token`, `Extension`) and scope is the protocol, chain,
+provider, or asset. A provider with several route kinds adds the kind to the scope
+(`privyEvmRoute`, `privyCrossChainRoute`). `from<Client>` adapts an existing client into a
+`PaymentClient`. Options types are `<Factory>Options` in PascalCase. `operationId` is the only name
+for the identity of a paid request and its funding work.
+
 ## Core interface
 
 Type signatures live in [docs/API.md](./docs/API.md). This section states the behavior every
@@ -108,45 +117,45 @@ implementation must preserve.
 
 ### `machineFetch`
 
-The returned function follows the Fetch call shape; each call is one payment attempt.
-`withAttempt(attemptId)` returns a Fetch function whose calls use a caller-chosen attempt ID. `raw`
-exposes the unwrapped Fetch implementation and bypasses all payment handling and policy.
+The returned function follows the Fetch call shape; each call is one payment operation.
+`withOperation(operationId)` returns a Fetch function whose calls use a caller-chosen operation
+ID. `raw` exposes the unwrapped Fetch implementation and bypasses all payment handling and policy.
 
 Policy is resolved and validated once, when the wrapper is created and before the payment client is
 bound. Invalid policy throws.
 
 `dispose()` marks the wrapper disposed, then releases adapter state. Every later call, including
-calls through a function previously returned by `withAttempt`, rejects with `DISPOSED` without
+calls through a function previously returned by `withOperation`, rejects with `DISPOSED` without
 reaching the payment client. `raw` is unaffected. Dispose only after pending requests finish.
 
-### Payment attempts
+### Payment operations
 
 Each Fetch call creates one frozen `PaymentContext` and passes it to the payment client. The same
 object reaches every `beforePayment` call made for the request; funders receive its fields plus the
-resolved policy as `FundContext`, and every lifecycle event carries its `attemptId`.
+resolved policy as `FundContext`, and every lifecycle event carries its `operationId`.
 
-- `attemptId` is a random UUID per call. `withAttempt(id)` uses `id` unchanged for every call
+- `operationId` is a random UUID per call. `withOperation(id)` uses `id` unchanged for every call
   through the returned function. `id` must be a string containing a non-whitespace character;
-  otherwise `withAttempt` throws `MachineFetchError` with code `INVALID_CONFIGURATION`.
+  otherwise `withOperation` throws `MachineFetchError` with code `INVALID_CONFIGURATION`.
 - `signal` is `init.signal` when one is given. An explicit `init.signal: null` opts out and yields a
   signal that never aborts, even when a `Request` input carries its own. Otherwise it is the
   `Request` input's signal, or a signal that never aborts.
-
-- `payer` is optional: the account that will sign the payment credential, when the host knows it.
-  `fundPayment` and the Mppx `extension` accept it and reject an empty or non-string value with
-  `INVALID_CONFIGURATION`. `machineFetch` does not set it, because its payment clients choose the
-  signing account.
+- `payer` is optional: the account that will sign the payment credential. `machineFetch` and the
+  adapter wrappers take it as the `payer` option and put it in every request's context;
+  `fundPayment` and `mppxExtension` also accept it per call. Each rejects an empty, blank, or
+  non-string value with `INVALID_CONFIGURATION`, `machineFetch` and `mppxExtension` when they are
+  created. `mppxExtension` rejects a per-call payer that is not its configured payer.
 
 Funders that deliver funds to an account must not deliver them to an account that will not pay.
 When `payer` is set and is not that account (EVM addresses compare case-insensitively),
-`crossChainFund` and `evmFund` reject the payment with `FundingError` code `INVALID_CONFIGURATION`
+`crossChainFunder` and `evmFunder` reject the payment with `FundingError` code `INVALID_CONFIGURATION`
 before reading balances, quoting, or claiming an operation.
 
-Funders that perform durable or idempotent work key it on the attempt ID: `crossChainFund` uses it
+Funders that perform durable or idempotent work key it on the operation ID: `crossChainFunder` uses it
 as the operation ID, and Privy routes use it as the provider idempotency key. To recover funding
 interrupted by a crash, persist an ID before the call and retry the same request through
-`withAttempt(id)`; the funder then reconciles the earlier work instead of funding again. One attempt
-funds one payment: never reuse an attempt ID for a different payment.
+`withOperation(id)`; the funder then reconciles the earlier work instead of funding again. One
+operation funds one payment: never reuse an operation ID for a different payment.
 
 ### `PaymentRequirement`
 
@@ -167,7 +176,7 @@ networks compare case-insensitively and every other identifier compares exactly.
 `bind` receives `beforePayment` and returns a bound client. Its `fetch(input, init, context)` must
 pass that exact `context` to every `beforePayment` call it makes for the request, after selecting a
 challenge and immediately before creating a credential. Adapters must not derive their own signal or
-attempt ID. Rejection from the hook must abort credential creation and propagate through Fetch.
+operation ID. Rejection from the hook must abort credential creation and propagate through Fetch.
 After `dispose()`, the bound `fetch` must reject without creating credentials.
 
 The adapter owns protocol negotiation, challenge ordering, credential creation, retry behavior, and
@@ -183,7 +192,7 @@ cannot be combined with a funder that returns context; TypeScript rejects that c
 Funders that never return context fit every client. Adapters still reject context they cannot use
 at run time.
 
-The Mppx adapter accepts any context. The x402 adapter accepts none. `tempoDex` returns Mppx
+The Mppx adapter accepts any context. The x402 adapter accepts none. `tempoDexFunder` returns Mppx
 auto-swap context, so it works only with Mppx.
 
 ### `Funder`
@@ -209,9 +218,9 @@ normal credential flow.
 
 `planPayment` resolves funders, selects at most one, validates the normalized requirement, and
 applies policy without moving funds. Partial policy values receive the standard defaults.
-`fundPayment(plan, context?)` performs the selected plan's funding work under `context.attemptId`
-(default: a random UUID) and `context.signal` (default: never aborts). A supplied attempt ID follows
-the same rule as `withAttempt`. A plan without `funder` proceeds directly.
+`fundPayment(plan, context?)` performs the selected plan's funding work under `context.operationId`
+(default: a random UUID) and `context.signal` (default: never aborts). A supplied operation ID follows
+the same rule as `withOperation`. A plan without `funder` proceeds directly.
 
 Plans are frozen and opaque. `fundPayment` accepts only objects returned by `planPayment`; copies,
 spreads, objects inheriting from a plan, and hand-built plans are rejected with
@@ -258,7 +267,7 @@ For each selected payment, `machineFetch` performs these steps:
 8. Reject if the signal has aborted; otherwise return preparation data so the payment client may
    create the credential.
 
-Every event carries the attempt ID. If any step fails, `machine-fetch` emits `payment.failed` and
+Every event carries the operation ID. If any step fails, `machine-fetch` emits `payment.failed` and
 rejects the hook with the original `Error`; a non-Error failure becomes a generic `Error`. It never
 creates a fallback credential or skips policy.
 
@@ -328,23 +337,23 @@ MachineFetchError
 ```
 
 Every error carries a stable `code`. Branch on `code` or class; messages are for people and may
-change.
+change. Minor releases may add codes and event types; consumers must tolerate unknown values.
 
 | Code | Class | Raised when |
 | --- | --- | --- |
 | `DISPOSED` | `MachineFetchError` | A disposed wrapper or x402 binding is called. |
-| `INVALID_CONFIGURATION` | `PaymentPolicyError`, `FundingError`, `MachineFetchError` | Policy, funder, route, store, or adapter options are invalid, or an API is misused, such as an empty attempt ID, a forged plan, or a second x402 binding. |
+| `INVALID_CONFIGURATION` | `PaymentPolicyError`, `FundingError`, `MachineFetchError` | Policy, funder, route, store, or adapter options are invalid, or an API is misused, such as an empty operation ID, a forged plan, or a second x402 binding. |
 | `INVALID_PAYMENT` | `PaymentPolicyError` | A challenge is malformed (amount, network, chain ID, or decimals), or a currency `maxPayment` lacks matching metadata from a resolving funder. |
-| `LIMIT_EXCEEDED` | `PaymentPolicyError` | The payment exceeds `maxPayment`, or its asset has no `maxPayment` entry. |
+| `LIMIT_EXCEEDED` | `PaymentPolicyError` | The payment exceeds `maxPayment`, or its asset has no `maxPayment` entry. Funding over `maxFundingSpend` makes quotes ineligible and raises `NO_ROUTE` instead. |
 | `FUNDING_FAILED` | `FundingError` | Funding failed before any funds could have moved. |
 | `NO_ROUTE` | `NoRouteError` | No trusted route can acquire the payment asset; `cause` preserves one quote failure or aggregates several. |
-| `INSUFFICIENT_FUNDS` | `InsufficientFundsError` | No configured input has spendable balance. |
+| `INSUFFICIENT_FUNDS` | `InsufficientFundsError` | `evmFunder` finds no configured input with spendable balance. Cross-chain funders do not read the source balance; a route that cannot fund fails its quote. |
 | `RECOVERY_REQUIRED` | `FundingRecoveryError` | Funds may have moved; reconcile `operationId` before retrying. |
-| `STORE_FAILED` | `OperationStoreError` | A store read or write failed, such as a corrupt record, a conflicting reference, or an I/O or quota error; `cause` is the original error. |
+| `STORE_FAILED` | `OperationStoreError` | A store could not be created, or a read or write failed, such as a corrupt record, a conflicting reference, or an I/O or quota error; `cause` is the original error. |
 
 Policy errors occur before any funds move. A `FundingError` without an explicit code is
 `FUNDING_FAILED`. Funders and routes must raise `FundingRecoveryError` whenever funds may have
-moved. Its `operationId` names the ambiguous operation: the attempt ID for payment funding, or the
+moved. Its `operationId` names the ambiguous operation: the operation ID for payment funding, or the
 explicit ID of a balance replenishment. Its `reference` carries the provider reference of a
 submitted operation when one is known, such as a Privy wallet-action ID.
 
@@ -361,22 +370,24 @@ bounded generic error.
 `mppxFetch(options)` creates a paid Fetch function from Mppx methods plus machine-fetch funders,
 policy, and events. `fromMppx(client, options?)` adapts an existing Mppx client, reusing its
 methods, transport, and raw Fetch implementation; create-time Mppx settings that the client does not
-expose must be supplied again through `options`. Funders for either may return any Mppx credential
-context.
+expose must be supplied again through `options`. Omitted settings take Mppx's defaults for an
+unpolyfilled client; in particular `acceptPaymentPolicy` defaults to `'always'`, paying challenges
+from any origin. Funders for either may return any Mppx credential context.
 
 Mppx selects native MPP or x402 challenges, creates their credentials, and retries requests. Mppx
 event listeners are observational and swallow errors, so each request runs through a request-local
 Mppx wrapper whose `onChallenge` hook calls `beforePayment` with that request's payment context and
 lets policy or funding failures stop credential creation.
 
-`extension(options?)` exposes the same policy and funder pipeline as a method-agnostic Mppx CLI
+`mppxExtension(options?)` exposes the same policy and funder pipeline as a method-agnostic Mppx CLI
 extension. Mppx selects and displays the challenge, obtains optional user confirmation, then calls
-the extension immediately before credential creation. Each payment is its own attempt, with the
-host's attempt ID and signal when it supplies them, otherwise a random ID and a signal that never
-aborts. Hosts that supply an attempt ID must persist it before preparation and use one ID per
-payment; preparation then reconciles funding interrupted by a crash, exactly as `withAttempt` does.
-The result also carries the funder's funding receipt, when it reported one. Extensions run only when explicitly listed in
-`mppx.config.ts`; `machine-fetch` does not install a separate CLI. Rejection aborts signing. When
+the extension immediately before credential creation. Each payment is its own operation, with the
+host's operation ID and signal when it supplies them, otherwise a random ID and a signal that never
+aborts. The Mppx CLI supplies neither, so CLI-driven funding cannot resume after a crash. Hosts
+that supply an operation ID must persist it before preparation and use one ID per payment;
+preparation then reconciles funding interrupted by a crash, exactly as `withOperation` does. The
+result also carries the funder's funding receipt, when it reported one. Extensions run only when
+explicitly listed in `mppx.config.ts`; `machine-fetch` does not install a separate CLI. Rejection aborts signing. When
 both Mppx and a funder provide object credential contexts, they are shallow-merged with funder
 fields taking precedence. `compose(current, prepared)` defines the combination for non-object
 contexts or custom merge semantics; without it, non-object contexts are rejected with
@@ -418,7 +429,7 @@ grammar, and EVM networks must be canonical; otherwise the challenge is rejected
 
 ### Tempo atomic auto-swap
 
-`tempoDex(options?)` is the named funder for Mppx's canonical Tempo stablecoin DEX. It matches MPP
+`tempoDexFunder(options?)` is the named funder for Mppx's canonical Tempo stablecoin DEX. It matches MPP
 `tempo` payments on its Tempo network whose token is a configured output, adds that token's
 currency and six decimals, and returns Mppx auto-swap context, so it requires the Mppx adapter. Mppx
 checks the requested TIP-20 balance and may batch an exact-output stablecoin swap with payment in
@@ -427,7 +438,7 @@ one transaction.
 - `chainId` is a positive safe integer selecting a Tempo network; mainnet is the default. Testnet
   and local integrations should configure their input and output tokens explicitly.
 - `preferredInputs` are the tokens Mppx tries first, in order; the default is canonical pathUSD then
-  Tempo USDC. Mppx 0.12 appends pathUSD and USDC to every auto-swap list, so this sets priority and
+  Tempo USDC. Mppx (0.12 and 0.13) appends pathUSD and USDC to every auto-swap list, so this sets priority and
   is not an allowlist.
 - `outputs` are the requested tokens eligible for acquisition; the default is pathUSD and USDC.
 - A bare address is a USD token; `{ address, currency }` declares another currency. Invalid
@@ -439,12 +450,12 @@ machine-fetch policy is authoritative even when the method has its own auto-swap
 Preferred inputs that are the requested token are skipped. With `sameCurrencyOnly`, only inputs in
 the requested token's currency are offered, and swaps into a non-USD token are disabled because the
 appended defaults are USD. When no input is eligible, auto-swap is disabled for that payment so
-neither Mppx defaults nor method-level settings can choose other inputs. `tempoDex` does not
+neither Mppx defaults nor method-level settings can choose other inputs. `tempoDexFunder` does not
 enforce `maxFundingSpend`, so a policy that sets it is rejected before the funder runs.
 
 ### Viem-backed EVM funding
 
-`evmFund(options)` creates a `Funder` for EVM requirements on canonical `eip155:<chainId>` networks.
+`evmFunder(options)` creates a `Funder` for EVM requirements on canonical `eip155:<chainId>` networks.
 Requirements on other networks, or for assets that are not configured outputs, are declined.
 
 - `outputs` are Viem token definitions for assets a server may request.
@@ -478,12 +489,12 @@ The funder performs this algorithm:
    route with bounded input and deadline.
 10. Verify that the post-route requested-token balance covers the payment. Because the route has
     executed, a balance that is still short, or a balance read that fails, raises
-    `FundingRecoveryError` for the attempt, with the route's reference when it reported one.
+    `FundingRecoveryError` for the operation, with the route's reference when it reported one.
 
-Quotes and execution receive the payer `account` and the request's `attemptId`, a stable
+Quotes and execution receive the payer `account` and the request's `operationId`, a stable
 idempotency key for one acquisition. Acquisitions are serialized per chain and payer address to
 reduce concurrent balance races. Funding and payment remain separate operations unless the
-upstream payment client provides atomic batching. `evmFund` does not enforce `maxFundingSpend`, so
+upstream payment client provides atomic batching. `evmFunder` does not enforce `maxFundingSpend`, so
 a policy that sets it is rejected before the funder runs.
 
 ### EVM route shape
@@ -503,16 +514,16 @@ hard budget.
 
 ### Privy wallet actions
 
-`privySwap(options)` implements provider-managed same-chain EVM funding. It requests and executes
+`privyEvmRoute(options)` implements provider-managed same-chain EVM funding. It requests and executes
 exact output with policy slippage, validates chain and token identity, waits for terminal
 wallet-action success, reports estimated and actual input, and relies on independent post-balance
-verification. The request's attempt ID is Privy's idempotency key: retrying an attempt resumes its
-wallet action instead of swapping again, and a new attempt is a new acquisition. Cancellation and
+verification. The request's operation ID is Privy's idempotency key: retrying an operation resumes its
+wallet action instead of swapping again, and a new operation is a new acquisition. Cancellation and
 the deadline are rechecked immediately before Privy executes the swap. Once execution may have
-started, every failure is a `FundingRecoveryError` for the attempt, with the wallet-action ID as
+started, every failure is a `FundingRecoveryError` for the operation, with the wallet-action ID as
 `reference` when it is known.
 
-`privyRoute(options)` implements a provider-managed resumable relay route. It uses the operation ID
+`privyCrossChainRoute(options)` implements a provider-managed resumable relay route. It uses the operation ID
 as Privy's idempotency key and returns every accepted wallet-action ID as the submission reference,
 even for a failed or rejected action, so the ID is persisted and `status` reports `actionRequired`
 instead of the operation being resubmitted. It reports actual input and output and relies on
@@ -522,7 +533,7 @@ must explicitly report the requested destination network.
 
 ### Cross-network relay funding
 
-`crossChainFund()` prepares an exact payment across networks through explicitly configured
+`crossChainFunder()` prepares an exact payment across networks through explicitly configured
 `CrossChainRoute` values. For example, it can acquire Base USDC from OUSD held on Tempo:
 
 ```text
@@ -533,7 +544,7 @@ Base USDC x402 challenge
     -> create x402 credential
 ```
 
-`tempoOusd(account)` and `baseUsdc(account)` construct the `from` and `to` accounts from Viem's
+`tempoOusdAccount(account)` and `baseUsdcAccount(account)` construct the `from` and `to` accounts from Viem's
 canonical token registry and reject an invalid account address with `INVALID_CONFIGURATION`. Relay
 routes receive exact output, slippage, deadline, `from`, `to`, abort signal, and operation ID in
 `CrossChainRequest`.
@@ -547,11 +558,12 @@ be ambiguous. The destination balance is then independently verified.
 ### Resumable relay funding
 
 Every `CrossChainRoute` uses `quote`, `submit`, and `status`, and every cross-chain funder requires
-an application-owned durable `CrossChainOperationStore`. Payment funding uses the request's attempt
-ID as the operation ID; `ensureBalance` takes an explicit one. Each operation records a requirement
+an application-owned durable `CrossChainOperationStore`. Payment funding uses the request's operation
+ID; `ensureBalance` takes an explicit one. Each operation records a requirement
 key encoding the payment's protocol, method, intent, network, asset, amount, recipient, and
-resource. An attempt that already holds an operation for different terms or accounts is rejected
-with "Operation ID belongs to a different funding intent": one attempt funds one payment. Keys
+resource. An operation ID that already holds a record for different terms or accounts is rejected
+with `FundingError` code `INVALID_CONFIGURATION` ("Operation ID belongs to a different funding
+intent"): one operation funds one payment. Keys
 written by earlier versions are not reconciled by payment funding.
 
 `BoundedCrossChainQuote` requires `amountOut`, `minAmountOut`, `maxAmountIn`, `expiresAt`, and
@@ -577,7 +589,7 @@ authorizes another submission.
 
 Cancellation before funding work starts is a plain failure. Once it starts, expiry and cancellation
 raise `FundingRecoveryError`, because another worker sharing the operation ID may claim and submit
-it at any time. If the quote expires or the request is cancelled after this attempt's claim but
+it at any time. If the quote expires or the request is cancelled after this call's claim but
 before its submission, the orchestrator releases the claim through the store's optional `release`,
 reports a plain failure, and the ID can be retried with a fresh quote. A store without `release`, or
 a failed release, leaves the claim for reconciliation through `FundingRecoveryError`.
@@ -590,7 +602,7 @@ saved quote even when no submission reference was saved. Providers unable to rec
 require operator reconciliation, never blind resubmission. This is not an exactly-once guarantee
 from an arbitrary external provider.
 
-`crossChainFund(...).ensureBalance(options)` explicitly replenishes the configured `to` account.
+`crossChainFunder(...).ensureBalance(options)` explicitly replenishes the configured `to` account.
 With no existing operation and a balance at least `minimum`, it does nothing. Otherwise it obtains
 the shortfall to `target`, using the same funding machinery and an independent `FundingPolicy`; a
 `maxPayment` key is rejected with `PaymentPolicyError` code `INVALID_CONFIGURATION`. Callers
@@ -598,7 +610,7 @@ schedule it; the library starts no background worker. Reuse its ID for recovery 
 replenishment needs a new ID. Limits apply per operation, not as a cumulative wallet budget.
 Separate operations do not reserve wallet balances.
 
-`crossChainFund(...).recover(operationId, options?)` reconciles a saved operation without a payment
+`crossChainFunder(...).recover(operationId, options?)` reconciles a saved operation without a payment
 challenge. It validates the configured endpoints, polls the saved route, and independently verifies
 destination balance. It never quotes, claims, submits, or creates a payment credential. The default
 recovery deadline is 30 seconds and includes storage lookup. Cancellation is checked before lookup
@@ -608,7 +620,7 @@ explicitly. Failed or invalid destination balance reads after submission or duri
 
 ### Relay Protocol
 
-`relayProtocol(options)` is the Relay Protocol implementation of the bounded route contract. It
+`relayProtocolRoute(options)` is the Relay Protocol implementation of the bounded route contract. It
 requests `EXACT_OUTPUT` quotes from Relay v2 and parses the response strictly: a non-object body,
 malformed `details` or `steps`, non-string addresses, accounts, or request ID, and amounts outside
 the atomic grammar are rejected with `FundingError`, never a `TypeError`. The quote must match the
@@ -649,14 +661,14 @@ operations remain available for reconciliation.
 ## Events
 
 `machineFetch` emits `payment.challenge`, `funding.complete`, `payment.ready`, and
-`payment.failed`, each with the attempt ID and the requirement. Events are observability signals,
+`payment.failed`, each with the operation ID and the requirement. Events are observability signals,
 not an authorization interface. Applications must not place credentials, signatures, authorization
 headers, or private keys in event data.
 
 ## Invariants
 
 - Policy runs after challenge selection and before credential creation.
-- Every paid request has one attempt ID and signal, shared by its hooks, funders, and events.
+- Every paid request has one operation ID and signal, shared by its hooks, funders, and events.
 - The protocol client retains ownership of challenge selection, signing, and request retry.
 - Only plans returned by `planPayment` can be funded.
 - A disposed wrapper or x402 binding never creates credentials.
@@ -723,11 +735,12 @@ An implementation conforms to this specification when:
 
 ## Built-in operation stores
 
-Operation persistence is explicitly selected; `crossChainFund` never defaults to volatile state.
+Operation persistence is explicitly selected; `crossChainFunder` never defaults to volatile state.
 `stores/memory` exports `memoryStore()` for tests and demos, isolated per factory call.
 `stores/local-storage` exports `localStorageStore({ prefix?, storage?, locks? })`, using browser
 localStorage plus required origin-scoped exclusive Web Locks for claims and reference attachment.
-`stores/file` exports `fileStore(directory)` for small Node applications on local POSIX filesystems.
+`stores/file` exports `fileStore(directory)` for small Node applications on local POSIX filesystems;
+it throws `OperationStoreError` when it cannot create the directory.
 It publishes flushed immutable files with atomic hard links; filenames hash IDs, directories default
 to `0700`, and records to `0600`. Existing directory modes are retained. It syncs the directory
 before returning publication success. Each ID holds numbered generations; a generation's single
@@ -737,14 +750,17 @@ Generation 0 keeps the original file names, so stores and workers from earlier v
 the same claims. Concurrent claim losers never submit; a reference cannot overwrite a different
 winner. Orphaned temporary files are ignored.
 
-All stores implement `get`, `claim`, `setReference`, and `release`. `release` removes only an
-operation without a reference. Returned snapshots cannot mutate stored state. Same-reference
+All stores implement `get`, `list`, `claim`, `setReference`, and `release`. `list` returns every
+claimed, unreleased operation with its reference when attached; completed operations are retained,
+so applications reconcile listed operations with `recover`. The file store derives listed IDs from
+generation-0 records and rejects a record whose ID does not hash to its file name. `release` removes
+only an operation without a reference. Returned snapshots cannot mutate stored state. Same-reference
 retries are idempotent; missing operations, conflicting references, and empty or NUL-containing
 references fail, whether written or loaded. Persistent stores use versioned JSON with
 collision-safe bigint encoding and require otherwise JSON-serializable quote data.
 
 Persistent stores validate every loaded record against the operation schema: non-empty `id`,
-`route`, and `requirementKey`; a `request` with the same ID, a bigint `amountOut`, integer deadline
+`route`, and `requirementKey`; a `request` whose `operationId` is the same ID, a bigint `amountOut`, integer deadline
 and slippage, and complete EVM accounts; a `quote` with bigint amounts, a non-empty `reference`, an
 integer `expiresAt`, and bigint `maxAmountIn` and fees when present; and a valid optional
 `reference`. Anything else throws `OperationStoreError`. Invalid records and I/O or quota errors are
@@ -753,5 +769,5 @@ submission, or memory fallback.
 
 Browser retention depends on browser storage policy and user clearing; the memory implementation
 has no restart durability. File storage is not a distributed database or network-filesystem lock.
-Applications retain their payment attempt IDs separately and choose storage appropriate to their
+Applications retain their payment operation IDs separately and choose storage appropriate to their
 recovery requirements. All metadata is plaintext and must exclude secrets and credentials.

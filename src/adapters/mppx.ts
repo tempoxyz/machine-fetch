@@ -6,7 +6,7 @@ import { immutableSnapshot } from '../core/immutable.js'
 import { machineFetch } from '../core/machine-fetch.js'
 import { createBeforePayment } from '../core/prepare.js'
 import { neverAborted } from '../core/time.js'
-import { assertAttemptId, assertPayer, isRecord } from '../core/validate.js'
+import { assertOperationId, assertPayer, isPayer, isRecord } from '../core/validate.js'
 import type { MaybePromise } from '../interfaces/common.js'
 import type { FundingReceipt } from '../interfaces/funder.js'
 import type {
@@ -30,11 +30,14 @@ export type MppxExtension = Readonly<{
       credentialContext?: unknown
       signal?: AbortSignal
       /**
-       * Caller-chosen attempt ID; defaults to a random UUID. Persist it before calling so funding
+       * Caller-chosen operation ID; defaults to a random UUID. Persist it before calling so funding
        * interrupted by a crash can be recovered; use one ID per payment.
        */
-      attemptId?: string
-      /** Account that will sign the credential; funders reject delivering funds to another. */
+      operationId?: string
+      /**
+       * Account that will sign the credential; funders reject delivering funds to another. Defaults
+       * to the extension's configured `payer` and must match it when both are set.
+       */
       payer?: string
     }>,
   ): MaybePromise<MppxPreparation | undefined>
@@ -48,7 +51,7 @@ export type MppxPreparation = Readonly<{
   funding?: FundingReceipt
 }>
 
-/** Machine-fetch options accepted by {@link extension}; funders may return any Mppx context. */
+/** Machine-fetch options accepted by {@link mppxExtension}; funders may return any Mppx context. */
 export type MppxExtensionOptions = Readonly<
   Omit<MachineFetchOptions<unknown>, 'client'> & {
     /** Combines existing method context with context returned by a funder. */
@@ -94,11 +97,12 @@ export function mppxFetch<
   const methods extends Mppx.Methods,
   const transport extends Transport.AnyTransport = Transport.Transport,
 >(options: MppxFetchOptions<methods, transport>): MachineFetch {
-  const { funders, onEvent, policy, ...mppx } = options
+  const { funders, onEvent, payer, policy, ...mppx } = options
   return machineFetch({
     client: createMppxPayment(mppx),
     funders,
     onEvent,
+    payer,
     policy,
   })
 }
@@ -127,10 +131,11 @@ export function fromMppx<
 
 /**
  * Creates an Mppx CLI extension backed by machine-fetch policy and funders. Each payment uses the
- * host's attempt ID, or a random one, and the host's signal, when it supplies one.
+ * host's operation ID, or a random one, and the host's signal, when it supplies one.
  */
-export function extension(options: MppxExtensionOptions = {}): MppxExtension {
-  const { compose, ...machineFetchOptions } = options
+export function mppxExtension(options: MppxExtensionOptions = {}): MppxExtension {
+  const { compose, payer: configuredPayer, ...machineFetchOptions } = options
+  if (configuredPayer !== undefined) assertPayer(configuredPayer)
   const beforePayment = createBeforePayment(machineFetchOptions)
   const combine = (current: unknown, prepared: unknown): unknown => {
     if (current === undefined) return prepared
@@ -144,18 +149,23 @@ export function extension(options: MppxExtensionOptions = {}): MppxExtension {
   }
   return Object.freeze({
     async preparePayment({
-      attemptId = crypto.randomUUID(),
+      operationId = crypto.randomUUID(),
       challenge,
       credentialContext,
-      payer,
+      payer: requestPayer,
       signal,
     }) {
-      assertAttemptId(attemptId)
-      if (payer !== undefined) assertPayer(payer)
+      assertOperationId(operationId)
+      if (requestPayer !== undefined) assertPayer(requestPayer)
+      if (configuredPayer !== undefined && !isPayer(requestPayer, configuredPayer))
+        throw new MachineFetchError('Payment payer differs from the configured payer', {
+          code: 'INVALID_CONFIGURATION',
+        })
+      const payer = requestPayer ?? configuredPayer
       const prepared = await beforePayment(
         mppxRequirement(challenge),
         Object.freeze({
-          attemptId,
+          operationId,
           signal: signal ?? neverAborted,
           // Stryker disable next-line ConditionalExpression: funding drops an explicit undefined payer exactly like an omitted one
           ...(payer === undefined ? {} : { payer }),

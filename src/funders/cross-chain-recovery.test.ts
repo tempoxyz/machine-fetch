@@ -7,23 +7,23 @@ import { acquiredReceipt } from '../core/receipt.js'
 import type {
   BoundedCrossChainQuote,
   CrossChainFee,
-  CrossChainFundOptions,
+  CrossChainFunderOptions,
   CrossChainOperation,
   CrossChainOperationStore,
   CrossChainRequest,
   CrossChainRoute,
 } from '../interfaces/cross-chain.js'
 import type { FundContext } from '../interfaces/funder.js'
-import { baseUsdc, tempoOusd } from '../presets.js'
-import { crossChainFund } from './cross-chain.js'
+import { baseUsdcAccount, tempoOusdAccount } from '../presets.js'
+import { crossChainFunder } from './cross-chain.js'
 
 const signal = new AbortController().signal
 
 const account: Address = '0x0000000000000000000000000000000000000001'
 const asset: Address = '0x0000000000000000000000000000000000000002'
 const gas: Address = '0x0000000000000000000000000000000000000000'
-const from = { ...tempoOusd(account), asset }
-const to = baseUsdc(account)
+const from = { ...tempoOusdAccount(account), asset }
+const to = baseUsdcAccount(account)
 const requirement = {
   protocol: 'x402',
   method: 'exact',
@@ -56,7 +56,7 @@ const timedOut = new FundingRecoveryError('operation', {
 
 const rejectionOf = (work: unknown) => Promise.resolve(work).catch((error: unknown) => error)
 const context = (overrides: Partial<FundContext> = {}): FundContext => ({
-  attemptId: 'operation',
+  operationId: 'operation',
   signal,
   policy,
   ...overrides,
@@ -99,6 +99,7 @@ function memoryStore() {
   const entries = new Map<string, CrossChainOperation>()
   const store: CrossChainOperationStore = {
     get: (id) => entries.get(id),
+    list: () => [...entries.values()],
     claim: (operation) => {
       if (entries.has(operation.id)) return false
       entries.set(operation.id, structuredClone(operation))
@@ -129,7 +130,7 @@ function setup(overrides: Partial<CrossChainRoute<BoundedCrossChainQuote>> = {})
     status,
     ...overrides,
   }
-  const options: CrossChainFundOptions = {
+  const options: CrossChainFunderOptions = {
     from,
     to,
     routes: [route],
@@ -162,14 +163,14 @@ async function rejectsExactly(work: unknown, expected: unknown): Promise<void> {
 afterEach(() => vi.useRealTimers())
 
 describe('resumable funding', () => {
-  test('runs through the core funding pipeline under the request attempt ID', async () => {
+  test('runs through the core funding pipeline under the request operation ID', async () => {
     const f = setup()
-    const before = createBeforePayment({ funders: [crossChainFund(f.options)], policy })
-    await expect(before(requirement, { attemptId: 'operation', signal })).resolves.toStrictEqual({
+    const before = createBeforePayment({ funders: [crossChainFunder(f.options)], policy })
+    await expect(before(requirement, { operationId: 'operation', signal })).resolves.toStrictEqual({
       funding: receipt({ reference: 'transfer-id' }),
     })
     expect(f.submit).toHaveBeenCalledWith(
-      expect.objectContaining({ request: expect.objectContaining({ id: 'operation' }) }),
+      expect.objectContaining({ request: expect.objectContaining({ operationId: 'operation' }) }),
     )
     expect([...f.entries.keys()]).toEqual(['operation'])
   })
@@ -183,11 +184,15 @@ describe('resumable funding', () => {
       )
       return { reference: 'transfer-id' }
     })
-    await expect(crossChainFund(f.options).prepare(requirement, context())).resolves.toStrictEqual({
+    await expect(
+      crossChainFunder(f.options).prepare(requirement, context()),
+    ).resolves.toStrictEqual({
       funding: receipt({ reference: 'transfer-id' }),
     })
     expect(f.entries.get('operation')?.reference).toBe('transfer-id')
-    await expect(crossChainFund(f.options).prepare(requirement, context())).resolves.toStrictEqual({
+    await expect(
+      crossChainFunder(f.options).prepare(requirement, context()),
+    ).resolves.toStrictEqual({
       funding: receipt({ reference: 'transfer-id' }),
     })
     expect(f.quote).toHaveBeenCalledOnce()
@@ -203,11 +208,13 @@ describe('resumable funding', () => {
       },
     })
     await rejectsExactly(
-      crossChainFund(f.options).prepare(requirement, context()),
+      crossChainFunder(f.options).prepare(requirement, context()),
       reconcile(cause),
     )
     expect(f.entries.get('operation')?.reference).toBeUndefined()
-    await expect(crossChainFund(f.options).prepare(requirement, context())).resolves.toStrictEqual({
+    await expect(
+      crossChainFunder(f.options).prepare(requirement, context()),
+    ).resolves.toStrictEqual({
       funding: receipt(),
     })
     expect(f.status).toHaveBeenCalledWith(
@@ -219,7 +226,7 @@ describe('resumable funding', () => {
   test('never broadcasts twice when concurrent workers race to claim an operation', async () => {
     const f = setup()
     const results = await Promise.allSettled(
-      [1, 2].map(() => crossChainFund(f.options).prepare(requirement, context())),
+      [1, 2].map(() => crossChainFunder(f.options).prepare(requirement, context())),
     )
     expect(results.some((result) => result.status === 'fulfilled')).toBe(true)
     for (const result of results)
@@ -236,7 +243,7 @@ describe('resumable funding', () => {
         'transfer-id',
       )
       for (let i = 0; i < 2; i++)
-        await rejectsExactly(crossChainFund(f.options).prepare(requirement, context()), error)
+        await rejectsExactly(crossChainFunder(f.options).prepare(requirement, context()), error)
       expect(f.submit).toHaveBeenCalledOnce()
     },
   )
@@ -249,7 +256,7 @@ describe('resumable funding', () => {
     const f = setup()
     f.status.mockImplementationOnce(() => ({ status: 'pending' }))
     const { pollIntervalMs: _interval, ...options } = f.options
-    const preparation = crossChainFund(
+    const preparation = crossChainFunder(
       pollIntervalMs === undefined ? options : { ...options, pollIntervalMs },
     ).prepare(requirement, context())
     await vi.advanceTimersByTimeAsync(interval - 1)
@@ -269,11 +276,13 @@ describe('resumable funding', () => {
       },
     })
     await rejectsExactly(
-      crossChainFund(f.options).prepare(requirement, context({ signal: controller.signal })),
+      crossChainFunder(f.options).prepare(requirement, context({ signal: controller.signal })),
       reconcile(cause),
     )
     await vi.waitFor(() => expect(f.entries.get('operation')?.reference).toBe('late-reference'))
-    await expect(crossChainFund(f.options).prepare(requirement, context())).resolves.toStrictEqual({
+    await expect(
+      crossChainFunder(f.options).prepare(requirement, context()),
+    ).resolves.toStrictEqual({
       funding: receipt({ reference: 'late-reference' }),
     })
   })
@@ -281,7 +290,7 @@ describe('resumable funding', () => {
   test('aborts a pending status poll without another submission', async () => {
     const controller = new AbortController()
     const f = setup({ status: () => ({ status: 'pending' }) })
-    const pending = crossChainFund({ ...f.options, pollIntervalMs: 5000 }).prepare(
+    const pending = crossChainFunder({ ...f.options, pollIntervalMs: 5000 }).prepare(
       requirement,
       context({ signal: controller.signal }),
     )
@@ -349,7 +358,7 @@ describe('resumable funding', () => {
       interrupt(f, () => controller.abort(cause))
 
       const error = await rejectionOf(
-        crossChainFund(f.options).prepare(requirement, context({ signal: controller.signal })),
+        crossChainFunder(f.options).prepare(requirement, context({ signal: controller.signal })),
       )
       expect(error).toStrictEqual(reconcile(cause))
       await drain()
@@ -366,10 +375,10 @@ describe('resumable funding', () => {
 
   test('requires reconciliation when a saved operation names an unconfigured route', async () => {
     const f = setup()
-    await crossChainFund(f.options).prepare(requirement, context())
+    await crossChainFunder(f.options).prepare(requirement, context())
     f.status.mockClear()
     await rejectsExactly(
-      crossChainFund({ ...f.options, routes: [{ ...f.route, name: 'other' }] }).prepare(
+      crossChainFunder({ ...f.options, routes: [{ ...f.route, name: 'other' }] }).prepare(
         requirement,
         context(),
       ),
@@ -380,11 +389,11 @@ describe('resumable funding', () => {
 
   test('requires reconciliation when a resumed operation lacks the destination balance', async () => {
     const f = setup()
-    await crossChainFund(f.options).prepare(requirement, context())
+    await crossChainFunder(f.options).prepare(requirement, context())
     f.setBalance(99n)
     f.status.mockImplementation(() => ({ status: 'completed' }))
     await rejectsExactly(
-      crossChainFund(f.options).prepare(requirement, context()),
+      crossChainFunder(f.options).prepare(requirement, context()),
       undelivered('transfer-id'),
     )
   })
@@ -402,7 +411,7 @@ describe('resumable funding', () => {
       },
     }
     await rejectsExactly(
-      crossChainFund({ ...f.options, operations }).prepare(requirement, context()),
+      crossChainFunder({ ...f.options, operations }).prepare(requirement, context()),
       reconcile(new FundingError('Cross-chain quote expired before submission')),
     )
     expect(f.submit).not.toHaveBeenCalled()
@@ -435,7 +444,7 @@ describe('resumable funding', () => {
   test('releases a claim whose quote expired before submission so it can be retried', async () => {
     const f = setup()
     await rejectsExactly(
-      crossChainFund({ ...f.options, operations: interruptedClaim(f, expire) }).prepare(
+      crossChainFunder({ ...f.options, operations: interruptedClaim(f, expire) }).prepare(
         requirement,
         context(),
       ),
@@ -444,7 +453,9 @@ describe('resumable funding', () => {
     expect(f.submit).not.toHaveBeenCalled()
     expect(f.entries.has('operation')).toBe(false)
     vi.useRealTimers()
-    await expect(crossChainFund(f.options).prepare(requirement, context())).resolves.toStrictEqual({
+    await expect(
+      crossChainFunder(f.options).prepare(requirement, context()),
+    ).resolves.toStrictEqual({
       funding: receipt({ reference: 'transfer-id' }),
     })
   })
@@ -455,7 +466,7 @@ describe('resumable funding', () => {
     const cause = new Error('cancelled')
     const operations = interruptedClaim(f, () => controller.abort(cause))
     await rejectsExactly(
-      crossChainFund({ ...f.options, operations }).prepare(
+      crossChainFunder({ ...f.options, operations }).prepare(
         requirement,
         context({ signal: controller.signal }),
       ),
@@ -471,7 +482,7 @@ describe('resumable funding', () => {
       throw storageDown
     })
     await rejectsExactly(
-      crossChainFund({ ...f.options, operations }).prepare(requirement, context()),
+      crossChainFunder({ ...f.options, operations }).prepare(requirement, context()),
       reconcile(storageDown),
     )
     expect(f.entries.has('operation')).toBe(true)
@@ -479,7 +490,7 @@ describe('resumable funding', () => {
 
   test('treats cancellation during the saved-operation lookup as ambiguous and ignores its result', async () => {
     const f = setup()
-    await crossChainFund(f.options).prepare(requirement, context())
+    await crossChainFunder(f.options).prepare(requirement, context())
     const saved = f.entries.get('operation') as CrossChainOperation
     const controller = new AbortController()
     const inspected = vi.fn()
@@ -499,7 +510,7 @@ describe('resumable funding', () => {
     }
     f.status.mockClear()
     await rejectsExactly(
-      crossChainFund({ ...f.options, operations }).prepare(
+      crossChainFunder({ ...f.options, operations }).prepare(
         requirement,
         context({ signal: controller.signal }),
       ),
@@ -523,7 +534,7 @@ describe('resumable funding', () => {
   ])('stops before submission when the durable claim $name', async ({ claim, cause }) => {
     const f = setup()
     const error = await rejectionOf(
-      crossChainFund({ ...f.options, operations: { ...f.store, claim } }).prepare(
+      crossChainFunder({ ...f.options, operations: { ...f.store, claim } }).prepare(
         requirement,
         context(),
       ),
@@ -537,7 +548,7 @@ describe('resumable funding', () => {
     const cause = new Error('submitted')
     const f = setup({ submit: () => Promise.reject(cause) })
     await rejectsExactly(
-      crossChainFund(f.options).prepare(requirement, context()),
+      crossChainFunder(f.options).prepare(requirement, context()),
       reconcile(cause),
     )
   })
@@ -545,7 +556,7 @@ describe('resumable funding', () => {
   test('rejects empty submission references', async () => {
     const f = setup({ submit: () => ({ reference: ' ' }) })
     await rejectsExactly(
-      crossChainFund(f.options).prepare(requirement, context()),
+      crossChainFunder(f.options).prepare(requirement, context()),
       reconcile(new FundingError('Cross-chain submission has no reference')),
     )
     expect(f.status).not.toHaveBeenCalled()
@@ -563,7 +574,7 @@ describe('resumable funding', () => {
       const f = setup()
       f.balance.mockImplementationOnce(() => 0n).mockImplementation(read as () => bigint)
       await rejectsExactly(
-        crossChainFund(f.options).prepare(requirement, context()),
+        crossChainFunder(f.options).prepare(requirement, context()),
         reconcile(cause, 'transfer-id'),
       )
     },
@@ -572,7 +583,7 @@ describe('resumable funding', () => {
   test('requires reconciliation when execution does not deliver the destination balance', async () => {
     const f = setup({ status: () => ({ status: 'completed' }) })
     await rejectsExactly(
-      crossChainFund(f.options).prepare(requirement, context()),
+      crossChainFunder(f.options).prepare(requirement, context()),
       undelivered('transfer-id'),
     )
   })
@@ -581,7 +592,7 @@ describe('resumable funding', () => {
     vi.useFakeTimers()
     const f = setup({ submit: () => new Promise(() => undefined) })
     const failure = rejectionOf(
-      crossChainFund(f.options).prepare(
+      crossChainFunder(f.options).prepare(
         requirement,
         context({ policy: resolvePolicy({ ...policy, deadlineSeconds: 1 }) }),
       ),
@@ -602,7 +613,7 @@ describe('resumable funding', () => {
       },
     })
     const failure = rejectionOf(
-      crossChainFund({ ...f.options, timeoutMs: 10_000 }).prepare(
+      crossChainFunder({ ...f.options, timeoutMs: 10_000 }).prepare(
         requirement,
         context({ policy: resolvePolicy({ ...policy, deadlineSeconds: 1 }) }),
       ),
@@ -620,7 +631,7 @@ describe('explicit recovery', () => {
         throw new Error('response lost')
       },
     })
-    const funder = crossChainFund(f.options)
+    const funder = crossChainFunder(f.options)
     await expect(funder.prepare(requirement, context())).rejects.toBeInstanceOf(
       FundingRecoveryError,
     )
@@ -632,7 +643,7 @@ describe('explicit recovery', () => {
   test('rejects unknown operations and invalid IDs', async () => {
     const f = setup()
     const get = vi.spyOn(f.store, 'get')
-    const funder = crossChainFund(f.options)
+    const funder = crossChainFunder(f.options)
     await rejectsExactly(funder.recover('missing'), new FundingError('Unknown funding operation'))
     get.mockClear()
     for (const id of ['', ' ', 1 as unknown as string])
@@ -647,7 +658,7 @@ describe('explicit recovery', () => {
 
   test('requires reconciliation when the saved route is not configured', async () => {
     const f = setup()
-    const funder = crossChainFund(f.options)
+    const funder = crossChainFunder(f.options)
     await funder.prepare(requirement, context())
     const operation = f.entries.get('operation') as CrossChainOperation
     f.entries.set('operation', { ...operation, route: 'missing' })
@@ -662,19 +673,19 @@ describe('explicit recovery', () => {
       endpoints: { from: { ...from, chainId: 1, network: 'eip155:1' as const } },
     },
     { name: 'source asset', endpoints: { from: { ...from, asset: gas } } },
-    { name: 'source account', endpoints: { from: { ...from, account: asset } } },
+    { name: 'source account', endpoints: { from: { ...from, owner: asset } } },
     {
       name: 'destination network',
       endpoints: { to: { ...to, chainId: 10, network: 'eip155:10' as const } },
     },
     { name: 'destination asset', endpoints: { to: { ...to, asset } } },
-    { name: 'destination account', endpoints: { to: { ...to, account: asset } } },
+    { name: 'destination account', endpoints: { to: { ...to, owner: asset } } },
   ])('rejects recovery through another $name', async ({ endpoints }) => {
     const f = setup()
-    await crossChainFund(f.options).prepare(requirement, context())
+    await crossChainFunder(f.options).prepare(requirement, context())
     f.status.mockClear()
     await rejectsExactly(
-      crossChainFund({ ...f.options, ...endpoints }).recover('operation'),
+      crossChainFunder({ ...f.options, ...endpoints }).recover('operation'),
       new FundingError('Operation ID belongs to a different funding intent', {
         code: 'INVALID_CONFIGURATION',
       }),
@@ -684,12 +695,12 @@ describe('explicit recovery', () => {
 
   test('accepts endpoints configured with different address letter case', async () => {
     const f = setup()
-    await crossChainFund(f.options).prepare(requirement, context())
+    await crossChainFunder(f.options).prepare(requirement, context())
     const lower = (address: Address) => address.toLowerCase() as Address
     await expect(
-      crossChainFund({
+      crossChainFunder({
         ...f.options,
-        to: { ...to, asset: lower(to.asset), account: lower(to.account) },
+        to: { ...to, asset: lower(to.asset), owner: lower(to.owner) },
       }).recover('operation'),
     ).resolves.toMatchObject({ status: 'acquired' })
   })
@@ -703,7 +714,7 @@ describe('explicit recovery', () => {
     const release = vi.fn((id: string) => {
       f.entries.delete(id)
     })
-    const funder = crossChainFund({ ...f.options, operations: { ...f.store, release } })
+    const funder = crossChainFunder({ ...f.options, operations: { ...f.store, release } })
     await expect(funder.prepare(requirement, context())).rejects.toBeInstanceOf(
       FundingRecoveryError,
     )
@@ -717,7 +728,7 @@ describe('explicit recovery', () => {
 
   test('requires destination delivery and accepts a recovery deadline and cancellation', async () => {
     const f = setup()
-    const funder = crossChainFund(f.options)
+    const funder = crossChainFunder(f.options)
     await funder.prepare(requirement, context())
     f.status.mockImplementation(() => ({ status: 'completed' }))
     f.setBalance(0n)
@@ -740,7 +751,7 @@ describe('explicit recovery', () => {
   test.each([0, 86_401, 1.5])('rejects an invalid recovery deadline of %s', async (deadline) => {
     const f = setup()
     await rejectsExactly(
-      crossChainFund(f.options).recover('operation', { deadlineSeconds: deadline }),
+      crossChainFunder(f.options).recover('operation', { deadlineSeconds: deadline }),
       new PaymentPolicyError('deadlineSeconds must be an integer from 1 to 86400', {
         code: 'INVALID_CONFIGURATION',
       }),
@@ -749,8 +760,8 @@ describe('explicit recovery', () => {
 
   test('retains estimated spend separately from provider-reported actual spend', async () => {
     const f = setup()
-    await crossChainFund(f.options).prepare(requirement, context())
-    const managed = crossChainFund({
+    await crossChainFunder(f.options).prepare(requirement, context())
+    const managed = crossChainFunder({
       ...f.options,
       routes: [
         {
@@ -775,7 +786,7 @@ describe('recovery failures', () => {
     '%s preserves the operation ID and reference on balance errors',
     async (method) => {
       const f = setup()
-      await crossChainFund(f.options).prepare(requirement, context())
+      await crossChainFunder(f.options).prepare(requirement, context())
       const rpcError = new Error('RPC unavailable')
       const invalid = new FundingError('Destination balance must be a non-negative bigint')
       for (const [balance, cause] of [
@@ -783,7 +794,7 @@ describe('recovery failures', () => {
         [() => -1n, invalid],
         [() => '100' as unknown as bigint, invalid],
       ] as const) {
-        const funder = crossChainFund({ ...f.options, balance })
+        const funder = crossChainFunder({ ...f.options, balance })
         const result =
           method === 'recover'
             ? funder.recover('operation')
@@ -802,7 +813,7 @@ describe('recovery failures', () => {
     vi.setSystemTime(new Date('2026-10-08T00:00:00Z'))
     const f = setup()
     const get = vi.fn(() => new Promise<undefined>(() => undefined))
-    const funder = crossChainFund({ ...f.options, operations: { ...f.store, get } })
+    const funder = crossChainFunder({ ...f.options, operations: { ...f.store, get } })
     const settled = vi.fn()
     const failure = rejectionOf(funder.recover('operation', recovery)).finally(settled)
     await vi.advanceTimersByTimeAsync(seconds * 1000 - 1)
@@ -819,7 +830,7 @@ describe('recovery failures', () => {
   test('already-cancelled recovery never reads storage', async () => {
     const f = setup()
     const get = vi.fn(f.store.get)
-    const funder = crossChainFund({ ...f.options, operations: { ...f.store, get } })
+    const funder = crossChainFunder({ ...f.options, operations: { ...f.store, get } })
     const cause = new Error('Cancelled')
     await rejectsExactly(
       funder.recover('operation', { signal: AbortSignal.abort(cause) }),
@@ -830,7 +841,7 @@ describe('recovery failures', () => {
 
   test('cancellation interrupts storage and a late result is never inspected', async () => {
     const f = setup()
-    await crossChainFund(f.options).prepare(requirement, context())
+    await crossChainFunder(f.options).prepare(requirement, context())
     const saved = f.entries.get('operation') as CrossChainOperation
     const inspected = vi.fn()
     let finish!: (operation: CrossChainOperation | undefined) => void
@@ -840,7 +851,7 @@ describe('recovery failures', () => {
           finish = resolve
         }),
     )
-    const funder = crossChainFund({ ...f.options, operations: { ...f.store, get } })
+    const funder = crossChainFunder({ ...f.options, operations: { ...f.store, get } })
     const controller = new AbortController()
     f.status.mockClear()
     const cause = new Error('cancelled')

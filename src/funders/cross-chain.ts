@@ -18,12 +18,12 @@ import type {
   BoundedCrossChainQuote,
   CrossChainFee,
   CrossChainFunder,
-  CrossChainFundOptions,
+  CrossChainFunderOptions,
   CrossChainOperation,
   CrossChainQuote,
   CrossChainRequest,
   CrossChainRoute,
-  EvmAccount,
+  EvmTokenAccount,
 } from '../interfaces/cross-chain.js'
 import type { AcquiredReceipt, PaymentPreparation } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
@@ -36,17 +36,17 @@ const defaultPollIntervalMs = 1_000
 
 /** Validated, frozen configuration shared by every operation of one funder. */
 type Settings = Readonly<{
-  from: EvmAccount
-  to: EvmAccount
+  from: EvmTokenAccount
+  to: EvmTokenAccount
   routes: readonly CrossChainRoute[]
-  store: CrossChainFundOptions['operations']
-  balance: CrossChainFundOptions['balance']
+  store: CrossChainFunderOptions['operations']
+  balance: CrossChainFunderOptions['balance']
   concurrency: number
   timeoutMs: number
   pollIntervalMs: number
 }>
 
-/** One funding attempt after its identity and policy are fixed. */
+/** One funding operation after its identity and policy are fixed. */
 type Attempt = Readonly<{
   requirement: PaymentRequirement
   requirementKey: string
@@ -60,9 +60,9 @@ type Candidate = Readonly<{ quote: CrossChainQuote; route: CrossChainRoute }>
 
 /**
  * Creates a funder that obtains an exact payment shortfall through trusted cross-chain routes.
- * Payment funding uses the request's attempt ID as its durable operation ID.
+ * Payment funding uses the request's operation ID as its durable operation ID.
  */
-export function crossChainFund(options: CrossChainFundOptions): CrossChainFunder {
+export function crossChainFunder(options: CrossChainFunderOptions): CrossChainFunder {
   const settings = settingsOf(options)
   const { from, to } = settings
 
@@ -171,9 +171,9 @@ export function crossChainFund(options: CrossChainFundOptions): CrossChainFunder
     },
     async prepare(requirement, context) {
       // Funds delivered to an account that will not sign the payment cannot pay for it.
-      if (!isPayer(context.payer, to.account))
+      if (!isPayer(context.payer, to.owner))
         throw configuration('Cross-chain destination account is not the payer')
-      return fund(requirement, context.policy, context.attemptId, context.signal)
+      return fund(requirement, context.policy, context.operationId, context.signal)
     },
   })
 }
@@ -226,7 +226,7 @@ async function acquire(settings: Settings, attempt: Attempt): Promise<PaymentPre
     deadline: attempt.deadline,
     from,
     maxSlippageBps: policy.maxSlippageBps,
-    id: operationId,
+    operationId,
     signal,
     to,
   })
@@ -369,7 +369,7 @@ function beforeDeadline<result>(
   })
 }
 
-function matchesDestination(requirement: PaymentRequirement, to: EvmAccount): boolean {
+function matchesDestination(requirement: PaymentRequirement, to: EvmTokenAccount): boolean {
   return assetKey(requirement) === assetKey(to)
 }
 
@@ -393,7 +393,7 @@ function assertOperationId(operationId: string): void {
     throw configuration('Cross-chain operation ID must be a non-empty string')
 }
 
-function settingsOf(options: CrossChainFundOptions): Settings {
+function settingsOf(options: CrossChainFunderOptions): Settings {
   const { operations: store, routes } = options
   if (
     !isRecord(store) ||
@@ -436,12 +436,12 @@ function settingsOf(options: CrossChainFundOptions): Settings {
   })
 }
 
-function accountSnapshot(account: EvmAccount): EvmAccount {
+function accountSnapshot(account: EvmTokenAccount): EvmTokenAccount {
   if (!Number.isSafeInteger(account?.chainId) || account.chainId <= 0)
     throw configuration('Funding account chainId must be a positive safe integer')
   if (account.network !== `eip155:${account.chainId}`)
     throw configuration('Funding account network must match chainId')
-  if (!isEvmAddress(account.account) || !isEvmAddress(account.asset))
+  if (!isEvmAddress(account.owner) || !isEvmAddress(account.asset))
     throw configuration('Funding account and asset must be EVM addresses')
   if (typeof account.currency !== 'string' || !account.currency.trim())
     throw configuration('Funding account currency must be a non-empty string')
@@ -464,9 +464,9 @@ function assertOperation(
   requirementKey: string,
   { from, to }: Settings,
 ): void {
-  const sameAccount = (account: EvmAccount, expected: EvmAccount) =>
+  const sameAccount = (account: EvmTokenAccount, expected: EvmTokenAccount) =>
     assetKey(account) === assetKey(expected) &&
-    account.account.toLowerCase() === expected.account.toLowerCase()
+    account.owner.toLowerCase() === expected.owner.toLowerCase()
   if (
     operation.requirementKey !== requirementKey ||
     !sameAccount(operation.request.from, from) ||
@@ -534,7 +534,7 @@ function validFees(fees: unknown): fees is readonly CrossChainFee[] {
   )
 }
 
-async function readBalance(read: Settings['balance'], account: EvmAccount): Promise<bigint> {
+async function readBalance(read: Settings['balance'], account: EvmTokenAccount): Promise<bigint> {
   const balance = await read(account)
   if (typeof balance !== 'bigint' || balance < 0n)
     throw new FundingError('Destination balance must be a non-negative bigint')

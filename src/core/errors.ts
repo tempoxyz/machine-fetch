@@ -1,4 +1,7 @@
-/** Stable, machine-readable failure reasons; messages are for people and may change. */
+/**
+ * Stable, machine-readable failure reasons; messages are for people and may change. Minor releases
+ * may add codes, so handle unknown codes with a default branch instead of an exhaustive switch.
+ */
 export type MachineFetchErrorCode =
   /** The payment wrapper was disposed. */
   | 'DISPOSED'
@@ -6,7 +9,7 @@ export type MachineFetchErrorCode =
   | 'INVALID_CONFIGURATION'
   /** The payment challenge is malformed or lacks metadata that policy needs. */
   | 'INVALID_PAYMENT'
-  /** The payment or a funding debit exceeds a configured limit. */
+  /** The payment exceeds `maxPayment`. Funding over `maxFundingSpend` leaves no route: `NO_ROUTE`. */
   | 'LIMIT_EXCEEDED'
   /** Funding failed before any funds could have moved. */
   | 'FUNDING_FAILED'
@@ -33,7 +36,8 @@ export class MachineFetchError extends Error {
   }
 }
 
-type PolicyErrorCode = 'INVALID_CONFIGURATION' | 'INVALID_PAYMENT' | 'LIMIT_EXCEEDED'
+/** Codes raised by {@link PaymentPolicyError}. */
+export type PolicyErrorCode = 'INVALID_CONFIGURATION' | 'INVALID_PAYMENT' | 'LIMIT_EXCEEDED'
 
 /** A payment or configuration was rejected by local safety policy before any funds moved. */
 export class PaymentPolicyError extends MachineFetchError {
@@ -45,7 +49,8 @@ export class PaymentPolicyError extends MachineFetchError {
   }
 }
 
-type FundingErrorCode =
+/** Codes raised by {@link FundingError} and its subclasses. */
+export type FundingErrorCode =
   | 'INVALID_CONFIGURATION'
   | 'FUNDING_FAILED'
   | 'NO_ROUTE'

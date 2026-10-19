@@ -1,4 +1,4 @@
-import { extension, mppxFetch } from 'machine-fetch/adapters/mppx'
+import { mppxExtension, mppxFetch } from 'machine-fetch/adapters/mppx'
 import type { Funder } from 'machine-fetch/interfaces'
 import type { CrossChainRoute } from 'machine-fetch/interfaces/evm'
 
@@ -10,6 +10,6 @@ const contextual: Funder<{ autoSwap: false }> = {
 const paid = mppxFetch({ methods: [], funders: [plain, contextual] })
 if ((await (await paid('data:text/plain,ok')).text()) !== 'ok') throw new Error('Mppx fetch failed')
 paid.dispose()
-void extension({ funders: [contextual] })
+void mppxExtension({ funders: [contextual] })
 const routeName = (route: CrossChainRoute) => route.name
 void routeName
