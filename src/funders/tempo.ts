@@ -1,6 +1,6 @@
 import { type Address, getAddress } from 'viem'
 import { pathusd, type Token, usdce } from 'viem/tokens'
-import { InvalidConfigurationError, LimitExceededError } from '../core/errors.js'
+import { InvalidConfigurationError } from '../core/errors.js'
 import {
   assetKey,
   isEvmAddress,
@@ -9,21 +9,12 @@ import {
   isTokenDecimals,
 } from '../core/validate.js'
 import type { Funder, PaymentPreparation } from '../interfaces/funder.js'
-import type { PaymentRequirement } from '../interfaces/payment.js'
-import type { AssetAmount } from '../interfaces/policy.js'
 
 /** Tokens trusted and swapped from on every Tempo chain Viem lists them for. */
 const defaultTokens: readonly Token[] = [pathusd, usdce]
 
 /** Currency of the inputs Mppx appends to every auto-swap list (pathUSD and USDC). */
 const mppxDefaultInputCurrency = 'USD'
-
-/**
- * Mppx's first-party machine token, at this address on Tempo mainnet and Moderato. A challenge with
- * `machineTokenEnabled` may be paid by swapping exactly the payment amount of it, whatever the
- * auto-swap context says.
- */
-const machineToken = getAddress('0x20c000000000000000000000f37de3740adec032')
 
 /**
  * Tempo auto-swap settings for Mppx payments. `false` never swaps; `true` swaps from pathUSD and
@@ -92,8 +83,9 @@ export function tempoFunder(autoSwap: TempoAutoSwap = true): Funder<TempoContext
   const find = (network: string, asset: string) => known.get(assetKey({ network, asset }))
   return Object.freeze({
     name: 'tempo',
-    // With `maxFundingSpend` set, auto-swap must be off and a machine-token payment must fit its
-    // ceiling; `prepare` rejects anything else, so no Mppx route spends past a limit.
+    // With `maxFundingSpend` set, `prepare` rejects unless auto-swap is off, so its context funds
+    // nothing. Mppx's machine-token route ignores that context; the adapter marks it
+    // `unboundedFunding`, which planning rejects under any ceiling.
     enforcesFundingSpend: true,
     resolve(requirement) {
       const token = find(requirement.network, requirement.asset)
@@ -115,7 +107,6 @@ export function tempoFunder(autoSwap: TempoAutoSwap = true): Funder<TempoContext
           throw new InvalidConfigurationError(
             'Tempo auto-swap cannot enforce maxFundingSpend; set autoSwap: false or remove maxFundingSpend',
           )
-        assertMachineTokenSpend(requirement, policy.maxFundingSpend)
       }
       if (autoSwap === false) return autoSwapDisabled
       const requested = find(requirement.network, requirement.asset) as TempoToken
@@ -140,25 +131,6 @@ export function tempoFunder(autoSwap: TempoAutoSwap = true): Funder<TempoContext
       )
     },
   })
-}
-
-/**
- * Rejects a challenge that lets Mppx pay through the machine token unless a `maxFundingSpend`
- * ceiling for the machine token covers the payment amount. The challenge is the same one Mppx reads,
- * so trusting its flag here can only make funding stricter.
- */
-function assertMachineTokenSpend(
-  requirement: PaymentRequirement,
-  limits: readonly AssetAmount[],
-): void {
-  const request = isRecord(requirement.metadata?.request) ? requirement.metadata.request : {}
-  const methodDetails = isRecord(request.methodDetails) ? request.methodDetails : {}
-  if (methodDetails.machineTokenEnabled !== true) return
-  const key = assetKey({ network: requirement.network, asset: machineToken })
-  if (assetKey(requirement) === key) return
-  const limit = limits.find((limit) => assetKey(limit) === key)
-  if (!limit || limit.amount < requirement.amount)
-    throw new LimitExceededError('Machine-token funding exceeds maxFundingSpend')
 }
 
 /** Trusted tokens keyed by network and address, in priority order; earlier tokens win. */

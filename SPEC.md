@@ -178,6 +178,12 @@ for human-readable limits and same-currency funding.
 
 Adapters may retain protocol data in `metadata`, but funders must treat it as untrusted input.
 
+An adapter sets `unboundedFunding` when its payment client may itself spend assets other than
+`asset` to pay, in amounts it cannot bound before signing. Planning then rejects the payment with
+`Policy.LimitExceededError` under any `maxFundingSpend`, before any funder resolves it. Funders must
+preserve the flag; resolution that sets or clears it is rejected with
+`Errors.InvalidConfigurationError`.
+
 Wherever machine-fetch compares asset or account identifiers (funder resolution, `maxPayment` and
 `maxFundingSpend` entries, and cross-chain operation terms), EVM addresses on canonical EVM
 networks compare case-insensitively and every other identifier compares exactly. An EVM address is
@@ -426,7 +432,7 @@ explicitly listed in `mppx.config.ts`; `machine-fetch` does not install a separa
 both Mppx and a funder provide object credential contexts, they are shallow-merged with funder
 fields taking precedence. `compose(current, prepared)` defines the combination for non-object
 contexts or custom merge semantics; without it, non-object contexts are rejected with
-`Errors.InvalidConfigurationError`. A funder's undefined context counts as none. `compose` sees only
+`Errors.InvalidConfigurationError`. A funder's undefined context counts as none; `null` is a context and reaches `compose`. `compose` sees only
 the configured funders' contexts: the built-in Tempo context sets only `autoSwap` on the host's
 object context, and a non-object host context for a Tempo payment is rejected with
 `Errors.InvalidConfigurationError`.
@@ -511,10 +517,11 @@ The funder declares `enforcesFundingSpend`, and holds to it on every Mppx route:
 - Mppx cannot cap an auto-swap's input, so a Tempo payment the funder matches while
   `maxFundingSpend` is set rejects with `Errors.InvalidConfigurationError` unless `autoSwap` is
   `false`. Swaps are never silently turned off.
-- A challenge with `machineTokenEnabled` lets Mppx pay by swapping exactly the payment amount of its
-  machine token, whatever the auto-swap context says. Under `maxFundingSpend`, such a payment in
-  another token rejects with `Policy.LimitExceededError` unless a ceiling for the machine token on
-  that network covers the amount.
+- A nonzero `tempo` charge with `machineTokenEnabled` lets Mppx pay by swapping its machine token,
+  whatever the auto-swap context says, and debit the transaction fee in a pathUSD or USDC fee token
+  it selects. Neither debit is known before signing. The Mppx adapter marks such a payment
+  `unboundedFunding`, unless it is in the machine token itself, so every `maxFundingSpend` policy
+  rejects it whichever funder matches. A zero-amount challenge is a signed proof and is not marked.
 
 ### Viem-backed EVM funding
 

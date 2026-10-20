@@ -1,7 +1,7 @@
 import { type Address, getAddress } from 'viem'
 import { defineToken, type Token } from 'viem/tokens'
 import { describe, expect, expectTypeOf, test } from 'vitest'
-import { InvalidConfigurationError, LimitExceededError } from '../core/errors.js'
+import { InvalidConfigurationError } from '../core/errors.js'
 import type { FundContext, Funder, PaymentPreparation } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
 import type { ResolvedPaymentPolicy } from '../interfaces/policy.js'
@@ -201,70 +201,10 @@ describe('tempoFunder', () => {
     },
   )
 
-  const machineToken = getAddress('0x20c000000000000000000000f37de3740adec032')
-  const machineTokenPayment = (methodDetails: unknown): PaymentRequirement => ({
-    ...requirement,
-    metadata: { request: { methodDetails } },
-  })
-  const machineTokenCeiling = (amount: bigint, network = 'eip155:4217') => [
-    ...usdcCeiling,
-    { network, asset: machineToken.toLowerCase(), amount },
-  ]
-
-  test.each([
-    { name: 'no metadata', payment: requirement, limits: usdcCeiling },
-    {
-      name: 'a non-object request',
-      payment: { ...requirement, metadata: { request: 'x' } },
-      limits: usdcCeiling,
-    },
-    {
-      name: 'no method details',
-      payment: { ...requirement, metadata: { request: {} } },
-      limits: usdcCeiling,
-    },
-    { name: 'non-object method details', payment: machineTokenPayment('x'), limits: usdcCeiling },
-    {
-      name: 'the machine token off',
-      payment: machineTokenPayment({ machineTokenEnabled: false }),
-      limits: usdcCeiling,
-    },
-    {
-      name: 'a non-boolean flag',
-      payment: machineTokenPayment({ machineTokenEnabled: 'true' }),
-      limits: usdcCeiling,
-    },
-    {
-      name: 'a ceiling equal to the amount',
-      payment: machineTokenPayment({ machineTokenEnabled: true }),
-      limits: machineTokenCeiling(100n),
-    },
-  ])('pays from balance under maxFundingSpend with $name', ({ payment, limits }) => {
-    expect(tempoFunder(false).prepare(payment, context({ maxFundingSpend: limits }))).toBe(
+  test('pays from balance under maxFundingSpend when autoSwap is false', () => {
+    expect(tempoFunder(false).prepare(requirement, context({ maxFundingSpend: usdcCeiling }))).toBe(
       autoSwapDisabled,
     )
-  })
-
-  test.each([
-    { name: 'no machine-token ceiling', limits: usdcCeiling },
-    { name: 'a ceiling below the amount', limits: machineTokenCeiling(99n) },
-    { name: 'a ceiling on another network', limits: machineTokenCeiling(100n, 'eip155:42431') },
-  ])('rejects a machine-token payment with $name', ({ limits }) => {
-    expect(() =>
-      tempoFunder(false).prepare(
-        machineTokenPayment({ machineTokenEnabled: true }),
-        context({ maxFundingSpend: limits }),
-      ),
-    ).toThrow(new LimitExceededError('Machine-token funding exceeds maxFundingSpend'))
-  })
-
-  test('accepts a payment in the machine token itself under maxFundingSpend', () => {
-    expect(
-      tempoFunder(false).prepare(
-        { ...machineTokenPayment({ machineTokenEnabled: true }), asset: machineToken },
-        context({ maxFundingSpend: usdcCeiling }),
-      ),
-    ).toBe(autoSwapDisabled)
   })
 
   test('marks only its own contexts as built-in', () => {

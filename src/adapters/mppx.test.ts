@@ -854,6 +854,28 @@ describe('mppxRequirement', () => {
     })
   })
 
+  const machineToken = '0x20C000000000000000000000F37DE3740ADEC032'
+  test.each([
+    { name: 'a nonzero charge with the machine token on', flagged: true },
+    { name: 'a zero-amount proof', request: { amount: '0' }, flagged: false },
+    { name: 'the machine token off', details: { machineTokenEnabled: false }, flagged: false },
+    { name: 'a non-boolean flag', details: { machineTokenEnabled: 'true' }, flagged: false },
+    { name: 'no method details', request: { methodDetails: undefined }, flagged: false },
+    { name: 'a payment in the machine token', request: { currency: machineToken }, flagged: false },
+    { name: 'another intent', challenge: { intent: 'subscription' }, flagged: false },
+    { name: 'another method', challenge: { method: 'test' }, flagged: false },
+  ])('flags unbounded client funding only for $name', (row) => {
+    const request = {
+      amount: '1000',
+      currency: '0x0000000000000000000000000000000000000001',
+      methodDetails: { machineTokenEnabled: true, ...row.details },
+      ...row.request,
+    }
+    const required = mppxRequirement(challenge({ method: 'tempo', request, ...row.challenge }))
+    if (row.flagged) expect(required.unboundedFunding).toBe(true)
+    else expect(required).not.toHaveProperty('unboundedFunding')
+  })
+
   test('returns a frozen requirement', () => {
     const requirement = mppxRequirement(challenge())
     expect(Object.isFrozen(requirement)).toBe(true)
@@ -966,26 +988,28 @@ describe('Tempo auto-swap', () => {
   const ousd = '0x0000000000000000000000000000000000000001'
   const account = privateKeyToAccount(generatePrivateKey())
 
-  function tempoChallenge(currency: string = pathUsd) {
+  function tempoChallenge(currency: string = pathUsd, details: Record<string, unknown> = {}) {
     return challenge({
       method: 'tempo',
       request: {
         amount: '100',
         currency,
         recipient: '0x0000000000000000000000000000000000000002',
-        methodDetails: { chainId: 4217 },
+        methodDetails: { chainId: 4217, ...details },
       },
     })
   }
 
   /** Answers every unpaid request with a Tempo challenge and serves any signed retry. */
-  function tempoPaywall(currency?: string) {
+  function tempoPaywall(currency?: string, details?: Record<string, unknown>) {
     return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
       requestHeaders(input, init).has('Authorization')
         ? new Response('paid')
         : new Response(null, {
             status: 402,
-            headers: { 'WWW-Authenticate': Challenge.serialize(tempoChallenge(currency)) },
+            headers: {
+              'WWW-Authenticate': Challenge.serialize(tempoChallenge(currency, details)),
+            },
           }),
     )
   }
@@ -1081,6 +1105,29 @@ describe('Tempo auto-swap', () => {
 
     await fetch('https://api.example.com')
     expect(contextOf(createCredential)).toEqual({ autoSwap: false })
+  })
+
+  test('rejects the machine-token route under maxFundingSpend whichever funder matches', async () => {
+    const { method, createCredential } = tempoMethod()
+    const prepare = vi.fn()
+    const maxFundingSpend = [{ network: 'eip155:4217', asset: tempoUsdc, amount: 1n }]
+    const enabled = { machineTokenEnabled: true }
+    const fetch = mppxFetch({
+      methods: [method],
+      fetch: tempoPaywall(ousd, enabled),
+      funders: [{ name: 'custom', enforcesFundingSpend: true, prepare }],
+      maxFundingSpend,
+      autoSwap: false,
+    })
+
+    await expect(fetch('https://api.example.com')).rejects.toBeInstanceOf(LimitExceededError)
+    await expect(
+      mppxExtension({ maxFundingSpend, autoSwap: false }).preparePayment({
+        challenge: tempoChallenge(pathUsd, enabled),
+      }),
+    ).rejects.toBeInstanceOf(LimitExceededError)
+    expect(prepare).not.toHaveBeenCalled()
+    expect(createCredential).not.toHaveBeenCalled()
   })
 
   test('rejects maxFundingSpend with auto-swap on before credential creation', async () => {
@@ -1185,6 +1232,21 @@ describe('Tempo auto-swap', () => {
         credentialContext: { current: 'method', prepared: { source: 'custom' } },
       })
       expect(compose).toHaveBeenCalledOnce()
+    })
+
+    test('passes an explicit null context to compose', async () => {
+      const compose = vi.fn((current: unknown, prepared: unknown) => [current, prepared])
+      const funders = [{ name: 'custom', prepare: () => ({ context: null }) }]
+
+      await expect(
+        mppxExtension({ compose, funders }).preparePayment({
+          challenge: tempoChallenge(),
+          credentialContext: 'host',
+        }),
+      ).resolves.toEqual({ credentialContext: ['host', null] })
+      await expect(
+        mppxExtension({ funders }).preparePayment({ challenge: challenge() }),
+      ).resolves.toEqual({ credentialContext: null })
     })
 
     test('rejects setting auto-swap on a non-object host context', async () => {

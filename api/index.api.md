@@ -420,6 +420,7 @@ type PaymentRequirement = Readonly<{
     resource?: string | undefined;
     currency?: string | undefined;
     decimals?: number | undefined;
+    unboundedFunding?: boolean | undefined;
     metadata?: Readonly<Record<string, unknown>> | undefined;
 }>;
 
