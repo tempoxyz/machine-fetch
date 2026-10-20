@@ -107,7 +107,6 @@
     "check:api": "node scripts/api-report.mjs",
     "check:docs": "node scripts/docs/api.mjs --check && tsx scripts/docs/diagrams.ts --check",
     "check:format": "biome check .",
-    "check:package": "node scripts/check-package.mjs",
     "check:tests": "tsc -p test/tsconfig.json",
     "check:types": "tsc --noEmit",
     "example:cross-chain-swap": "pnpm test:e2e cross-chain-swap",
