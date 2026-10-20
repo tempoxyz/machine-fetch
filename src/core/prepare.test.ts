@@ -367,6 +367,69 @@ describe('planPayment', () => {
     else await expect(paymentPlan).rejects.toStrictEqual(changed)
   })
 
+  test.each([
+    {
+      name: 'clears the unbounded-funding flag',
+      selected: { ...requirement, unboundedFunding: true },
+      resolved: requirement,
+    },
+    {
+      name: 'sets the unbounded-funding flag',
+      selected: requirement,
+      resolved: { ...requirement, unboundedFunding: true },
+    },
+  ])('rejects a funder that $name', async ({ selected, resolved }) => {
+    const source = { name: 'source', resolve: () => resolved, prepare: () => undefined }
+    await expect(planPayment(selected, { funders: [source] })).rejects.toStrictEqual(changed)
+  })
+
+  test('treats an explicit false unbounded-funding flag as unset', async () => {
+    const resolved = { ...requirement, unboundedFunding: false }
+    const source = { name: 'source', resolve: () => resolved, prepare: () => undefined }
+    expect((await planPayment(requirement, { funders: [source] })).requirement).toStrictEqual(
+      resolved,
+    )
+  })
+
+  const ceiling = [{ network: requirement.network, asset, amount: 1n }]
+  const unbounded = new LimitExceededError(
+    "maxFundingSpend cannot bound the payment client's own funding",
+  )
+
+  test.each<{ name: string; funders: readonly Funder[] }>([
+    { name: 'no funder matches', funders: [] },
+    {
+      name: 'a spend-enforcing funder matches',
+      funders: [{ name: 'source', enforcesFundingSpend: true, prepare: () => undefined }],
+    },
+  ])('rejects unbounded client funding under maxFundingSpend when $name', async ({ funders }) => {
+    const prepare = vi.fn()
+    await expect(
+      planPayment(
+        { ...requirement, unboundedFunding: true },
+        { maxFundingSpend: ceiling, funders: [...funders, { name: 'later', prepare }] },
+      ),
+    ).rejects.toStrictEqual(unbounded)
+    expect(prepare).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    {
+      name: 'without maxFundingSpend',
+      selected: { ...requirement, unboundedFunding: true },
+      limits: undefined,
+    },
+    {
+      name: 'for bounded funding',
+      selected: { ...requirement, unboundedFunding: false },
+      limits: ceiling,
+    },
+  ])('allows a payment $name', async ({ selected, limits }) => {
+    expect((await planPayment(selected, { maxFundingSpend: limits })).requirement).toStrictEqual(
+      selected,
+    )
+  })
+
   test('allows metadata enrichment', async () => {
     const enriched = await planPayment(
       { ...requirement, currency: 'usd', decimals: 6 },

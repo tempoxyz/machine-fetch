@@ -7,7 +7,7 @@ import type {
   PaymentRequirement,
 } from '../interfaces/payment.js'
 import type { PaymentPolicy, ResolvedPaymentPolicy } from '../interfaces/policy.js'
-import { InvalidConfigurationError } from './errors.js'
+import { InvalidConfigurationError, LimitExceededError } from './errors.js'
 import { immutableSnapshot } from './immutable.js'
 import { assertRequirement, resolvePolicy } from './policy.js'
 import { neverAborted } from './time.js'
@@ -38,6 +38,9 @@ async function planSnapshot<context>(
   policy: ResolvedPaymentPolicy,
   funders: readonly Funder<context>[],
 ): Promise<PaymentPlan<context>> {
+  // The client's own funding runs whichever funder matches, so no funder can enforce a ceiling on it.
+  if (policy.maxFundingSpend && selected.unboundedFunding === true)
+    throw new LimitExceededError("maxFundingSpend cannot bound the payment client's own funding")
   for (const funder of funders) {
     const resolved = funder.resolve ? await funder.resolve(selected) : selected
     if (!resolved) continue
@@ -67,6 +70,7 @@ function assertSamePayment(selected: PaymentRequirement, resolved: PaymentRequir
     selected.amount !== resolved.amount ||
     identifier(selected.recipient) !== identifier(resolved.recipient) ||
     selected.resource !== resolved.resource ||
+    (selected.unboundedFunding === true) !== (resolved.unboundedFunding === true) ||
     !sameOptional(
       selected.currency,
       resolved.currency,
