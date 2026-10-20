@@ -62,6 +62,9 @@ jobs:
       - name: Check public API reports
         run: pnpm check:api
 
+      - name: Check generated docs
+        run: pnpm check:docs
+
   package-consumers:
     name: Packed consumers (Node ${{ matrix.node }})
     permissions:
