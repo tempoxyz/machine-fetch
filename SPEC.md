@@ -679,8 +679,8 @@ explicitly. Failed or invalid destination balance reads after submission or duri
 requests `EXACT_OUTPUT` quotes from Relay v2 and parses the response strictly: a non-object body,
 malformed `details` or `steps`, non-string addresses, accounts, or request ID, and amounts outside
 the atomic grammar are rejected with `Funder.FundingError`, never a `TypeError`. The quote must match the
-request's chains, assets, accounts, and exact output. Every step must carry the same request ID, and
-so must the quote when it names one, because status is polled by that ID. Fetch is always called
+request's chains, assets, accounts, and exact output. Status is polled by the first request ID among the steps,
+so every other step that names a request, and the quote when it names one, must name the same. Fetch is always called
 without a receiver, as browser and Workers runtimes require.
 
 `clients` maps chain IDs to Viem clients; each client's chain must match its key. With `clients`,
@@ -691,8 +691,8 @@ callbacks each replace one default, for custom signers or provider checks. Witho
 The default `guarantees` trusts no calldata from the quote. It loads the depository and protocol
 chain name for each chain from Relay's `/chains` registry, once per route, and rebuilds every source
 call locally. The registry request has its own ten-second timeout and no caller's signal, so one
-cancelled lookup never fails another; a cancelled caller stops waiting, and a failed load is retried
-by the next lookup.
+cancelled lookup never fails another; a cancelled caller stops waiting, leaving no listener on its
+signal, and a failed load is retried by the next lookup.
 
 - A contract deposit has at most one ERC-20 `approve` of exactly the quoted input to the
   registry's depository, followed by exactly one `depositErc20` from the `from` owner of the source
@@ -707,10 +707,10 @@ by the next lookup.
 - Every step is a transaction on the source chain from the `from` owner with no native value.
 
 Any mismatch rejects the quote with `Funder.FundingError`. The limits are the quoted input as
-`maxAmountIn`, an expiry, and one `gas` fee, not included in `maxAmountIn`. On Tempo the quote
-expires after at most 25 seconds, the longest an expiring nonce allows; elsewhere it expires at the
-request deadline, so a sequence of separate transactions is never cut off between an approval and
-its deposit. The gas fee is twice the source client's estimated cost of every call, priced at the
+`maxAmountIn`, an expiry, and one `gas` fee, not included in `maxAmountIn`. The quote never outlives the request deadline or the
+verified order's deadline, which must be an integer. On Tempo it also expires after at most 25
+seconds, the longest an expiring nonce allows; elsewhere those deadlines are its only bound, so a
+sequence of separate transactions is never cut off between an approval and its deposit. The gas fee is twice the source client's estimated cost of every call, priced at the
 client's estimated maximum fee per gas. Each call's gas is the quote's gas figure. Where the quote
 gives none, Tempo estimates every call together as the one transaction it sends; elsewhere the
 first call is estimated, and a later call, which depends on the approval before it, is bounded at
@@ -732,16 +732,18 @@ request ID. `refund` is `refunded`, `failure` is `actionRequired`, and `waiting`
 `pending`, `submitted`, and `delayed` are `pending`. `success` must list destination transaction
 hashes, at most eight. With a destination client, each needs a successful receipt, checked only
 while the request is not cancelled: a reverted one is `actionRequired`, and one not yet visible or
-unreadable is `pending`. Network failures and HTTP 429 or 5xx responses are also `pending`, so
-polling retries them until the deadline; cancellation still rejects. Any other failed request,
+unreadable is `pending`. Network failures, including a body that fails to arrive, and HTTP 429 or
+5xx responses are also `pending`, so polling retries them until the deadline; cancellation still
+rejects. Any other failed request,
 malformed success, or unknown status is a `Funder.FundingError`.
 
 A route created with `clients` also exposes `balance`, which reads an account's ERC-20
 `balanceOf`, or its native balance for the zero address, through that chain's client.
 `CrossChainFunder.create` uses it when no `balance` option is set. After `status` confirms a
 delivery to an account, its balance reads wait until the client's head reaches the latest delivery
-block and read at that head, so a lagging RPC node cannot hide the delivery. A head still behind
-after four reads, 250 milliseconds apart, is a `Funder.FundingError`.
+block and read at that head, so a lagging RPC node cannot hide the delivery. A head or pinned read
+that fails is retried too. Four attempts, 250 milliseconds apart, that never read the balance at or
+after that block are a `Funder.FundingError` carrying the last RPC failure.
 
 Custom callbacks own what they replace:
 

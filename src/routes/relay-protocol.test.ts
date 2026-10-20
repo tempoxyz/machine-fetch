@@ -501,6 +501,16 @@ describe('provider quote parsing', () => {
       reference: 'deposit',
     },
     {
+      name: 'an approval step without a request ID',
+      quote: quoteWith(['steps'], [{ id: 'approve' }, { requestId: 'deposit' }]),
+      reference: 'deposit',
+    },
+    {
+      name: 'a later step without a request ID',
+      quote: quoteWith(['steps'], [{ requestId: 'deposit' }, { id: 'check' }]),
+      reference: 'deposit',
+    },
+    {
       name: 'a matching quote-level request ID',
       quote: quoteWith(['requestId'], 'relay-request'),
     },
@@ -634,14 +644,14 @@ describe('provider quote parsing', () => {
       quote: quoteWith(path, value),
       error: malformedSteps,
     })),
-    ...[undefined, [], [{}], [{ requestId: '' }], [{}, { requestId: 'deposit' }]].map((steps) => ({
+    ...[undefined, [], [{}], [{ requestId: '' }]].map((steps) => ({
       name: `steps ${JSON.stringify(steps)}`,
       quote: quoteWith(['steps'], steps),
       error: missingRequestId,
     })),
     ...[
       [{ requestId: 'relay-request' }, { requestId: 'other' }],
-      [{ requestId: 'relay-request' }, {}],
+      [{ requestId: '' }, { requestId: 'relay-request' }],
     ].map((steps) => ({
       name: `steps ${JSON.stringify(steps)}`,
       quote: quoteWith(['steps'], steps),

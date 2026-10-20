@@ -291,11 +291,13 @@ function parseQuote(value: unknown, request: CrossChainRequest): Parsed {
   if (!conforms(value, { steps: [stepShape] }))
     throw new FundingError('Relay Protocol quote has malformed steps')
   const steps = value.steps as readonly RelayStep[] | undefined
-  const reference = steps?.[0]?.requestId
+  const reference = steps?.find((step) => step.requestId)?.requestId
   if (!reference) throw new FundingError('Relay Protocol quote has no request ID')
-  // Status is polled by this ID, so every step, and the quote, must belong to the same request.
+  // Status is polled by this ID, so every step that names a request, and the quote, must name it.
   if (
-    (steps as readonly RelayStep[]).some((step) => step.requestId !== reference) ||
+    (steps as readonly RelayStep[]).some(
+      (step) => step.requestId !== undefined && step.requestId !== reference,
+    ) ||
     (value.requestId !== undefined && value.requestId !== reference)
   )
     throw new FundingError('Relay Protocol quote steps belong to different requests')

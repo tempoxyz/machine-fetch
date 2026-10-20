@@ -43,6 +43,9 @@ type RelayChain = Readonly<{ name: string; depository: Address }>
 /** Looks up a chain in Relay's registry, fetched once per route. */
 export type RelayChains = (chainId: number, signal: AbortSignal) => Promise<RelayChain>
 
+/** Verified calls, and the latest time they may be submitted: the request or order deadline. */
+type Verified = Readonly<{ calls: readonly Call[]; deadline: number }>
+
 /** A source transaction reconstructed locally, never copied from provider calldata. */
 type Call = Readonly<{ to: Address; data: Hex; value: bigint; gas: bigint | undefined }>
 
@@ -166,10 +169,19 @@ export function relayChains(fetch: typeof globalThis.fetch, url: string): RelayC
         throw cause
       },
     )
-    const aborted = new Promise<never>((_resolve, reject) =>
-      signal.addEventListener('abort', () => reject(signal.reason)),
-    )
-    const chain = (await Promise.race([registry, aborted])).get(chainId)
+    let abort!: () => void
+    const aborted = new Promise<never>((_resolve, reject) => {
+      abort = () => reject(signal.reason)
+    })
+    signal.addEventListener('abort', abort)
+    let loaded: ReadonlyMap<number, RelayChain>
+    try {
+      loaded = await Promise.race([registry, aborted])
+    } finally {
+      // Long-lived signals would otherwise keep one listener per lookup.
+      signal.removeEventListener('abort', abort)
+    }
+    const chain = loaded.get(chainId)
     if (!chain) throw new FundingError(`Relay Protocol does not list chain ${chainId}`)
     return chain
   }
@@ -209,14 +221,15 @@ export async function relayCalls(
   viem: RelayViem,
   quote: RelayApiQuote,
   request: CrossChainRequest,
-): Promise<readonly Call[]> {
+): Promise<Verified> {
   const amount = BigInt(quote.details.currencyIn.amount)
-  if (viem.useDepositAddress) return depositAddressCalls(quote, request, amount)
+  if (viem.useDepositAddress)
+    return { calls: depositAddressCalls(quote, request, amount), deadline: request.deadline }
   const [from, to] = await Promise.all([
     viem.chains(request.from.chainId, request.signal),
     viem.chains(request.to.chainId, request.signal),
   ])
-  const orderId = verifiedOrder(quote, request, amount, from, to)
+  const { orderId, deadline } = verifiedOrder(quote, request, amount, from, to)
   const calls: Call[] = []
   for (const step of quote.steps)
     for (const item of step.items ?? []) {
@@ -258,7 +271,7 @@ export async function relayCalls(
       (calls.at(-1) as Call).to === from.depository,
     'Relay Protocol steps must be at most one approval followed by one deposit',
   )
-  return calls
+  return { calls, deadline: Math.min(request.deadline, deadline) }
 }
 
 function depositAddressCalls(
@@ -300,7 +313,7 @@ function verifiedOrder(
   amount: bigint,
   from: RelayChain,
   to: RelayChain,
-): Hex {
+): Readonly<{ orderId: Hex; deadline: number }> {
   const protocol = isRecord(quote.protocol) ? quote.protocol.v2 : undefined
   check(isRecord(protocol), 'Relay Protocol quote has no order')
   // Provider order data is untrusted; any shape error below is a malformed order.
@@ -327,6 +340,7 @@ function verifiedOrder(
         same(output.recipient, request.to.owner) &&
         same(output.currency, request.to.asset) &&
         BigInt(output.minimumAmount) >= request.amountOut &&
+        Number.isSafeInteger(order.output.deadline) &&
         order.output.deadline > nowSeconds(),
       'Relay Protocol order output does not pay the destination account',
     )
@@ -351,7 +365,7 @@ function verifiedOrder(
         same(protocol.paymentDetails.depository, from.depository),
       'Relay Protocol order pays an unexpected depository',
     )
-    return orderId
+    return { orderId, deadline: order.output.deadline }
   } catch (cause) {
     if (cause instanceof FundingError) throw cause
     throw new FundingError('Relay Protocol order is malformed', { cause })
@@ -381,7 +395,7 @@ export async function viemGuarantees(
   viem: RelayViem,
   { quote, request }: Readonly<{ quote: RelayApiQuote; request: CrossChainRequest }>,
 ): Promise<RelayProtocolLimits> {
-  const calls = await relayCalls(viem, quote, request)
+  const { calls, deadline } = await relayCalls(viem, quote, request)
   const client = clientFor(viem.clients, request.from.chainId)
   const account = request.from.owner
   const tempoChain = isTempo(client)
@@ -413,9 +427,7 @@ export async function viemGuarantees(
   return {
     maxAmountIn: BigInt(quote.details.currencyIn.amount),
     fees: [fee],
-    expiresAt: tempoChain
-      ? Math.min(request.deadline, nowSeconds() + tempoQuoteValiditySeconds)
-      : request.deadline,
+    expiresAt: tempoChain ? Math.min(deadline, nowSeconds() + tempoQuoteValiditySeconds) : deadline,
   }
 }
 
@@ -433,7 +445,7 @@ export async function viemSubmit(
     request,
   }: Readonly<{ quote: RelayApiQuote; limits: RelayProtocolLimits; request: CrossChainRequest }>,
 ): Promise<{ reference: string }> {
-  const calls = await relayCalls(viem, quote, request)
+  const { calls } = await relayCalls(viem, quote, request)
   const client = signer(viem, request)
   const tempoChain = isTempo(client)
   const asset = feeAsset(client, request)
@@ -474,8 +486,8 @@ export async function viemSubmit(
     })
     check(receipt.status === 'success', 'Relay Protocol source transaction reverted')
   }
-  // Quote parsing guarantees every step carries the same request ID.
-  return { reference: (quote.steps[0] as RelayStep).requestId as string }
+  // Quote parsing guarantees one request ID across the steps that carry one.
+  return { reference: quote.steps.find((step) => step.requestId)?.requestId as string }
 }
 
 /**
@@ -503,7 +515,14 @@ export async function viemStatus(
   if (response.status === 429 || response.status >= 500) return { status: 'pending' }
   if (!response.ok)
     throw new FundingError(`Relay Protocol status request failed with HTTP ${response.status}`)
-  const body: unknown = await response.json()
+  let body: unknown
+  try {
+    body = await response.json()
+  } catch {
+    // The connection can fail while the body streams; poll again unless cancelled.
+    signal.throwIfAborted()
+    return { status: 'pending' }
+  }
   const status = isRecord(body) ? body.status : undefined
   if (status === 'refund') return { status: 'refunded' }
   if (status === 'failure') return { status: 'actionRequired' }
@@ -564,10 +583,19 @@ export async function viemBalance(
         } as never) as Promise<bigint>)
   const delivered = viem.settled.get(accountKey(account))
   if (delivered === undefined) return read(undefined)
+  let failure: unknown
   for (let attempt = 1; ; attempt++) {
-    const head = await getBlockNumber(client, { cacheTime: 0 })
-    if (head >= delivered) return read(head)
-    check(attempt < settledReadAttempts, 'Destination RPC has not reached the delivery block')
+    try {
+      const head = await getBlockNumber(client, { cacheTime: 0 })
+      if (head >= delivered) return await read(head)
+    } catch (cause) {
+      // A load-balanced backend behind the head may not serve that block yet.
+      failure = cause
+    }
+    if (attempt === settledReadAttempts)
+      throw new FundingError('Destination RPC has not reached the delivery block', {
+        cause: failure,
+      })
     await sleep(settledReadPauseMs)
   }
 }

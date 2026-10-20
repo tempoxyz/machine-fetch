@@ -170,7 +170,11 @@ const depositAbi = parseAbi([
 export function relayQuote(
   request: CrossChainRequest,
   amountIn = 36_014n,
-  options: Readonly<{ gas?: readonly (string | undefined)[] }> = {},
+  options: Readonly<{
+    gas?: readonly (string | undefined)[]
+    /** Order output deadline. @default the request deadline plus ten minutes */
+    orderDeadline?: number
+  }> = {},
 ): RelayApiQuote {
   const { from, to } = request
   const order = {
@@ -207,7 +211,7 @@ export function relayQuote(
         },
       ],
       calls: [],
-      deadline: request.deadline + 600,
+      deadline: options.orderDeadline ?? request.deadline + 600,
       extraData: `0x${'00'.repeat(12)}b92fe925dc43a0ecde6c8b1a2709c170ec4fff4f`,
     },
     fees: [],

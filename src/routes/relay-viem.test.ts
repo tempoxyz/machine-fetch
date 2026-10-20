@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { type Address, encodeFunctionData, erc20Abi, parseTransaction, zeroAddress } from 'viem'
 import { base, mainnet, tempo } from 'viem/chains'
@@ -173,6 +174,14 @@ describe('chain registry', () => {
     expect(fetch).toHaveBeenCalledOnce()
   })
 
+  test('removes its abort listener once the lookup settles', async () => {
+    const caller = new AbortController()
+    const chains = relayChains(relayApi().fetch, 'https://relay.test')
+    await chains(tempo.id, caller.signal)
+    await expect(chains(1, caller.signal)).rejects.toThrow()
+    expect(getEventListeners(caller.signal, 'abort')).toHaveLength(0)
+  })
+
   test('rejects a lookup whose signal already aborted', async () => {
     const caller = new AbortController()
     caller.abort(new Error('already cancelled'))
@@ -336,6 +345,18 @@ describe('guarantees', () => {
     })
   })
 
+  test('expires no later than the verified order', async () => {
+    const request = relayRequest({
+      from: baseUsdcAccount(relayAccount.address),
+      to: tempoOusdAccount(relayAccount.address),
+    })
+    const { route } = setup({
+      request,
+      quote: (request) => relayQuote(request, 36_014n, { orderDeadline: now + 50 }),
+    })
+    await expect(route.quote(request)).resolves.toMatchObject({ expiresAt: now + 50 })
+  })
+
   test('charges native gas, in wei, on other chains', async () => {
     const request = relayRequest({
       from: { ...baseUsdcAccount(relayAccount.address) },
@@ -457,6 +478,11 @@ describe('step verification', () => {
       outputMismatch,
     ],
     ['an expired order', (q) => edit(q, [...order, 'output', 'deadline'], now), outputMismatch],
+    [
+      'a non-integer order deadline',
+      (q) => edit(q, [...order, 'output', 'deadline'], String(now + 600)),
+      outputMismatch,
+    ],
     [
       'a refund on another chain',
       (q) => edit(q, [...order, 'inputs', 0, 'refunds', 0, 'chainId'], 'ethereum'),
@@ -1005,6 +1031,27 @@ describe('status', () => {
     await expect(viemStatus(viem, operation(), context)).resolves.toEqual({ status: 'pending' })
   })
 
+  test('stays pending when the status body fails to arrive', async () => {
+    const { viem } = check({})
+    const failing = { ...viem, fetch: () => Promise.resolve(new Response('{"status":')) }
+    await expect(viemStatus(failing, operation(), context)).resolves.toEqual({ status: 'pending' })
+  })
+
+  test('rejects a status body cancelled in flight', async () => {
+    const { viem } = check({})
+    const controller = new AbortController()
+    const failing = {
+      ...viem,
+      fetch: () => {
+        controller.abort(new Error('cancelled'))
+        return Promise.resolve(new Response('{"status":'))
+      },
+    }
+    await expect(viemStatus(failing, operation(), { signal: controller.signal })).rejects.toThrow(
+      'cancelled',
+    )
+  })
+
   test('stays pending after a network failure', async () => {
     const { viem } = check({})
     const failing = { ...viem, fetch: () => Promise.reject(new TypeError('fetch failed')) }
@@ -1096,6 +1143,30 @@ describe('balance', () => {
       const { chain, viem } = delivered(2n)
       await expect(viemBalance(viem, account)).resolves.toBe(7n)
       expect(heads(chain)).toBe(1)
+    })
+
+    test('retries a read pinned to a block the backend cannot serve yet', async () => {
+      const { chain, viem } = delivered(2n)
+      const client = chain.client as unknown as {
+        request(args: { method: string }): Promise<unknown>
+      }
+      const send = client.request
+      let failures = 1
+      vi.spyOn(client, 'request').mockImplementation(async (args) => {
+        if (args.method === 'eth_call' && failures-- > 0) throw new Error('header not found')
+        return send(args)
+      })
+      await expect(viemBalance(viem, account)).resolves.toBe(7n)
+      expect(heads(chain)).toBe(2)
+    })
+
+    test('fails with the last RPC error after four failed reads', async () => {
+      const { chain, viem } = delivered(2n)
+      const client = chain.client as unknown as { request(): Promise<unknown> }
+      vi.spyOn(client, 'request').mockRejectedValue(new Error('header not found'))
+      const failure = await viemBalance(viem, account).catch((cause: unknown) => cause)
+      expect(failure).toStrictEqual(error('Destination RPC has not reached the delivery block'))
+      expect(((failure as Error).cause as Error).message).toContain('header not found')
     })
 
     test('fails after four reads that never reach the delivery block', async () => {
