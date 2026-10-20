@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { PaymentPolicyError } from '../core/errors.js'
+import { InvalidPaymentError } from '../core/errors.js'
 import { invalidPayment, parseAtomicAmount, parseNetwork } from './shared.js'
 
 const uint256Max = (1n << 256n) - 1n
@@ -34,9 +34,7 @@ describe('parseAtomicAmount', () => {
     ['an object', { amount: '1' }],
   ])('rejects %s', (_name, value) => {
     expect(() => parseAtomicAmount(value)).toThrow(
-      new PaymentPolicyError('Payment amount must be a canonical non-negative integer string', {
-        code: 'INVALID_PAYMENT',
-      }),
+      new InvalidPaymentError('Payment amount must be a canonical non-negative integer string'),
     )
   })
 })
@@ -56,9 +54,7 @@ describe('parseNetwork', () => {
     'rejects the non-canonical EVM network %s',
     (network) => {
       expect(() => parseNetwork(network)).toThrow(
-        new PaymentPolicyError('Payment network must be a canonical eip155:<chainId>', {
-          code: 'INVALID_PAYMENT',
-        }),
+        new InvalidPaymentError('Payment network must be a canonical eip155:<chainId>'),
       )
     },
   )
@@ -66,8 +62,6 @@ describe('parseNetwork', () => {
 
 test('invalidPayment preserves an optional cause', () => {
   const cause = new Error('schema')
-  expect(invalidPayment('bad', cause)).toStrictEqual(
-    new PaymentPolicyError('bad', { cause, code: 'INVALID_PAYMENT' }),
-  )
+  expect(invalidPayment('bad', cause)).toStrictEqual(new InvalidPaymentError('bad', { cause }))
   expect(invalidPayment('bad').cause).toBeUndefined()
 })

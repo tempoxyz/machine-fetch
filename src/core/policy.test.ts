@@ -2,7 +2,12 @@ import fc from 'fast-check'
 import { describe, expect, test } from 'vitest'
 import type { PaymentRequirement } from '../interfaces/payment.js'
 import type { AssetAmount, PaymentPolicy } from '../interfaces/policy.js'
-import { PaymentPolicyError } from './errors.js'
+import {
+  InvalidConfigurationError,
+  InvalidPaymentError,
+  LimitExceededError,
+  type PaymentPolicyError,
+} from './errors.js'
 import { addSlippage, assertRequirement, parseUnits, resolvePolicy } from './policy.js'
 
 const evmAsset = `0x${'ab'.repeat(20)}`
@@ -25,12 +30,9 @@ const basisPoints = fc.integer({ min: 0, max: 10_000 })
 const digits = (minLength: number, maxLength: number) =>
   fc.string({ unit: fc.constantFrom(...'0123456789'), minLength, maxLength })
 
-const configuration = (message: string) =>
-  new PaymentPolicyError(message, { code: 'INVALID_CONFIGURATION' })
-const invalidPayment = (message: string) =>
-  new PaymentPolicyError(message, { code: 'INVALID_PAYMENT' })
-const limitExceeded = (message: string) =>
-  new PaymentPolicyError(message, { code: 'LIMIT_EXCEEDED' })
+const configuration = (message: string) => new InvalidConfigurationError(message)
+const invalidPayment = (message: string) => new InvalidPaymentError(message)
+const limitExceeded = (message: string) => new LimitExceededError(message)
 
 function limit(network: string, asset: string, amount: bigint): AssetAmount {
   return { network, asset, amount }

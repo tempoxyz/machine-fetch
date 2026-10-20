@@ -141,7 +141,8 @@ async function actual(store: CrossChainOperationStore, action: Action): Promise<
     }
   } catch (error) {
     expect(error).toBeInstanceOf(OperationStoreError)
-    return { error: (error as Error).message }
+    // Compare summaries: the full message adds a hint and docs link.
+    return { error: (error as { shortMessage?: string }).shortMessage ?? (error as Error).message }
   }
 }
 

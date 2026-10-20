@@ -136,7 +136,7 @@ resolved policy as `FundContext`, and every lifecycle event carries its `operati
 
 - `operationId` is a random UUID per call. `withOperation(id)` uses `id` unchanged for every call
   through the returned function. `id` must be a string containing a non-whitespace character;
-  otherwise `withOperation` throws `MachineFetchError` with code `INVALID_CONFIGURATION`.
+  otherwise `withOperation` throws `InvalidConfigurationError`.
 - `signal` is `init.signal` when one is given. An explicit `init.signal: null` opts out and yields a
   signal that never aborts, even when a `Request` input carries its own. Otherwise it is the
   `Request` input's signal, or a signal that never aborts.
@@ -148,7 +148,7 @@ resolved policy as `FundContext`, and every lifecycle event carries its `operati
 
 Funders that deliver funds to an account must not deliver them to an account that will not pay.
 When `payer` is set and is not that account (EVM addresses compare case-insensitively),
-`crossChainFunder` and `evmFunder` reject the payment with `FundingError` code `INVALID_CONFIGURATION`
+`crossChainFunder` and `evmFunder` reject the payment with `InvalidConfigurationError`
 before reading balances, quoting, or claiming an operation.
 
 Funders that perform durable or idempotent work key it on the operation ID: `crossChainFunder` uses it
@@ -224,7 +224,7 @@ the same rule as `withOperation`. A plan without `funder` proceeds directly.
 
 Plans are frozen and opaque. `fundPayment` accepts only objects returned by `planPayment`; copies,
 spreads, objects inheriting from a plan, and hand-built plans are rejected with
-`PaymentPolicyError` code `INVALID_CONFIGURATION` before any funder runs, so a plan cannot be
+`InvalidConfigurationError` before any funder runs, so a plan cannot be
 edited to bypass the policy it was validated against. `fundPayment` also rejects a plan whose policy
 sets `maxFundingSpend` unless its funder declares `enforcesFundingSpend: true`.
 
@@ -277,7 +277,7 @@ callback can neither delay nor change payment control flow.
 ## Policy
 
 Policy is resolved once, when the wrapper or plan is created, into a frozen snapshot with defaults
-applied. Any invalid value throws `PaymentPolicyError` with code `INVALID_CONFIGURATION`.
+applied. Any invalid value throws `InvalidConfigurationError`.
 
 | Field | Accepted values | Default |
 | --- | --- | --- |
@@ -328,7 +328,11 @@ for the controls they receive. `FundingPolicy` is the same set without `maxPayme
 
 ```text
 MachineFetchError
-├── PaymentPolicyError
+├── DisposedError
+├── InvalidConfigurationError
+├── PaymentPolicyError (abstract)
+│   ├── InvalidPaymentError
+│   └── LimitExceededError
 ├── FundingError
 │   ├── NoRouteError
 │   ├── InsufficientFundsError
@@ -336,15 +340,24 @@ MachineFetchError
 └── OperationStoreError
 ```
 
-Every error carries a stable `code`. Branch on `code` or class; messages are for people and may
-change. Minor releases may add codes and event types; consumers must tolerate unknown values.
+Every failure has its own class, a fixed `name`, and a stable `code`. Branch on the class, `name`,
+or `code`; messages are for people and may change. `MachineFetchErrorType` is the union of every
+class narrowed by `name`. Minor releases may add codes, classes, and event types; consumers must
+tolerate unknown values.
+
+Errors follow the wevm convention. `shortMessage` is the one-line summary. `message` renders it,
+then any `metaMessages` context lines, a `hint` with the next step, a `Docs:` link to the error
+reference, and `details` when the thrower supplied bounded detail. The `cause` is preserved but its
+message is never copied into `message`, so upstream data does not leak into logs through it.
+`walk()` returns the deepest error in the `cause` chain, and `walk(match)` the first error, starting
+with the error itself, that `match` accepts.
 
 | Code | Class | Raised when |
 | --- | --- | --- |
-| `DISPOSED` | `MachineFetchError` | A disposed wrapper or x402 binding is called. |
-| `INVALID_CONFIGURATION` | `PaymentPolicyError`, `FundingError`, `MachineFetchError` | Policy, funder, route, store, or adapter options are invalid, or an API is misused, such as an empty operation ID, a forged plan, or a second x402 binding. |
-| `INVALID_PAYMENT` | `PaymentPolicyError` | A challenge is malformed (amount, network, chain ID, or decimals), or a currency `maxPayment` lacks matching metadata from a resolving funder. |
-| `LIMIT_EXCEEDED` | `PaymentPolicyError` | The payment exceeds `maxPayment`, or its asset has no `maxPayment` entry. Funding over `maxFundingSpend` makes quotes ineligible and raises `NO_ROUTE` instead. |
+| `DISPOSED` | `DisposedError` | A disposed wrapper or x402 binding is called. |
+| `INVALID_CONFIGURATION` | `InvalidConfigurationError` | Policy, funder, route, store, or adapter options are invalid, or an API is misused, such as an empty operation ID, a forged plan, or a second x402 binding. |
+| `INVALID_PAYMENT` | `InvalidPaymentError` | A challenge is malformed (amount, network, chain ID, or decimals), or a currency `maxPayment` lacks matching metadata from a resolving funder. |
+| `LIMIT_EXCEEDED` | `LimitExceededError` | The payment exceeds `maxPayment`, or its asset has no `maxPayment` entry. Funding over `maxFundingSpend` makes quotes ineligible and raises `NO_ROUTE` instead. |
 | `FUNDING_FAILED` | `FundingError` | Funding failed before any funds could have moved. |
 | `NO_ROUTE` | `NoRouteError` | No trusted route can acquire the payment asset; `cause` preserves one quote failure or aggregates several. |
 | `INSUFFICIENT_FUNDS` | `InsufficientFundsError` | `evmFunder` finds no configured input with spendable balance. Cross-chain funders do not read the source balance; a route that cannot fund fails its quote. |
@@ -412,8 +425,7 @@ registered x402 scheme, so x402 funders cannot provide credential context: TypeS
 funder that returns one, and a preparation that returns context anyway is rejected with
 `INVALID_CONFIGURATION`.
 
-One active binding is allowed per x402 client; a second `bind` throws `MachineFetchError` with code
-`INVALID_CONFIGURATION`. `dispose()` releases the binding: afterwards its `fetch` rejects with
+One active binding is allowed per x402 client; a second `bind` throws `InvalidConfigurationError`. `dispose()` releases the binding: afterwards its `fetch` rejects with
 `DISPOSED` before any upstream call, and the client may be bound again.
 
 The upstream hook has no request context. The adapter serializes credential creation per client and
@@ -562,7 +574,7 @@ an application-owned durable `CrossChainOperationStore`. Payment funding uses th
 ID; `ensureBalance` takes an explicit one. Each operation records a requirement
 key encoding the payment's protocol, method, intent, network, asset, amount, recipient, and
 resource. An operation ID that already holds a record for different terms or accounts is rejected
-with `FundingError` code `INVALID_CONFIGURATION` ("Operation ID belongs to a different funding
+with `InvalidConfigurationError` ("Operation ID belongs to a different funding
 intent"): one operation funds one payment. Keys
 written by earlier versions are not reconciled by payment funding.
 
@@ -605,7 +617,7 @@ from an arbitrary external provider.
 `crossChainFunder(...).ensureBalance(options)` explicitly replenishes the configured `to` account.
 With no existing operation and a balance at least `minimum`, it does nothing. Otherwise it obtains
 the shortfall to `target`, using the same funding machinery and an independent `FundingPolicy`; a
-`maxPayment` key is rejected with `PaymentPolicyError` code `INVALID_CONFIGURATION`. Callers
+`maxPayment` key is rejected with `InvalidConfigurationError`. Callers
 schedule it; the library starts no background worker. Reuse its ID for recovery only; each new
 replenishment needs a new ID. Limits apply per operation, not as a cumulative wallet budget.
 Separate operations do not reserve wallet balances.

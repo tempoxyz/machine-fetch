@@ -1,5 +1,5 @@
 import type { MachineFetch, MachineFetchOptions } from '../interfaces/payment.js'
-import { MachineFetchError } from './errors.js'
+import { DisposedError } from './errors.js'
 import { createBeforePayment } from './prepare.js'
 import { neverAborted } from './time.js'
 import { assertOperationId, assertPayer } from './validate.js'
@@ -13,8 +13,7 @@ export function machineFetch<context = never>(options: MachineFetchOptions<conte
   const operation =
     (operationId: string): typeof globalThis.fetch =>
     async (input, init) => {
-      if (disposed)
-        throw new MachineFetchError('machine-fetch wrapper was disposed', { code: 'DISPOSED' })
+      if (disposed) throw new DisposedError('machine-fetch wrapper was disposed')
       return bound.fetch(
         input,
         init,

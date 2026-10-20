@@ -1,6 +1,6 @@
 import { type Address, getAddress } from 'viem'
 import { describe, expect, expectTypeOf, test } from 'vitest'
-import { FundingError } from '../core/errors.js'
+import { InvalidConfigurationError } from '../core/errors.js'
 import type { FundContext, Funder } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
 import { type TempoDexContext, type TempoToken, tempoDexFunder } from './tempo.js'
@@ -196,9 +196,7 @@ describe('tempoDexFunder', () => {
     'rejects invalid chain ID %s',
     (chainId) => {
       expect(() => tempoDexFunder({ chainId })).toThrow(
-        new FundingError('Tempo chain ID must be a positive safe integer', {
-          code: 'INVALID_CONFIGURATION',
-        }),
+        new InvalidConfigurationError('Tempo chain ID must be a positive safe integer'),
       )
     },
   )
@@ -215,7 +213,7 @@ describe('tempoDexFunder', () => {
     { name: 'a missing currency', token: { address: eurc }, message: currencyMessage },
   ])('rejects $name in preferred inputs and outputs', ({ token, message }) => {
     const invalid = [token as Address | TempoToken]
-    const error = new FundingError(message, { code: 'INVALID_CONFIGURATION' })
+    const error = new InvalidConfigurationError(message)
     expect(() => tempoDexFunder({ preferredInputs: invalid })).toThrow(error)
     expect(() => tempoDexFunder({ outputs: invalid })).toThrow(error)
   })

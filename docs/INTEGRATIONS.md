@@ -222,15 +222,16 @@ every `maxFundingSpend` ceiling.
 ## Typed failures
 
 ```ts
-import { FundingRecoveryError, MachineFetchError } from 'machine-fetch'
+import { FundingRecoveryError, LimitExceededError } from 'machine-fetch'
 
 try {
   await fetchPaid.withOperation(operationId)('https://api.example.com/data')
 } catch (error) {
   if (error instanceof FundingRecoveryError) {
     await reconcileOperation(error.operationId, error.reference)
-  } else if (error instanceof MachineFetchError && error.code === 'LIMIT_EXCEEDED') {
+  } else if (error instanceof LimitExceededError) {
     // Surface the rejected payment to the application without retrying it.
+    console.warn(error.shortMessage)
     throw error
   } else {
     throw error
@@ -240,7 +241,9 @@ try {
 
 `reconcileOperation` is application-owned reconciliation, such as `funding.recover(operationId)`
 for cross-chain funding or a retry under the same operation ID. Do not fund again under a new operation ID
-merely because a request failed: a timed-out relay may already have moved funds. Branch on `code`
-rather than messages; [Errors](../SPEC.md#errors) lists every code. Both adapters preserve typed
+merely because a request failed: a timed-out relay may already have moved funds. Branch on the class,
+`name`, or `code` rather than messages; [Errors](../SPEC.md#errors) lists every one. Each error
+carries a one-line `shortMessage`, a `hint` with the next step, and `walk()` to find a cause in its
+chain; type a caught error as `MachineFetchErrorType` to narrow it by `name`. Both adapters preserve typed
 preparation errors. Error messages and event metadata may contain upstream data; keep credentials
 and unbounded upstream errors out of logs.

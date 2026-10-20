@@ -1,4 +1,4 @@
-import { FundingError } from '../core/errors.js'
+import { FundingError, InvalidConfigurationError } from '../core/errors.js'
 import { immutableSnapshot } from '../core/immutable.js'
 import { isRecord } from '../core/validate.js'
 import type { MaybePromise } from '../interfaces/common.js'
@@ -123,9 +123,9 @@ export function relayProtocolRoute(
     typeof options.submit !== 'function' ||
     typeof options.status !== 'function'
   )
-    throw new FundingError('Relay Protocol guarantees, submit, and status callbacks are required', {
-      code: 'INVALID_CONFIGURATION',
-    })
+    throw new InvalidConfigurationError(
+      'Relay Protocol guarantees, submit, and status callbacks are required',
+    )
   const guarantees = options.guarantees.bind(options)
   const submit = options.submit.bind(options)
   const quoteOptions: RelayQuoteOptions = Object.freeze({ ...options })

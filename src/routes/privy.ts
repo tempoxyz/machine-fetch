@@ -1,5 +1,5 @@
 import type { Address } from 'viem'
-import { FundingError, FundingRecoveryError } from '../core/errors.js'
+import { FundingError, FundingRecoveryError, InvalidConfigurationError } from '../core/errors.js'
 import { nowSeconds, sleep, untilDeadline } from '../core/time.js'
 import { isEvmAddress, isPositive, isRecord } from '../core/validate.js'
 import { evmRoute } from '../funders/evm.js'
@@ -230,18 +230,18 @@ type QuoteValues = Readonly<{
 
 function validateOptions(value: PrivyRouteOptions): PrivyRouteOptions {
   if (typeof value.wallet.id !== 'string' || !value.wallet.id.trim())
-    throw configuration('Privy wallet ID is required')
+    throw new InvalidConfigurationError('Privy wallet ID is required')
   if (!isEvmAddress(value.wallet.address))
-    throw configuration('Privy wallet address must be an EVM address')
+    throw new InvalidConfigurationError('Privy wallet address must be an EVM address')
   if (value.pollIntervalMs !== undefined && !isPositive(value.pollIntervalMs))
-    throw configuration('pollIntervalMs must be positive')
+    throw new InvalidConfigurationError('pollIntervalMs must be positive')
   return Object.freeze({ ...value, wallet: Object.freeze({ ...value.wallet }) })
 }
 
 /** An empty key would let Privy treat a retry as a new swap. */
 function idempotencyKey(id: string): string {
   if (typeof id !== 'string' || !id.trim())
-    throw configuration('Privy idempotency key must be a non-empty string')
+    throw new InvalidConfigurationError('Privy idempotency key must be a non-empty string')
   return id
 }
 
@@ -407,10 +407,6 @@ function parseAmount(value: unknown, label: string): bigint {
   const amount = BigInt(value)
   if (amount <= 0n) throw new FundingError(`Privy ${label} must be positive`)
   return amount
-}
-
-function configuration(message: string): FundingError {
-  return new FundingError(message, { code: 'INVALID_CONFIGURATION' })
 }
 
 function parseAction(value: unknown): PrivyAction {

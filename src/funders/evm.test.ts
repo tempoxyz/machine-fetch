@@ -7,6 +7,7 @@ import {
   FundingError,
   FundingRecoveryError,
   InsufficientFundsError,
+  InvalidConfigurationError,
   NoRouteError,
 } from '../core/errors.js'
 import type {
@@ -113,8 +114,8 @@ const crossCurrencyContext: FundContext = {
 const shortfall =
   'Route completed without acquiring the required payment balance; reconcile operation attempt-1 before retrying'
 
-function invalidConfiguration(message: string): FundingError {
-  return new FundingError(message, { code: 'INVALID_CONFIGURATION' })
+function invalidConfiguration(message: string): InvalidConfigurationError {
+  return new InvalidConfigurationError(message)
 }
 
 vi.mock('viem/actions', () => ({ readContract: vi.fn() }))

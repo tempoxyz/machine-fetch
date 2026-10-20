@@ -1,6 +1,6 @@
 import type { Address } from 'viem'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { FundingError, FundingRecoveryError, PaymentPolicyError } from '../core/errors.js'
+import { FundingError, FundingRecoveryError, InvalidConfigurationError } from '../core/errors.js'
 import { resolvePolicy } from '../core/policy.js'
 import { createBeforePayment } from '../core/prepare.js'
 import { acquiredReceipt } from '../core/receipt.js'
@@ -649,9 +649,7 @@ describe('explicit recovery', () => {
     for (const id of ['', ' ', 1 as unknown as string])
       await rejectsExactly(
         funder.recover(id),
-        new FundingError('Cross-chain operation ID must be a non-empty string', {
-          code: 'INVALID_CONFIGURATION',
-        }),
+        new InvalidConfigurationError('Cross-chain operation ID must be a non-empty string'),
       )
     expect(get).not.toHaveBeenCalled()
   })
@@ -686,9 +684,7 @@ describe('explicit recovery', () => {
     f.status.mockClear()
     await rejectsExactly(
       crossChainFunder({ ...f.options, ...endpoints }).recover('operation'),
-      new FundingError('Operation ID belongs to a different funding intent', {
-        code: 'INVALID_CONFIGURATION',
-      }),
+      new InvalidConfigurationError('Operation ID belongs to a different funding intent'),
     )
     expect(f.status).not.toHaveBeenCalled()
   })
@@ -752,9 +748,7 @@ describe('explicit recovery', () => {
     const f = setup()
     await rejectsExactly(
       crossChainFunder(f.options).recover('operation', { deadlineSeconds: deadline }),
-      new PaymentPolicyError('deadlineSeconds must be an integer from 1 to 86400', {
-        code: 'INVALID_CONFIGURATION',
-      }),
+      new InvalidConfigurationError('deadlineSeconds must be an integer from 1 to 86400'),
     )
   })
 

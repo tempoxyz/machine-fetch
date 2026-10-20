@@ -7,7 +7,7 @@ import type {
   PaymentRequirement,
 } from '../interfaces/payment.js'
 import type { PaymentPolicy, ResolvedPaymentPolicy } from '../interfaces/policy.js'
-import { PaymentPolicyError } from './errors.js'
+import { InvalidConfigurationError } from './errors.js'
 import { immutableSnapshot } from './immutable.js'
 import { assertRequirement, resolvePolicy } from './policy.js'
 import { neverAborted } from './time.js'
@@ -75,10 +75,7 @@ function assertSamePayment(selected: PaymentRequirement, resolved: PaymentRequir
       (left, right) => left.toUpperCase() === right.toUpperCase(),
     ) ||
     !sameOptional(selected.decimals, resolved.decimals, (left, right) => left === right)
-  if (changed)
-    throw new PaymentPolicyError('Funder resolution changed the selected payment', {
-      code: 'INVALID_CONFIGURATION',
-    })
+  if (changed) throw new InvalidConfigurationError('Funder resolution changed the selected payment')
 }
 
 /** A value the payment did not specify may be filled in; a specified one must be preserved. */
@@ -100,9 +97,7 @@ export async function fundPayment<context = never>(
   context: Partial<PaymentContext> = {},
 ): Promise<PaymentPreparation<context> | undefined> {
   if (!plans.has(paymentPlan))
-    throw new PaymentPolicyError('Payment plans must come from planPayment', {
-      code: 'INVALID_CONFIGURATION',
-    })
+    throw new InvalidConfigurationError('Payment plans must come from planPayment')
   const operationId = context.operationId ?? crypto.randomUUID()
   assertOperationId(operationId)
   if (context.payer !== undefined) assertPayer(context.payer)
@@ -121,9 +116,7 @@ async function fund<context>(
   signal.throwIfAborted()
   if (!funder) return undefined
   if (policy.maxFundingSpend && !funder.enforcesFundingSpend)
-    throw new PaymentPolicyError('Funder does not enforce maxFundingSpend', {
-      code: 'INVALID_CONFIGURATION',
-    })
+    throw new InvalidConfigurationError('Funder does not enforce maxFundingSpend')
   const prepared = await funder.prepare(
     requirement,
     Object.freeze({ operationId, policy, signal, ...(payer === undefined ? {} : { payer }) }),

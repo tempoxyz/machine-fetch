@@ -216,30 +216,40 @@ node retry.js
 
 ### Typed errors
 
-Every error is a `MachineFetchError` with a stable `code`. Branch on the code or class, not the message. Funders must raise `RECOVERY_REQUIRED` whenever funds may have moved, so every other code means nothing left the wallet.
+Every failure has its own class, in the style of viem and Mppx. Each carries a stable `code`, a one-line `shortMessage`, a `hint` with the next step, and `walk()` to search its `cause` chain. Funders must raise `FundingRecoveryError` whenever funds may have moved, so every other error means nothing left the wallet.
 
-| Code | Class | Funds | Next step |
+| Class | Code | Funds | Next step |
 | --- | --- | --- | --- |
-| `LIMIT_EXCEEDED` | `PaymentPolicyError` | untouched | Raise `maxPayment`, or skip the request |
-| `INVALID_PAYMENT` | `PaymentPolicyError` | untouched | The server sent a malformed challenge |
-| `NO_ROUTE` | `NoRouteError` | untouched | Add a funder or route for the payment token |
-| `INSUFFICIENT_FUNDS` | `InsufficientFundsError` | untouched | Top up one of the funder's input tokens |
-| `FUNDING_FAILED` | `FundingError` | untouched | Retry under the same operation ID |
-| `RECOVERY_REQUIRED` | `FundingRecoveryError` | may have moved | Reconcile `error.operationId` before retrying |
-| `STORE_FAILED` | `OperationStoreError` | unknown | Fix the store, then retry under the same operation ID |
-| `INVALID_CONFIGURATION` | any | untouched | Fix the options or API usage |
-| `DISPOSED` | `MachineFetchError` | untouched | Create a new client |
+| `LimitExceededError` | `LIMIT_EXCEEDED` | untouched | Raise `maxPayment`, or skip the request |
+| `InvalidPaymentError` | `INVALID_PAYMENT` | untouched | The server sent a challenge that cannot be evaluated |
+| `NoRouteError` | `NO_ROUTE` | untouched | Add a funder or route for the payment token |
+| `InsufficientFundsError` | `INSUFFICIENT_FUNDS` | untouched | Top up one of the funder's input tokens |
+| `FundingError` | `FUNDING_FAILED` | untouched | Retry under the same operation ID |
+| `FundingRecoveryError` | `RECOVERY_REQUIRED` | may have moved | Reconcile `error.operationId` before retrying |
+| `OperationStoreError` | `STORE_FAILED` | unknown | Fix the store, then retry under the same operation ID |
+| `InvalidConfigurationError` | `INVALID_CONFIGURATION` | untouched | Fix the options or API usage |
+| `DisposedError` | `DISPOSED` | untouched | Create a new client |
+
+`LimitExceededError` and `InvalidPaymentError` share the `PaymentPolicyError` base; the funding errors share `FundingError`.
 
 ```ts
-import { FundingRecoveryError, MachineFetchError } from 'machine-fetch'
+import { FundingRecoveryError, LimitExceededError } from 'machine-fetch'
 
 try {
   await fetchPaid.withOperation(operationId)(url)
 } catch (error) {
   if (error instanceof FundingRecoveryError) await reconcile(error.operationId)
-  else if (error instanceof MachineFetchError && error.code === 'LIMIT_EXCEEDED') skip()
+  else if (error instanceof LimitExceededError) skip(error.shortMessage)
   else throw error
 }
+```
+
+```sh
+node pay.js https://api.example.com/expensive
+# → LimitExceededError: Payment exceeds maxPayment
+# →
+# → Hint: Raise `maxPayment`, or skip the request.
+# → Docs: https://github.com/tempoxyz/machine-fetch#typed-errors
 ```
 
 ## Examples

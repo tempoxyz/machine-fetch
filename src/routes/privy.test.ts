@@ -2,7 +2,12 @@ import fc from 'fast-check'
 import type { Address } from 'viem'
 import { defineToken } from 'viem/tokens'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { FundingError, FundingRecoveryError, NoRouteError } from '../core/errors.js'
+import {
+  FundingError,
+  FundingRecoveryError,
+  InvalidConfigurationError,
+  NoRouteError,
+} from '../core/errors.js'
 import { crossChainFunder } from '../funders/cross-chain.js'
 import { evmFunder } from '../funders/evm.js'
 import type {
@@ -49,8 +54,8 @@ const invalidAction = 'Invalid Privy wallet action'
 const deadlineExpired = 'Privy swap deadline expired before execution'
 const operationId = 'attempt-1'
 
-function invalidConfiguration(message: string): FundingError {
-  return new FundingError(message, { code: 'INVALID_CONFIGURATION' })
+function invalidConfiguration(message: string): InvalidConfigurationError {
+  return new InvalidConfigurationError(message)
 }
 
 /** Funds may have moved for the attempt; `reference` is set once Privy returned a valid action. */

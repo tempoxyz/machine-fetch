@@ -5,7 +5,9 @@
 import {
   FundingError,
   type FundingRecoveryError,
+  type LimitExceededError,
   type MachineFetchErrorCode,
+  type MachineFetchErrorType,
   machineFetch,
   PaymentPolicyError,
 } from 'machine-fetch'
@@ -73,9 +75,22 @@ export const wrongPolicyCode: PaymentPolicyError['code'] = 'NO_ROUTE'
 export const recoveryCode: FundingRecoveryError['code'] = 'RECOVERY_REQUIRED'
 // @ts-expect-error codes are not free-form strings
 export const unknownCode: MachineFetchErrorCode = 'TIMEOUT'
-// @ts-expect-error a policy error states why it rejected
+export const limitCode: LimitExceededError['code'] = 'LIMIT_EXCEEDED'
+// @ts-expect-error each failure has its own class and code
+export const wrongLimitCode: LimitExceededError['code'] = 'INVALID_PAYMENT'
+// @ts-expect-error a policy error is abstract; throw LimitExceededError or InvalidPaymentError
 export const uncoded = new PaymentPolicyError('rejected')
 export const funding = new FundingError('failed')
+// @ts-expect-error invalid options raise InvalidConfigurationError, not a funding error
+export const misconfigured = new FundingError('failed', { code: 'INVALID_CONFIGURATION' })
+
+// MachineFetchErrorType narrows by name to each class's own fields.
+export function reconcile(error: MachineFetchErrorType): string | undefined {
+  if (error.name === 'FundingRecoveryError') return error.operationId
+  // @ts-expect-error only FundingRecoveryError carries an operation ID
+  if (error.name === 'LimitExceededError') return error.operationId
+  return undefined
+}
 
 // Every event carries its operation ID; narrowing by type exposes the event's own fields.
 export function describe(event: MachineFetchEvent): string {

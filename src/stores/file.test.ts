@@ -69,7 +69,7 @@ test('corruption and filesystem errors are not treated as absent state', async (
   fs.writeFileSync(join(path, record), '{broken')
   await expect(store.get(operation.id)).rejects.toMatchObject({
     name: 'OperationStoreError',
-    message: 'Invalid operation record',
+    shortMessage: 'Invalid operation record',
     cause: expect.any(SyntaxError),
   })
   expect(await store.claim(operation)).toBe(false)
@@ -101,7 +101,7 @@ test.each(['write', 'sync', 'link'] as const)(
     if (stage === 'link') vi.mocked(promises.link).mockImplementationOnce(fail)
     await expect(store.claim(operation)).rejects.toMatchObject({
       name: 'OperationStoreError',
-      message: 'Operation store failed',
+      shortMessage: 'Operation store failed',
       cause: error,
     })
     expect(await store.get(operation.id)).toBeUndefined()

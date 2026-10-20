@@ -2,7 +2,12 @@ import { Challenge, Credential, Method, z } from 'mppx'
 import { Mppx } from 'mppx/client'
 import { Types as X402 } from 'mppx/x402'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
-import { FundingRecoveryError, MachineFetchError, PaymentPolicyError } from '../core/errors.js'
+import {
+  FundingRecoveryError,
+  InvalidConfigurationError,
+  InvalidPaymentError,
+  LimitExceededError,
+} from '../core/errors.js'
 import { availableReceipt } from '../core/receipt.js'
 import { neverAborted } from '../core/time.js'
 import type { FundContext } from '../interfaces/funder.js'
@@ -27,13 +32,13 @@ const paymentMethod = Method.toClient(testMethod, {
 
 const funded = { context: { source: 'funded' } }
 
-const invalidAmount = new PaymentPolicyError(
+const invalidAmount = new InvalidPaymentError(
   'Payment amount must be a canonical non-negative integer string',
-  { code: 'INVALID_PAYMENT' },
+  {},
 )
-const nonCanonicalNetwork = new PaymentPolicyError(
+const nonCanonicalNetwork = new InvalidPaymentError(
   'Payment network must be a canonical eip155:<chainId>',
-  { code: 'INVALID_PAYMENT' },
+  {},
 )
 
 function challenge(overrides: Partial<Challenge.Challenge> = {}) {
@@ -209,7 +214,7 @@ describe('fromMppx', () => {
     })
 
     await expect(fetch('https://api.example.com/?amount=100')).rejects.toStrictEqual(
-      new PaymentPolicyError('Payment exceeds maxPayment', { code: 'LIMIT_EXCEEDED' }),
+      new LimitExceededError('Payment exceeds maxPayment'),
     )
     expect(createCredential).not.toHaveBeenCalled()
     expect(raw).toHaveBeenCalledOnce()
@@ -323,7 +328,7 @@ describe('fromMppx', () => {
   test.each([
     {
       name: 'policy rejection',
-      failure: new PaymentPolicyError('blocked', { code: 'LIMIT_EXCEEDED' }),
+      failure: new LimitExceededError('blocked'),
     },
     { name: 'funding recovery', failure: new FundingRecoveryError('operation-1') },
   ])('preserves the identity of a $name', async ({ failure }) => {
@@ -456,9 +461,7 @@ describe('mppxExtension', () => {
         operationId,
       }),
     ).rejects.toStrictEqual(
-      new MachineFetchError('Operation ID must be a non-empty string', {
-        code: 'INVALID_CONFIGURATION',
-      }),
+      new InvalidConfigurationError('Operation ID must be a non-empty string'),
     )
     expect(prepare).not.toHaveBeenCalled()
   })
@@ -522,18 +525,14 @@ describe('mppxExtension', () => {
         payer: '0x0000000000000000000000000000000000000004',
       }),
     ).rejects.toStrictEqual(
-      new MachineFetchError('Payment payer differs from the configured payer', {
-        code: 'INVALID_CONFIGURATION',
-      }),
+      new InvalidConfigurationError('Payment payer differs from the configured payer'),
     )
     expect(prepare).not.toHaveBeenCalled()
   })
 
   test('rejects an empty configured payer when the extension is created', () => {
     expect(() => mppxExtension({ payer: ' ' })).toThrow(
-      new MachineFetchError('Payer must be a non-empty string', {
-        code: 'INVALID_CONFIGURATION',
-      }),
+      new InvalidConfigurationError('Payer must be a non-empty string'),
     )
   })
 
@@ -545,11 +544,7 @@ describe('mppxExtension', () => {
         challenge: paymentChallenge,
         payer: ' ',
       }),
-    ).rejects.toStrictEqual(
-      new MachineFetchError('Payer must be a non-empty string', {
-        code: 'INVALID_CONFIGURATION',
-      }),
-    )
+    ).rejects.toStrictEqual(new InvalidConfigurationError('Payer must be a non-empty string'))
     expect(prepare).not.toHaveBeenCalled()
   })
 
@@ -666,11 +661,9 @@ describe('mppxExtension', () => {
     await expect(
       cliExtension.preparePayment({ challenge: paymentChallenge, credentialContext: current }),
     ).rejects.toStrictEqual(
-      new MachineFetchError(
+      new InvalidConfigurationError(
         'Cannot combine non-object Mppx credential contexts. Provide compose.',
-        {
-          code: 'INVALID_CONFIGURATION',
-        },
+        {},
       ),
     )
   })
@@ -684,9 +677,7 @@ describe('mppxExtension', () => {
 
     await expect(
       cliExtension.preparePayment({ challenge: paymentChallenge }),
-    ).rejects.toStrictEqual(
-      new PaymentPolicyError('Payment exceeds maxPayment', { code: 'LIMIT_EXCEEDED' }),
-    )
+    ).rejects.toStrictEqual(new LimitExceededError('Payment exceeds maxPayment'))
     expect(prepare).not.toHaveBeenCalled()
   })
 })
@@ -744,9 +735,7 @@ describe('mppxRequirement', () => {
     { name: 'array', chainId: [42431] },
     { name: 'null', chainId: null },
   ])('rejects a $name chain ID wherever it appears', ({ chainId }) => {
-    const expected = new PaymentPolicyError('Payment chain ID must be a positive safe integer', {
-      code: 'INVALID_PAYMENT',
-    })
+    const expected = new InvalidPaymentError('Payment chain ID must be a positive safe integer')
     expect(thrown(() => mppxRequirement(tempo({ methodDetails: { chainId } })))).toStrictEqual(
       expected,
     )
@@ -762,9 +751,7 @@ describe('mppxRequirement', () => {
     { name: 'two chain IDs', request: { chainId: 1, methodDetails: { chainId: 8453 } } },
   ])('rejects $name that disagree', ({ request }) => {
     expect(thrown(() => mppxRequirement(tempo(request)))).toStrictEqual(
-      new PaymentPolicyError('Mppx payment challenge names conflicting networks', {
-        code: 'INVALID_PAYMENT',
-      }),
+      new InvalidPaymentError('Mppx payment challenge names conflicting networks'),
     )
   })
 
@@ -793,7 +780,7 @@ describe('mppxRequirement', () => {
     { name: 'mistyped', request: { amount: '1', currency: 1, asset: 2 } },
   ])('rejects a $name asset', ({ request }) => {
     expect(thrown(() => mppxRequirement(challenge({ request })))).toStrictEqual(
-      new PaymentPolicyError('Mppx payment challenge has no asset', { code: 'INVALID_PAYMENT' }),
+      new InvalidPaymentError('Mppx payment challenge has no asset'),
     )
   })
 
@@ -948,8 +935,7 @@ describe('mppxRequirement', () => {
     ])('rejects $name through the Mppx schema', ({ request }) => {
       const error = thrown(() => mppxRequirement(x402(request)))
       expect(error).toStrictEqual(
-        new PaymentPolicyError('Invalid Mppx x402 payment challenge', {
-          code: 'INVALID_PAYMENT',
+        new InvalidPaymentError('Invalid Mppx x402 payment challenge', {
           cause: X402.PaymentRequirementsSchema.safeParse(x402(request).request).error,
         }),
       )

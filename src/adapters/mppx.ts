@@ -1,7 +1,7 @@
 import type { Challenge } from 'mppx'
 import { Mppx, type Transport } from 'mppx/client'
 import { Types as X402 } from 'mppx/x402'
-import { MachineFetchError } from '../core/errors.js'
+import { InvalidConfigurationError } from '../core/errors.js'
 import { immutableSnapshot } from '../core/immutable.js'
 import { machineFetch } from '../core/machine-fetch.js'
 import { createBeforePayment } from '../core/prepare.js'
@@ -142,9 +142,9 @@ export function mppxExtension(options: MppxExtensionOptions = {}): MppxExtension
     if (prepared === undefined) return current
     if (compose) return compose(current, prepared)
     if (isRecord(current) && isRecord(prepared)) return Object.freeze({ ...current, ...prepared })
-    throw new MachineFetchError(
+    throw new InvalidConfigurationError(
       'Cannot combine non-object Mppx credential contexts. Provide compose.',
-      { code: 'INVALID_CONFIGURATION' },
+      {},
     )
   }
   return Object.freeze({
@@ -158,9 +158,7 @@ export function mppxExtension(options: MppxExtensionOptions = {}): MppxExtension
       assertOperationId(operationId)
       if (requestPayer !== undefined) assertPayer(requestPayer)
       if (configuredPayer !== undefined && !isPayer(requestPayer, configuredPayer))
-        throw new MachineFetchError('Payment payer differs from the configured payer', {
-          code: 'INVALID_CONFIGURATION',
-        })
+        throw new InvalidConfigurationError('Payment payer differs from the configured payer')
       const payer = requestPayer ?? configuredPayer
       const prepared = await beforePayment(
         mppxRequirement(challenge),

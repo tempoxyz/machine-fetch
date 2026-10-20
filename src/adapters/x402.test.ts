@@ -2,7 +2,13 @@ import { type PaymentCreationContext, x402Client } from '@x402/core/client'
 import { encodePaymentRequiredHeader } from '@x402/core/http'
 import type { PaymentRequired, PaymentRequirements, SchemeNetworkClient } from '@x402/core/types'
 import { describe, expect, test, vi } from 'vitest'
-import { FundingRecoveryError, MachineFetchError, PaymentPolicyError } from '../core/errors.js'
+import {
+  DisposedError,
+  FundingRecoveryError,
+  InvalidConfigurationError,
+  InvalidPaymentError,
+  LimitExceededError,
+} from '../core/errors.js'
 import { neverAborted } from '../core/time.js'
 import type { Funder } from '../interfaces/funder.js'
 import type { BeforePayment, PaymentContext } from '../interfaces/payment.js'
@@ -25,16 +31,14 @@ const creation = {
   selectedRequirements: selected,
 } as unknown as PaymentCreationContext
 
-const disposed = new MachineFetchError('x402 payment client binding was disposed', {
-  code: 'DISPOSED',
-})
-const unmanaged = new MachineFetchError(
+const disposed = new DisposedError('x402 payment client binding was disposed')
+const unmanaged = new InvalidConfigurationError(
   'A bound x402 client creates payments only through its fetch',
-  { code: 'INVALID_CONFIGURATION' },
+  {},
 )
-const alreadyBound = new MachineFetchError('This x402 client is already bound to machine-fetch', {
-  code: 'INVALID_CONFIGURATION',
-})
+const alreadyBound = new InvalidConfigurationError(
+  'This x402 client is already bound to machine-fetch',
+)
 
 const free: BeforePayment = async () => undefined
 
@@ -132,13 +136,13 @@ describe('x402Requirement', () => {
     expect(x402Requirement({ ...creation, selectedRequirements })).toMatchObject(field)
   })
 
-  const invalidAmount = new PaymentPolicyError(
+  const invalidAmount = new InvalidPaymentError(
     'Payment amount must be a canonical non-negative integer string',
-    { code: 'INVALID_PAYMENT' },
+    {},
   )
-  const nonCanonicalNetwork = new PaymentPolicyError(
+  const nonCanonicalNetwork = new InvalidPaymentError(
     'Payment network must be a canonical eip155:<chainId>',
-    { code: 'INVALID_PAYMENT' },
+    {},
   )
   test.each([
     { name: 'leading-zero amount', overrides: { amount: '01000' }, error: invalidAmount },
@@ -172,11 +176,7 @@ test.each([
       ...creation,
       paymentRequired: { ...creation.paymentRequired, ...paymentRequired } as never,
     }),
-  ).toThrow(
-    new PaymentPolicyError('Only x402 version 2 payment challenges are supported', {
-      code: 'INVALID_PAYMENT',
-    }),
-  )
+  ).toThrow(new InvalidPaymentError('Only x402 version 2 payment challenges are supported'))
 })
 
 describe('fromX402', () => {
@@ -434,9 +434,7 @@ describe('fromX402', () => {
     await expect(
       bound.fetch('https://api.example.com', undefined, context('context')),
     ).rejects.toStrictEqual(
-      new MachineFetchError('x402 funders cannot provide credential context', {
-        code: 'INVALID_CONFIGURATION',
-      }),
+      new InvalidConfigurationError('x402 funders cannot provide credential context'),
     )
     expect(sign).not.toHaveBeenCalled()
     expect(paidRetries(transport)).toBe(0)
@@ -666,10 +664,7 @@ describe('x402 binding lifecycle', () => {
 
 describe('x402 structured preparation failures', () => {
   test('preserves concurrent error identities without invoking recovery or signing', async () => {
-    const failures = [
-      new PaymentPolicyError('blocked', { code: 'LIMIT_EXCEEDED' }),
-      new FundingRecoveryError('operation-2'),
-    ]
+    const failures = [new LimitExceededError('blocked'), new FundingRecoveryError('operation-2')]
     const sign = vi.fn<SchemeNetworkClient['createPaymentPayload']>()
     const recover = vi.fn(async () => undefined)
     const { client } = signingClient(exactScheme(sign))

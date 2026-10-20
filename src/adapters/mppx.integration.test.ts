@@ -9,7 +9,7 @@ import { usdc } from 'viem/tokens'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { tempoOusdToBaseUsdc } from '../../examples/tempo-base-relay.js'
 import { fundingState } from '../../test/fixtures/cross-chain.js'
-import { PaymentPolicyError } from '../core/errors.js'
+import { LimitExceededError } from '../core/errors.js'
 import type { CrossChainRequest } from '../interfaces/evm.js'
 import { tempoOusdAccount } from '../presets.js'
 import { mppxFetch } from './mppx.js'
@@ -119,7 +119,7 @@ describe('Mppx live HTTP integration', () => {
     })
 
     await expect(fetch(`${origin}/weather`)).rejects.toStrictEqual(
-      new PaymentPolicyError('Payment exceeds maxPayment', { code: 'LIMIT_EXCEEDED' }),
+      new LimitExceededError('Payment exceeds maxPayment'),
     )
     expect(requests).toBe(1)
   })

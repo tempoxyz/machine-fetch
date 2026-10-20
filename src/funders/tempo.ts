@@ -1,7 +1,7 @@
 import { type Address, getAddress } from 'viem'
 import { tempo } from 'viem/chains'
 import { pathusd, usdce } from 'viem/tokens'
-import { FundingError } from '../core/errors.js'
+import { InvalidConfigurationError } from '../core/errors.js'
 import { assetKey, isEvmAddress } from '../core/validate.js'
 import type { Funder } from '../interfaces/funder.js'
 
@@ -61,7 +61,7 @@ export type TempoDexFunderOptions = Readonly<{
 export function tempoDexFunder(options: TempoDexFunderOptions = {}): Funder<TempoDexContext> {
   const chainId = options.chainId ?? tempo.id
   if (!Number.isSafeInteger(chainId) || chainId <= 0)
-    throw configuration('Tempo chain ID must be a positive safe integer')
+    throw new InvalidConfigurationError('Tempo chain ID must be a positive safe integer')
   const inputs = tokens(options.preferredInputs)
   const outputs = tokens(options.outputs)
   const network = `eip155:${chainId}`
@@ -126,12 +126,9 @@ function tokens(configured: TempoDexFunderOptions['outputs']): readonly TempoTok
 function token(configured: Address | TempoToken): TempoToken {
   const { address, currency } =
     typeof configured === 'string' ? { address: configured, currency: 'USD' } : configured
-  if (!isEvmAddress(address)) throw configuration('Tempo token address must be an EVM address')
+  if (!isEvmAddress(address))
+    throw new InvalidConfigurationError('Tempo token address must be an EVM address')
   if (typeof currency !== 'string' || !currency.trim())
-    throw configuration('Tempo token currency must be a non-empty string')
+    throw new InvalidConfigurationError('Tempo token currency must be a non-empty string')
   return Object.freeze({ address: getAddress(address), currency: currency.toUpperCase() })
-}
-
-function configuration(message: string): FundingError {
-  return new FundingError(message, { code: 'INVALID_CONFIGURATION' })
 }

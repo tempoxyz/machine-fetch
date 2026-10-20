@@ -1,7 +1,7 @@
 # Swap with spending limits
 
 The [swap-and-pay client](../swap-and-pay/client.ts) pays with a $0.25 limit and 0.5% slippage.
-This scenario sends it a $1 challenge, which is rejected with `PaymentPolicyError` before any swap
+This scenario sends it a $1 challenge, which is rejected with `LimitExceededError` before any swap
 or signature, and verifies that balances are unchanged.
 
 ```bash

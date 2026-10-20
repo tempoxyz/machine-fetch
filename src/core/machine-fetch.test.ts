@@ -7,16 +7,14 @@ import type {
   PaymentContext,
   PaymentRequirement,
 } from '../interfaces/payment.js'
-import { MachineFetchError, PaymentPolicyError } from './errors.js'
+import { DisposedError, InvalidConfigurationError, LimitExceededError } from './errors.js'
 import { requestSignal } from './machine-fetch.js'
 import { neverAborted } from './time.js'
 
 const url = 'https://api.example.com/data'
 const uuid = /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/
-const disposed = new MachineFetchError('machine-fetch wrapper was disposed', { code: 'DISPOSED' })
-const invalidAttempt = new MachineFetchError('Operation ID must be a non-empty string', {
-  code: 'INVALID_CONFIGURATION',
-})
+const disposed = new DisposedError('machine-fetch wrapper was disposed')
+const invalidAttempt = new InvalidConfigurationError('Operation ID must be a non-empty string')
 
 const requirement: PaymentRequirement = {
   protocol: 'x402',
@@ -105,7 +103,7 @@ describe('machineFetch', () => {
     })
 
     await expect(fetcher(url)).rejects.toStrictEqual(
-      new PaymentPolicyError('Payment exceeds maxPayment', { code: 'LIMIT_EXCEEDED' }),
+      new LimitExceededError('Payment exceeds maxPayment'),
     )
     expect(raw).not.toHaveBeenCalled()
   })
@@ -115,9 +113,7 @@ describe('machineFetch', () => {
     const bind = vi.spyOn(client, 'bind')
 
     expect(thrown(() => machineFetch({ client, policy: { deadlineSeconds: 0 } }))).toStrictEqual(
-      new PaymentPolicyError('deadlineSeconds must be an integer from 1 to 86400', {
-        code: 'INVALID_CONFIGURATION',
-      }),
+      new InvalidConfigurationError('deadlineSeconds must be an integer from 1 to 86400'),
     )
     expect(bind).not.toHaveBeenCalled()
   })
@@ -182,7 +178,7 @@ describe('machineFetch', () => {
     const bind = vi.spyOn(client, 'bind')
 
     expect(thrown(() => machineFetch({ client, payer: payer as string }))).toStrictEqual(
-      new MachineFetchError('Payer must be a non-empty string', { code: 'INVALID_CONFIGURATION' }),
+      new InvalidConfigurationError('Payer must be a non-empty string'),
     )
     expect(bind).not.toHaveBeenCalled()
   })

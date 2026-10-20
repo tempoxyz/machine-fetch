@@ -1,7 +1,7 @@
 import { type Address, getAddress } from 'viem'
 import { base, tempo } from 'viem/chains'
 import { defineToken, ousd, type Token, usdc } from 'viem/tokens'
-import { FundingError } from './core/errors.js'
+import { InvalidConfigurationError } from './core/errors.js'
 import { isEvmAddress } from './core/validate.js'
 import type { EvmTokenAccount } from './interfaces/cross-chain.js'
 
@@ -65,7 +65,6 @@ function frozenToken(token: Token): Token {
 }
 
 function ownerAddress(owner: Address): Address {
-  if (!isEvmAddress(owner))
-    throw new FundingError('Owner must be an EVM address', { code: 'INVALID_CONFIGURATION' })
+  if (!isEvmAddress(owner)) throw new InvalidConfigurationError('Owner must be an EVM address')
   return getAddress(owner)
 }

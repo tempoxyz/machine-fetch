@@ -6,7 +6,7 @@ Behavior is specified in [SPEC.md](../SPEC.md); guides are in [INTEGRATIONS.md](
 
 | Entry point | Exports |
 | --- | --- |
-| [`machine-fetch`](#machine-fetch) | 13 |
+| [`machine-fetch`](#machine-fetch) | 28 |
 | [`machine-fetch/adapters/mppx`](#machine-fetchadaptersmppx) | 10 |
 | [`machine-fetch/adapters/x402`](#machine-fetchadaptersx402) | 5 |
 | [`machine-fetch/funders/cross-chain`](#machine-fetchfunderscross-chain) | 1 |
@@ -50,9 +50,27 @@ export declare function planPayment<context = never>(initial: PaymentRequirement
 }>): Promise<PaymentPlan<context>>;
 ```
 
+### `class DisposedError`
+
+A disposed payment wrapper or x402 binding was called.
+
+```ts
+export declare class DisposedError extends MachineFetchError
+```
+
+### `DisposedErrorType`
+
+[`DisposedError`](#disposederror) narrowed by `name`.
+
+```ts
+export type DisposedErrorType = DisposedError & {
+    name: 'DisposedError';
+};
+```
+
 ### `class FundingError`
 
-A funder could not prepare the required asset. `code` defaults to FUNDING_FAILED.
+A funder could not prepare the required asset, and no funds moved. Custom funders throw it directly; `code` is FUNDING_FAILED unless a subclass sets it.
 
 ```ts
 export declare class FundingError extends MachineFetchError
@@ -63,7 +81,18 @@ export declare class FundingError extends MachineFetchError
 Codes raised by [`FundingError`](#fundingerror) and its subclasses.
 
 ```ts
-export type FundingErrorCode = 'INVALID_CONFIGURATION' | 'FUNDING_FAILED' | 'NO_ROUTE' | 'INSUFFICIENT_FUNDS' | 'RECOVERY_REQUIRED';
+export type FundingErrorCode = 'FUNDING_FAILED' | 'NO_ROUTE' | 'INSUFFICIENT_FUNDS' | 'RECOVERY_REQUIRED';
+```
+
+### `FundingErrorType`
+
+[`FundingError`](#fundingerror) narrowed by `name`; `code` is FUNDING_FAILED.
+
+```ts
+export type FundingErrorType = FundingError & {
+    name: 'FundingError';
+    code: 'FUNDING_FAILED';
+};
 ```
 
 ### `class FundingRecoveryError`
@@ -74,6 +103,16 @@ Funding may have moved assets; reconcile `operationId` before retrying under a n
 export declare class FundingRecoveryError extends FundingError
 ```
 
+### `FundingRecoveryErrorType`
+
+[`FundingRecoveryError`](#fundingrecoveryerror) narrowed by `name`.
+
+```ts
+export type FundingRecoveryErrorType = FundingRecoveryError & {
+    name: 'FundingRecoveryError';
+};
+```
+
 ### `class InsufficientFundsError`
 
 The configured account does not have enough spendable balance.
@@ -82,9 +121,73 @@ The configured account does not have enough spendable balance.
 export declare class InsufficientFundsError extends FundingError
 ```
 
+### `InsufficientFundsErrorType`
+
+[`InsufficientFundsError`](#insufficientfundserror) narrowed by `name`.
+
+```ts
+export type InsufficientFundsErrorType = InsufficientFundsError & {
+    name: 'InsufficientFundsError';
+};
+```
+
+### `class InvalidConfigurationError`
+
+Options are invalid, or an API is misused. Raised before any funds move.
+
+```ts
+export declare class InvalidConfigurationError extends MachineFetchError
+```
+
+### `InvalidConfigurationErrorType`
+
+[`InvalidConfigurationError`](#invalidconfigurationerror) narrowed by `name`.
+
+```ts
+export type InvalidConfigurationErrorType = InvalidConfigurationError & {
+    name: 'InvalidConfigurationError';
+};
+```
+
+### `class InvalidPaymentError`
+
+The payment challenge is malformed, or a `Money` limit has no token metadata to compare.
+
+```ts
+export declare class InvalidPaymentError extends PaymentPolicyError
+```
+
+### `InvalidPaymentErrorType`
+
+[`InvalidPaymentError`](#invalidpaymenterror) narrowed by `name`.
+
+```ts
+export type InvalidPaymentErrorType = InvalidPaymentError & {
+    name: 'InvalidPaymentError';
+};
+```
+
+### `class LimitExceededError`
+
+The payment exceeds `maxPayment`, or its asset has no `maxPayment` entry.
+
+```ts
+export declare class LimitExceededError extends PaymentPolicyError
+```
+
+### `LimitExceededErrorType`
+
+[`LimitExceededError`](#limitexceedederror) narrowed by `name`.
+
+```ts
+export type LimitExceededErrorType = LimitExceededError & {
+    name: 'LimitExceededError';
+};
+```
+
 ### `class MachineFetchError`
 
-Base error for machine-fetch failures; branch on `code`, not on the message.
+Base error for machine-fetch failures. Narrow on the class, on `name`, or on `code`, never on the message. `shortMessage` is the one-line summary; `message` adds context, a hint, and a link to the error reference.
 
 ```ts
 export declare class MachineFetchError extends Error
@@ -98,7 +201,7 @@ Stable, machine-readable failure reasons; messages are for people and may change
 export type MachineFetchErrorCode = 
 /** The payment wrapper was disposed. */
 'DISPOSED'
-/** Policy, funder, route, or store options are invalid. */
+/** Policy, funder, route, store, or adapter options are invalid, or an API is misused. */
  | 'INVALID_CONFIGURATION'
 /** The payment challenge is malformed or lacks metadata that policy needs. */
  | 'INVALID_PAYMENT'
@@ -116,12 +219,45 @@ export type MachineFetchErrorCode =
  | 'STORE_FAILED';
 ```
 
+### `MachineFetchErrorOptions`
+
+Options shared by every machine-fetch error.
+
+```ts
+export type MachineFetchErrorOptions = Readonly<{
+    /** The underlying failure. Its message is not copied into this error's message. */
+    cause?: unknown;
+    /** Bounded, safe diagnostic detail appended to the message. */
+    details?: string;
+    /** Extra context lines rendered between the summary and the hint. */
+    metaMessages?: readonly string[];
+}>;
+```
+
+### `MachineFetchErrorType`
+
+Every error machine-fetch raises, discriminated by `name` (or `code`). A paid request can also reject with upstream errors from Fetch, the protocol client, or a funder, so keep a default branch.
+
+```ts
+export type MachineFetchErrorType = DisposedErrorType | InvalidConfigurationErrorType | InvalidPaymentErrorType | LimitExceededErrorType | FundingErrorType | NoRouteErrorType | InsufficientFundsErrorType | FundingRecoveryErrorType | OperationStoreErrorType;
+```
+
 ### `class NoRouteError`
 
 No trusted route could acquire the required asset; `cause` preserves quote failures.
 
 ```ts
 export declare class NoRouteError extends FundingError
+```
+
+### `NoRouteErrorType`
+
+[`NoRouteError`](#norouteerror) narrowed by `name`.
+
+```ts
+export type NoRouteErrorType = NoRouteError & {
+    name: 'NoRouteError';
+};
 ```
 
 ### `class OperationStoreError`
@@ -132,12 +268,22 @@ An operation store rejected a read or write; never treat this as an absent opera
 export declare class OperationStoreError extends MachineFetchError
 ```
 
-### `class PaymentPolicyError`
+### `OperationStoreErrorType`
 
-A payment or configuration was rejected by local safety policy before any funds moved.
+[`OperationStoreError`](#operationstoreerror) narrowed by `name`.
 
 ```ts
-export declare class PaymentPolicyError extends MachineFetchError
+export type OperationStoreErrorType = OperationStoreError & {
+    name: 'OperationStoreError';
+};
+```
+
+### `class PaymentPolicyError`
+
+A payment was rejected by local safety policy before anything was signed or any funds moved.
+
+```ts
+export declare abstract class PaymentPolicyError extends MachineFetchError
 ```
 
 ### `PolicyErrorCode`
@@ -145,7 +291,7 @@ export declare class PaymentPolicyError extends MachineFetchError
 Codes raised by [`PaymentPolicyError`](#paymentpolicyerror).
 
 ```ts
-export type PolicyErrorCode = 'INVALID_CONFIGURATION' | 'INVALID_PAYMENT' | 'LIMIT_EXCEEDED';
+export type PolicyErrorCode = 'INVALID_PAYMENT' | 'LIMIT_EXCEEDED';
 ```
 
 ## `machine-fetch/adapters/mppx`

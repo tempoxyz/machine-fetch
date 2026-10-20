@@ -2,7 +2,7 @@ import fc from 'fast-check'
 import type { Address } from 'viem'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { fundingState } from '../../test/fixtures/cross-chain.js'
-import { FundingError, NoRouteError, PaymentPolicyError } from '../core/errors.js'
+import { FundingError, InvalidConfigurationError, NoRouteError } from '../core/errors.js'
 import { resolvePolicy } from '../core/policy.js'
 import { acquiredReceipt, availableReceipt } from '../core/receipt.js'
 import type {
@@ -47,8 +47,7 @@ const capped = resolvePolicy({
 })
 const noRoute = new NoRouteError('No trusted cross-chain route can fund the payment')
 
-const configuration = (message: string) =>
-  new FundingError(message, { code: 'INVALID_CONFIGURATION' })
+const configuration = (message: string) => new InvalidConfigurationError(message)
 const thrown = (work: () => unknown) => {
   try {
     work()
@@ -1079,17 +1078,13 @@ describe('explicit balance replenishment', () => {
       (policy, index) => ({
         name: `payment ceiling ${index}`,
         options: { policy: policy as PaymentPolicy },
-        error: new PaymentPolicyError('ensureBalance policy cannot include maxPayment', {
-          code: 'INVALID_CONFIGURATION',
-        }),
+        error: new InvalidConfigurationError('ensureBalance policy cannot include maxPayment'),
       }),
     ),
     {
       name: 'an invalid funding policy',
       options: { policy: { deadlineSeconds: 0 } },
-      error: new PaymentPolicyError('deadlineSeconds must be an integer from 1 to 86400', {
-        code: 'INVALID_CONFIGURATION',
-      }),
+      error: new InvalidConfigurationError('deadlineSeconds must be an integer from 1 to 86400'),
     },
   ])('rejects $name before any funding work', async ({ options, error }) => {
     const f = setup()
