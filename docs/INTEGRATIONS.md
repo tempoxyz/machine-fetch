@@ -40,13 +40,13 @@ the x402 client can be wrapped again. While wrapped, create x402 payments only t
 ## Tempo Mppx with one slippage policy
 
 ```ts
-import { MppxFetch } from 'machine-fetch/mppx'
+import { MachineFetch } from 'machine-fetch'
 import { TempoDexFunder } from 'machine-fetch/tempo'
 import { tempo } from 'mppx/client'
 import { tempo as tempoChain } from 'viem/chains'
 import { ousd } from 'viem/tokens'
 
-const fetchPaid = MppxFetch.create({
+const fetchPaid = MachineFetch.create({
   methods: [tempo.charge({ account })],
   funders: [TempoDexFunder.create({ preferredInputs: [ousd.addresses[tempoChain.id]] })],
   policy: {
@@ -65,7 +65,7 @@ because `TempoDexFunder.create` resolves trusted currency and decimals for its t
 resolve is rejected rather than compared using challenge metadata.
 
 `TempoDexFunder.create` returns Mppx credential context, so TypeScript rejects it in an x402 wrapper. For an
-existing Mppx client, use `MachineFetch.create({ client: MppxFetch.client(client, options), funders, policy })`.
+existing Mppx client, use `MachineFetch.from(MppxFetch.client(client, options), { funders, policy })`.
 Re-supply create-time settings in `options`; original event listeners are not transferred.
 
 [Complete signer setup](https://github.com/tempoxyz/machine-fetch/blob/main/examples/tempo-autoswap.ts).
@@ -181,7 +181,7 @@ Mppx themselves and pass `operationId` to `MppxFetch.extension().preparePayment`
 
 ## Inspect a payment before funding
 
-`MachineFetch.create` composes two exported steps. Call them directly to authorize a decision before any
+The paid Fetch function composes two exported steps. Call them directly to authorize a decision before any
 funds move:
 
 ```ts

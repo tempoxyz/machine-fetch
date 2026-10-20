@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest'
 import { fromMppx, mppxExtension, mppxFetch, mppxRequirement } from '../adapters/mppx.js'
 import { fromX402, x402Fetch, x402Requirement } from '../adapters/x402.js'
 import * as errors from '../core/errors.js'
-import { machineFetch } from '../core/machine-fetch.js'
+import { machineFetchFrom } from '../core/machine-fetch.js'
 import { fundPayment, planPayment } from '../core/prepare.js'
 import { crossChainFunder } from '../funders/cross-chain.js'
 import { evmFunder, evmRoute } from '../funders/evm.js'
@@ -48,7 +48,11 @@ const entries: readonly {
         InsufficientFundsError: errors.InsufficientFundsError,
         NoRouteError: errors.NoRouteError,
       },
-      MachineFetch: { DisposedError: errors.DisposedError, create: machineFetch },
+      MachineFetch: {
+        DisposedError: errors.DisposedError,
+        create: mppxFetch,
+        from: machineFetchFrom,
+      },
       Payment: { fund: fundPayment, plan: planPayment },
       Policy: {
         InvalidPaymentError: errors.InvalidPaymentError,
@@ -61,12 +65,7 @@ const entries: readonly {
     name: 'machine-fetch/mppx',
     entry: mppx,
     modules: {
-      MppxFetch: {
-        client: fromMppx,
-        create: mppxFetch,
-        extension: mppxExtension,
-        requirement: mppxRequirement,
-      },
+      MppxFetch: { client: fromMppx, extension: mppxExtension, requirement: mppxRequirement },
     },
   },
   {

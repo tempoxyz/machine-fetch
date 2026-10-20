@@ -1,4 +1,4 @@
-import { MppxFetch } from 'machine-fetch/mppx'
+import { MachineFetch } from 'machine-fetch'
 import { TempoDexFunder } from 'machine-fetch/tempo'
 import { tempo } from 'mppx/client'
 import type { Address, Chain, Client, PrivateKeyAccount, Transport } from 'viem'
@@ -10,7 +10,7 @@ export async function run(
   usdc: Address,
   url: string,
 ) {
-  const fetchPaid = MppxFetch.create({
+  const fetchPaid = MachineFetch.create({
     methods: [
       tempo.charge({
         account: wallet.account,

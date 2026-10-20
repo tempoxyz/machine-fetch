@@ -134,12 +134,6 @@
     },
     "@x402/fetch": {
       "optional": true
-    },
-    "mppx": {
-      "optional": true
-    },
-    "viem": {
-      "optional": true
     }
   },
   "devDependencies": {

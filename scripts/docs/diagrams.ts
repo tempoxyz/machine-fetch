@@ -383,10 +383,10 @@ const ARCHITECTURE: StaticSpec = {
   groups: [{ x: 214, y: 20, w: 432, h: 182, label: 'machine-fetch' }],
   boxes: [
     { id: 'app', x: 24, y: 52, w: 120, title: 'your app' },
-    { id: 'adapter', x: 238, y: 52, w: 160, title: 'MppxFetch.create' },
+    { id: 'adapter', x: 238, y: 52, w: 180, title: 'MachineFetch.create' },
     { id: 'api', x: 722, y: 52, w: 120, title: 'paid API' },
-    { id: 'policy', x: 238, y: 140, w: 160, title: 'policy' },
-    { id: 'funders', x: 486, y: 140, w: 136, title: 'funders' },
+    { id: 'policy', x: 238, y: 140, w: 180, title: 'policy' },
+    { id: 'funders', x: 506, y: 140, w: 120, title: 'funders' },
   ],
   edges: [
     { from: 'app', to: 'adapter', label: 'fetch()' },

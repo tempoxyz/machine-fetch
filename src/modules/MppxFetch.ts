@@ -1,5 +1,6 @@
 /**
- * Paid Fetch for Mppx, which pays both MPP and x402 challenges.
+ * Mppx integration beyond `MachineFetch.create`: adapt an existing Mppx client, extend the Mppx CLI,
+ * or normalize an Mppx challenge.
  * @module
  */
 import type { Challenge } from 'mppx'
@@ -10,12 +11,10 @@ import {
   type MppxClient,
   type MppxExtension,
   type MppxExtensionOptions,
-  type MppxFetchOptions,
   mppxExtension,
-  mppxFetch,
   mppxRequirement,
 } from '../adapters/mppx.js'
-import type { MachineFetch, PaymentClient, PaymentRequirement } from '../interfaces/payment.js'
+import type { PaymentClient, PaymentRequirement } from '../interfaces/payment.js'
 import type * as Errors from './Errors.js'
 
 export type {
@@ -25,38 +24,7 @@ export type {
 } from '../adapters/mppx.js'
 
 /**
- * Creates a paid Fetch function from Mppx methods plus machine-fetch funders and policy.
- *
- * @example
- * ```ts
- * import { MppxFetch } from 'machine-fetch/mppx'
- * import { tempo } from 'mppx/client'
- *
- * const fetchPaid = MppxFetch.create({
- *   methods: [tempo({ account })],
- *   policy: { maxPayment: { amount: '0.25', currency: 'USD' } },
- * })
- * ```
- */
-export const create: <
-  const methods extends Mppx.Methods,
-  const transport extends Transport.AnyTransport = Transport.Transport,
->(
-  options: create.Options<methods, transport>,
-) => MachineFetch = mppxFetch
-
-export declare namespace create {
-  /** Options for {@link create}: Mppx's own options, minus `onChallenge` and `polyfill`, plus machine-fetch's. */
-  type Options<
-    methods extends Mppx.Methods = Mppx.Methods,
-    transport extends Transport.AnyTransport = Transport.Transport,
-  > = MppxFetchOptions<methods, transport>
-  /** Errors {@link create} can throw while validating options. */
-  type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType
-}
-
-/**
- * Adapts an existing Mppx client into a payment client for `MachineFetch.create`, reusing its
+ * Adapts an existing Mppx client into a payment client for `MachineFetch.from`, reusing its
  * methods, transport, and raw fetch. Mppx does not expose its other create-time settings, so supply
  * them again in `options`.
  */

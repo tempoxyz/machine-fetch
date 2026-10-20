@@ -15,10 +15,10 @@ declare const contextFunder: Funder.Funder<{ autoSwap: false }>
 
 // Funders without credential context fit every client; context-returning funders need a client that
 // accepts their context.
-MachineFetch.create({ client: noContextClient, funders: [plainFunder] })
-MachineFetch.create({ client: anyContextClient, funders: [plainFunder, contextFunder] })
+MachineFetch.from(noContextClient, { funders: [plainFunder] })
+MachineFetch.from(anyContextClient, { funders: [plainFunder, contextFunder] })
 // @ts-expect-error a client without credential context cannot accept a context-returning funder
-MachineFetch.create({ client: noContextClient, funders: [contextFunder] })
+MachineFetch.from(noContextClient, { funders: [contextFunder] })
 
 export const prepared: Payment.Preparation = {}
 // @ts-expect-error preparations carry context only when the client accepts it
@@ -93,8 +93,7 @@ export function planFailure(error: Payment.plan.ErrorType): string {
 }
 
 // Optional fields accept an explicit undefined.
-MachineFetch.create({
-  client: noContextClient,
+MachineFetch.from(noContextClient, {
   funders: undefined,
   policy: { maxPayment: undefined, maxSlippageBps: undefined },
   payer: undefined,

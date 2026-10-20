@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert'
-import { MppxFetch } from 'machine-fetch/mppx'
+import { MachineFetch } from 'machine-fetch'
 import { MemoryStore } from 'machine-fetch/stores/memory'
 import { evm } from 'mppx/client'
 import { createClient, type Hex, http } from 'viem'
@@ -36,7 +36,7 @@ export async function run(options: ClientOptions): Promise<void> {
     relayPrivateKey: options.relayPrivateKey,
   })
   const events: string[] = []
-  const fetchPaid = MppxFetch.create({
+  const fetchPaid = MachineFetch.create({
     methods: [evm({ account, currencies: [evm.assets.baseSepolia.USDC] })],
     funders: [funder],
     onPaymentRequired(event) {

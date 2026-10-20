@@ -1,4 +1,4 @@
-import { MppxFetch } from 'machine-fetch/mppx'
+import { MachineFetch } from 'machine-fetch'
 import { TempoDexFunder } from 'machine-fetch/tempo'
 import { evm, tempo } from 'mppx/client'
 import { privateKeyToAccount } from 'viem/accounts'
@@ -9,7 +9,7 @@ const account = privateKeyToAccount(process.env.EVM_PRIVATE_KEY as `0x${string}`
 // Tempo MPP can spend OUSD via an atomic swap; x402 exact offers use the EVM method. The funder,
 // not method-level auto-swap, applies machine-fetch's slippage policy. Asset limits ($1 of each
 // six-decimal stablecoin) apply to every payment, including x402 offers that no funder resolves.
-const fetchPaid = MppxFetch.create({
+const fetchPaid = MachineFetch.create({
   methods: [tempo({ account }), evm({ account })],
   funders: [TempoDexFunder.create({ preferredInputs: [ousd.addresses[tempoChain.id]] })],
   policy: {

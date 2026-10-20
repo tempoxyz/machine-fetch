@@ -38,7 +38,7 @@ new export.
   Subpaths are flat: `machine-fetch/mppx`, not `machine-fetch/adapters/mppx`.
 - A module's main type shares its name: `Funder.Funder`, `MachineFetch.MachineFetch`.
 - Functions are `create` when they build something new and `from` when they adapt or validate an
-  input: `MppxFetch.create`, `X402Fetch.from`, `EvmRoute.from`. `client` adapts an existing
+  input: `MachineFetch.create`, `X402Fetch.from`, `EvmRoute.from`. `client` adapts an existing
   protocol client into a `Payment.Client`. A provider with several route kinds names each:
   `PrivyRoute.evm`, `PrivyRoute.crossChain`.
 - Attach types specific to one function as a namespace on it: `create.Options`, `create.ErrorType`.

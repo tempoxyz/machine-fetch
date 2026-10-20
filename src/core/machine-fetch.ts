@@ -1,8 +1,16 @@
-import type { MachineFetch, MachineFetchOptions } from '../interfaces/payment.js'
+import type { MachineFetch, MachineFetchOptions, PaymentClient } from '../interfaces/payment.js'
 import { DisposedError } from './errors.js'
 import { createBeforePayment } from './prepare.js'
 import { neverAborted } from './time.js'
 import { assertOperationId, assertPayer } from './validate.js'
+
+/** Creates a paid Fetch function from any protocol client; `client` overrides `options.client`. */
+export function machineFetchFrom<context = never>(
+  client: PaymentClient<context>,
+  options: Omit<MachineFetchOptions<context>, 'client'> = {},
+): MachineFetch {
+  return machineFetch({ ...options, client })
+}
 
 /** Creates a Fetch-compatible client that prepares funds before payment signing. */
 export function machineFetch<context = never>(options: MachineFetchOptions<context>): MachineFetch {

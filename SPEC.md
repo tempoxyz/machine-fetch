@@ -90,7 +90,7 @@ are package entry points.
 
 ```text
 machine-fetch                      MachineFetch, Payment, Policy, Funder, Errors
-machine-fetch/mppx                 MppxFetch: Mppx paid Fetch, payment client, and CLI extension
+machine-fetch/mppx                 MppxFetch: existing Mppx clients, the CLI extension, challenges
 machine-fetch/x402                 X402Fetch: official x402 client adapter
 machine-fetch/tempo                TempoDexFunder: Mppx Tempo stablecoin DEX auto-swap
 machine-fetch/evm                  Evm, EvmFunder, EvmRoute: Viem tokens and exact-output routes
@@ -101,12 +101,13 @@ machine-fetch/presets              Presets: canonical funding-account and token 
 machine-fetch/stores/*             MemoryStore, LocalStorageStore, FileStore operation stores
 ```
 
-Importing the core entrypoint does not load Mppx, x402, or Viem at runtime.
+The root entry loads Mppx, so `mppx` and `viem` are required peer dependencies. x402, Privy, Relay
+Protocol, and the stores load only from their own subpaths.
 
 ### Naming
 
 Every export belongs to a PascalCase module, in the style of ox and Mppx, named for what it
-returns or groups: `MachineFetch`, `MppxFetch`, `TempoDexFunder`, `RelayProtocolRoute`,
+returns or groups: `MachineFetch`, `X402Fetch`, `TempoDexFunder`, `RelayProtocolRoute`,
 `FileStore`. A module's type of the same name is its main type (`Funder.Funder`,
 `MachineFetch.MachineFetch`). Functions are `create` when they build something new and `from` when
 they adapt or validate an input (`X402Fetch.from`, `EvmRoute.from`); a provider with several route
@@ -122,7 +123,12 @@ only name for the identity of a paid request and its funding work.
 Type signatures live in [docs/API.md](./docs/API.md). This section states the behavior every
 implementation must preserve.
 
-### `MachineFetch.create`
+### `MachineFetch.create` and `MachineFetch.from`
+
+`MachineFetch.create(options)` builds an Mppx client from `options.methods` and is the default
+entry point; see [Mppx](#mppx). `MachineFetch.from(client, options?)` wraps any `Payment.Client`,
+such as an existing Mppx client (`MppxFetch.client`), an official x402 client (`X402Fetch.client`),
+or a custom one. Both return the same paid Fetch function and run the same pipeline.
 
 The returned function follows the Fetch call shape; each call is one payment operation.
 `withOperation(operationId)` returns a Fetch function whose calls use a caller-chosen operation
@@ -147,10 +153,10 @@ resolved policy as `Funder.Context`, and every lifecycle event carries its `oper
 - `signal` is `init.signal` when one is given. An explicit `init.signal: null` opts out and yields a
   signal that never aborts, even when a `Request` input carries its own. Otherwise it is the
   `Request` input's signal, or a signal that never aborts.
-- `payer` is optional: the account that will sign the payment credential. `MachineFetch.create` and the
-  adapter wrappers take it as the `payer` option and put it in every request's context;
+- `payer` is optional: the account that will sign the payment credential. `MachineFetch.create`,
+  `MachineFetch.from`, and the adapter wrappers take it as the `payer` option and put it in every request's context;
   `Payment.fund` and `MppxFetch.extension` also accept it per call. Each rejects an empty, blank, or
-  non-string value with `INVALID_CONFIGURATION`, `MachineFetch.create` and `MppxFetch.extension` when they are
+  non-string value with `INVALID_CONFIGURATION`, the wrappers and `MppxFetch.extension` when they are
   created. `MppxFetch.extension` rejects a per-call payer that is not its configured payer.
 
 Funders that deliver funds to an account must not deliver them to an account that will not pay.
@@ -259,7 +265,7 @@ protocol challenge selection
   -> authenticated retry
 ```
 
-For each selected payment, `MachineFetch.create` performs these steps:
+For each selected payment, the paid Fetch function performs these steps:
 
 1. Snapshot the adapter-normalized requirement and call `onPaymentRequired`.
 2. Reject if the request signal has aborted.
@@ -387,8 +393,8 @@ bounded generic error.
 
 ### Mppx
 
-`MppxFetch.create(options)` creates a paid Fetch function from Mppx methods plus machine-fetch funders,
-policy, and events. `MppxFetch.client(client, options?)` adapts an existing Mppx client, reusing its
+`MachineFetch.create(options)` creates a paid Fetch function from Mppx methods plus machine-fetch
+funders, policy, and lifecycle callbacks. Mppx pays both MPP and x402 challenges. `MppxFetch.client(client, options?)` adapts an existing Mppx client, reusing its
 methods, transport, and raw Fetch implementation; create-time Mppx settings that the client does not
 expose must be supplied again through `options`. Omitted settings take Mppx's defaults for an
 unpolyfilled client; in particular `acceptPaymentPolicy` defaults to `'always'`, paying challenges
@@ -679,7 +685,7 @@ operations remain available for reconciliation.
 
 ## Lifecycle callbacks
 
-`MachineFetch.create` calls `onPaymentRequired`, `onFundingComplete`, `onPaymentReady`, and
+The paid Fetch function calls `onPaymentRequired`, `onFundingComplete`, `onPaymentReady`, and
 `onPaymentFailed`, each with the operation ID and the requirement; `onFundingComplete` adds the
 funder name and receipt, and `onPaymentFailed` the error. Callbacks are observability signals, not
 an authorization interface. Applications must not place credentials, signatures, authorization

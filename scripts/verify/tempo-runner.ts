@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { Policy } from 'machine-fetch'
-import { MppxFetch } from 'machine-fetch/mppx'
+import { MachineFetch, Policy } from 'machine-fetch'
 import { TempoDexFunder } from 'machine-fetch/tempo'
 import { Receipt } from 'mppx'
 import { tempo } from 'mppx/client'
@@ -166,7 +165,7 @@ export async function verifyTempo() {
         }
       }
       const events: string[] = []
-      const fetchPaid = MppxFetch.create({
+      const fetchPaid = MachineFetch.create({
         methods: [
           tempo.charge({
             account,

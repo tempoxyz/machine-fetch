@@ -33,7 +33,7 @@ export declare namespace from {
   type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType
 }
 
-/** Exposes a configured x402 client as a payment client for `MachineFetch.create`. */
+/** Exposes a configured x402 client as a payment client for `MachineFetch.from`. */
 export const client: (client: x402Client, options?: client.Options) => PaymentClient<never> =
   fromX402
 

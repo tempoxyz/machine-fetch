@@ -17,15 +17,6 @@ namespace client {
 }
 
 // @public
-const create: <const methods extends Mppx.Methods, const transport extends Transport.AnyTransport = Transport.Transport>(options: create.Options<methods, transport>) => MachineFetch;
-
-// @public (undocumented)
-namespace create {
-    type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
-    type Options<methods extends Mppx.Methods = Mppx.Methods, transport extends Transport.AnyTransport = Transport.Transport> = MppxFetchOptions<methods, transport>;
-}
-
-// @public
 const extension: (options?: extension.Options) => MppxExtension;
 
 // @public (undocumented)
@@ -57,7 +48,6 @@ declare namespace MppxFetch {
         MppxClient as Client,
         MppxExtension as Extension,
         MppxPreparation as Preparation,
-        create,
         client,
         extension,
         requirement

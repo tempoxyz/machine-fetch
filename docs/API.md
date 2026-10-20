@@ -349,19 +349,25 @@ type Receipt = Funder.AvailableReceipt | Funder.AcquiredReceipt;
 
 ### `MachineFetch`
 
-Creates a paid Fetch function from any protocol client. For Mppx or x402, use `MppxFetch` from `machine-fetch/mppx` or `X402Fetch` from `machine-fetch/x402`.
+The paid Fetch function. `create` pays MPP and x402 challenges through Mppx; `from` wraps any other protocol client.
 
 #### `MachineFetch.create`
 
-Creates a Fetch-compatible client that checks policy and prepares funds before payment signing.
+Creates a paid Fetch function from Mppx methods plus machine-fetch funders and policy. Mppx pays both MPP and x402 challenges: add the `evm` method for x402 offers on EVM chains.
 
 ```ts
-const fetchPaid = MachineFetch.create({ client, funders, policy })
+import { MachineFetch } from 'machine-fetch'
+import { evm, tempo } from 'mppx/client'
+
+const fetchPaid = MachineFetch.create({
+  methods: [tempo({ account }), evm({ account })],
+  policy: { maxPayment: { amount: '0.25', currency: 'USD' } },
+})
 const response = await fetchPaid('https://api.example.com/data')
 ```
 
 ```ts
-const create: <context = never>(options: create.Options<context>) => MachineFetch.MachineFetch
+const create: <const methods extends Mppx.Methods, const transport extends Transport.AnyTransport = Transport.Transport>(options: create.Options<methods, transport>) => MachineFetch.MachineFetch
 ```
 
 #### `MachineFetch.create.ErrorType`
@@ -374,23 +380,38 @@ type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
 
 #### `MachineFetch.create.Options`
 
-Options for `create`.
+Options for `create`: Mppx's own options, minus `onChallenge` and `polyfill`, plus machine-fetch's.
 
 ```ts
-type Options<context = never> = Readonly<{
-    /** Protocol adapter responsible for negotiation, signing, and paid retries. */
-    client: Payment.Client<context>;
-    /** Ordered funders; only the first match prepares funds. @default [] */
-    funders?: readonly Funder.Funder<context>[] | undefined;
-    /** Local limits applied before funding and signing; maxPayment is unset by default. */
-    policy?: Policy.Policy | undefined;
-    /**
-     * Account that signs this wrapper's payment credentials, such as the x402 signer address. Every
-     * request carries it in `Payment.Context`, so funders that deliver funds to an account reject a
-     * payment they would fund for a different one. Unset, funders cannot check the payer.
-     */
-    payer?: string | undefined;
-}> & MachineFetch.Observers;
+type Options<methods extends Mppx.Methods = Mppx.Methods, transport extends Transport.AnyTransport = Transport.Transport> = Readonly<Omit<Mppx.create.Config<methods, transport>, 'onChallenge' | 'polyfill'> & Omit<MachineFetchOptions<unknown>, 'client'>>;
+```
+
+#### `MachineFetch.from`
+
+Creates a paid Fetch function from any protocol client, such as an existing Mppx client (`MppxFetch.client`) or a custom one.
+
+```ts
+const fetchPaid = MachineFetch.from(MppxFetch.client(mppx), { funders, policy })
+```
+
+```ts
+const from: <context = never>(client: Payment.Client<context>, options?: from.Options<context>) => MachineFetch.MachineFetch
+```
+
+#### `MachineFetch.from.ErrorType`
+
+Errors `from` can throw while validating options.
+
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+```
+
+#### `MachineFetch.from.Options`
+
+Options for `from`: funders, policy, payer, and lifecycle callbacks.
+
+```ts
+type Options<context = never> = Omit<MachineFetchOptions<context>, 'client'>;
 ```
 
 #### `class MachineFetch.DisposedError`
@@ -1298,11 +1319,11 @@ type QuoteRequest = Readonly<{
 
 ### `MppxFetch`
 
-Paid Fetch for Mppx, which pays both MPP and x402 challenges.
+Mppx integration beyond `MachineFetch.create`: adapt an existing Mppx client, extend the Mppx CLI, or normalize an Mppx challenge.
 
 #### `MppxFetch.client`
 
-Adapts an existing Mppx client into a payment client for `MachineFetch.create`, reusing its methods, transport, and raw fetch. Mppx does not expose its other create-time settings, so supply them again in `options`.
+Adapts an existing Mppx client into a payment client for `MachineFetch.from`, reusing its methods, transport, and raw fetch. Mppx does not expose its other create-time settings, so supply them again in `options`.
 
 ```ts
 const client: <const methods extends Mppx.Methods, const transport extends Transport.AnyTransport>(client: MppxFetch.Client<methods, transport>, options?: client.Options<methods, transport>) => Payment.Client<unknown>
@@ -1314,40 +1335,6 @@ Mppx create-time settings the existing client does not expose.
 
 ```ts
 type Options<methods extends Mppx.Methods = Mppx.Methods, transport extends Transport.AnyTransport = Transport.Transport> = Readonly<Omit<Mppx.create.Config<methods, transport>, 'fetch' | 'methods' | 'onChallenge' | 'polyfill' | 'transport'>>;
-```
-
-#### `MppxFetch.create`
-
-Creates a paid Fetch function from Mppx methods plus machine-fetch funders and policy.
-
-```ts
-import { MppxFetch } from 'machine-fetch/mppx'
-import { tempo } from 'mppx/client'
-
-const fetchPaid = MppxFetch.create({
-  methods: [tempo({ account })],
-  policy: { maxPayment: { amount: '0.25', currency: 'USD' } },
-})
-```
-
-```ts
-const create: <const methods extends Mppx.Methods, const transport extends Transport.AnyTransport = Transport.Transport>(options: create.Options<methods, transport>) => MachineFetch.MachineFetch
-```
-
-#### `MppxFetch.create.ErrorType`
-
-Errors `create` can throw while validating options.
-
-```ts
-type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
-```
-
-#### `MppxFetch.create.Options`
-
-Options for `create`: Mppx's own options, minus `onChallenge` and `polyfill`, plus machine-fetch's.
-
-```ts
-type Options<methods extends Mppx.Methods = Mppx.Methods, transport extends Transport.AnyTransport = Transport.Transport> = Readonly<Omit<Mppx.create.Config<methods, transport>, 'onChallenge' | 'polyfill'> & Omit<MachineFetch.create.Options<unknown>, 'client'>>;
 ```
 
 #### `MppxFetch.extension`
@@ -1371,7 +1358,7 @@ type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
 Options for `extension`.
 
 ```ts
-type Options = Readonly<Omit<MachineFetch.create.Options<unknown>, 'client'> & {
+type Options = Readonly<Omit<MachineFetchOptions<unknown>, 'client'> & {
     /** Combines existing method context with context returned by a funder. */
     compose?: ((current: unknown, prepared: unknown) => unknown) | undefined;
 }>;
@@ -1851,7 +1838,7 @@ Creates a funder that swaps into the requested TIP-20 token atomically with the 
 ```ts
 import { TempoDexFunder } from 'machine-fetch/tempo'
 
-MppxFetch.create({ methods, funders: [TempoDexFunder.create()] })
+MachineFetch.create({ methods, funders: [TempoDexFunder.create()] })
 ```
 
 ```ts
@@ -1928,7 +1915,7 @@ Paid Fetch for an existing official x402 client. Mppx also pays x402 challenges;
 
 #### `X402Fetch.client`
 
-Exposes a configured x402 client as a payment client for `MachineFetch.create`.
+Exposes a configured x402 client as a payment client for `MachineFetch.from`.
 
 ```ts
 const client: (client: x402Client, options?: client.Options) => Payment.Client<never>
@@ -1972,7 +1959,7 @@ type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
 Options for `from`: machine-fetch's options plus the transport for paid requests.
 
 ```ts
-type Options = Omit<MachineFetch.create.Options, 'client'> & X402Fetch.client.Options;
+type Options = Omit<MachineFetchOptions, 'client'> & X402Fetch.client.Options;
 ```
 
 #### `X402Fetch.requirement`

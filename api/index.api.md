@@ -4,6 +4,9 @@
 
 ```ts
 
+import { Mppx } from 'mppx/client';
+import { Transport } from 'mppx/client';
+
 // @public
 type AcquiredReceipt = Readonly<{
     status: 'acquired';
@@ -38,6 +41,11 @@ type AvailableReceipt = Readonly<{
 }>;
 
 // @public
+type BaseErrorType = MachineFetchError & {
+    name: 'Errors.BaseError';
+};
+
+// @public
 type BeforePayment<context = never> = (requirement: PaymentRequirement, context: PaymentContext) => Promise<PaymentPreparation<context> | undefined>;
 
 // @public
@@ -48,12 +56,12 @@ type BoundPaymentClient = Readonly<{
 }>;
 
 // @public
-const create: <context = never>(options: create.Options<context>) => MachineFetch_2;
+const create: <const methods extends Mppx.Methods, const transport extends Transport.AnyTransport = Transport.Transport>(options: create.Options<methods, transport>) => MachineFetch_2;
 
 // @public (undocumented)
 namespace create {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
-    type Options<context = never> = MachineFetchOptions<context>;
+    type Options<methods extends Mppx.Methods = Mppx.Methods, transport extends Transport.AnyTransport = Transport.Transport> = MppxFetchOptions<methods, transport>;
 }
 
 // @public
@@ -72,6 +80,7 @@ type DisposedErrorType = DisposedError & {
 
 declare namespace Errors {
     export {
+        BaseErrorType,
         GlobalErrorType,
         InvalidConfigurationErrorType,
         MachineFetchErrorCode as Code,
@@ -87,6 +96,15 @@ export { Errors }
 
 // @public
 type ErrorType = Errors.ErrorType | Errors.GlobalErrorType;
+
+// @public
+const from: <context = never>(client: PaymentClient<context>, options?: from.Options<context>) => MachineFetch_2;
+
+// @public (undocumented)
+namespace from {
+    type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+    type Options<context = never> = Omit<MachineFetchOptions<context>, 'client'>;
+}
 
 // @public
 const fund: <context = never>(plan: PaymentPlan<context>, context?: Partial<PaymentContext>) => Promise<PaymentPreparation<context> | undefined>;
@@ -256,6 +274,7 @@ declare namespace MachineFetch {
         PaymentFailedEvent,
         PaymentObservers as Observers,
         create,
+        from,
         ErrorType
     }
 }
@@ -452,7 +471,7 @@ namespace plan {
     type ErrorType = Errors.InvalidConfigurationErrorType | Policy.InvalidPaymentErrorType | Policy.LimitExceededErrorType | Errors.GlobalErrorType;
     type Options<context = never> = Readonly<{
         policy?: PaymentPolicy | undefined;
-        funders?: readonly Funder_2<context>[] | undefined;
+        funders?: readonly Funder.Funder<context>[] | undefined;
     }>;
 }
 

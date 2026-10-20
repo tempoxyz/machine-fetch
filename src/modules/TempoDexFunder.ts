@@ -19,7 +19,7 @@ export type { TempoDexContext as Context, TempoToken as Token } from '../funders
  * ```ts
  * import { TempoDexFunder } from 'machine-fetch/tempo'
  *
- * MppxFetch.create({ methods, funders: [TempoDexFunder.create()] })
+ * MachineFetch.create({ methods, funders: [TempoDexFunder.create()] })
  * ```
  */
 export const create: (options?: create.Options) => Funder<TempoDexContext> = tempoDexFunder

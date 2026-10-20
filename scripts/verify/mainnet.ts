@@ -11,9 +11,9 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { x402Client } from '@x402/core/client'
 import { ExactEvmScheme } from '@x402/evm/exact/client'
+import { MachineFetch } from 'machine-fetch'
 import { type CrossChain, CrossChainFunder } from 'machine-fetch/cross-chain'
 import type { Evm } from 'machine-fetch/evm'
-import { MppxFetch } from 'machine-fetch/mppx'
 import { RelayProtocolRoute } from 'machine-fetch/relay'
 import { X402Fetch } from 'machine-fetch/x402'
 
@@ -776,7 +776,7 @@ export async function verify() {
         }
         const paid =
           adapter === 'mppx'
-            ? MppxFetch.create({
+            ? MachineFetch.create({
                 ...options,
                 methods: [evm({ account: guardedPayer, currencies: [evm.assets.base.USDC] })],
                 maxPaymentRetries: 1,

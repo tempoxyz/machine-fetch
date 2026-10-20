@@ -5,11 +5,24 @@
 ```ts
 
 import type { Account } from 'viem';
-import { Address } from 'viem';
+import type { Address } from 'viem';
 import type { Chain } from 'viem';
 import type { Client } from 'viem';
 import type { Token } from 'viem/tokens';
 import type { Transport } from 'viem';
+
+// @public
+const amount: (parameters: amount.Parameters) => AssetAmount;
+
+// @public (undocumented)
+namespace amount {
+    type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+    type Parameters = Readonly<{
+        token: Token;
+        chainId: number;
+        amount: string;
+    }>;
+}
 
 // @public
 const create: (options: create.Options) => Funder;
@@ -22,21 +35,14 @@ namespace create {
 
 declare namespace Evm {
     export {
-        evmAmount as amount,
-        evmTokenAccount as tokenAccount,
         EvmTokenAccount as TokenAccount,
         EvmClient as Client,
-        EvmToken as Token
+        EvmToken as Token,
+        amount,
+        tokenAccount
     }
 }
 export { Evm }
-
-// @public
-function evmAmount(parameters: Readonly<{
-    token: Token;
-    chainId: number;
-    amount: string;
-}>): AssetAmount;
 
 // @public
 type EvmClient = Client<Transport, Chain | undefined, Account | undefined>;
@@ -117,18 +123,24 @@ type EvmTokenAccount = Readonly<{
 }>;
 
 // @public
-function evmTokenAccount(parameters: Readonly<{
-    token: Token;
-    chainId: number;
-    owner: Address;
-}>): EvmTokenAccount;
-
-// @public
 const from: (route: EvmRoute_2) => EvmRoute_2;
 
 // @public (undocumented)
 namespace from {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+}
+
+// @public
+const tokenAccount: (parameters: tokenAccount.Parameters) => EvmTokenAccount;
+
+// @public (undocumented)
+namespace tokenAccount {
+    type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+    type Parameters = Readonly<{
+        token: Token;
+        chainId: number;
+        owner: Address;
+    }>;
 }
 
 // (No @packageDocumentation comment for this package)

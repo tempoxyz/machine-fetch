@@ -62,14 +62,14 @@ npm i machine-fetch mppx viem
 ### Mppx
 
 ```ts
-import { MppxFetch } from 'machine-fetch/mppx'
+import { MachineFetch } from 'machine-fetch'
 import { TempoDexFunder } from 'machine-fetch/tempo'
 import { tempo } from 'mppx/client'
 import { privateKeyToAccount } from 'viem/accounts'
 
 const account = privateKeyToAccount(process.env.TEMPO_PRIVATE_KEY as `0x${string}`)
 
-const fetchPaid = MppxFetch.create({
+const fetchPaid = MachineFetch.create({
   methods: [tempo.charge({ account })],
   funders: [TempoDexFunder.create()],
   policy: {
@@ -99,7 +99,7 @@ import { evm, tempo } from 'mppx/client'
 import { base, tempo as tempoChain } from 'viem/chains'
 import { pathusd, usdc } from 'viem/tokens'
 
-const fetchPaid = MppxFetch.create({
+const fetchPaid = MachineFetch.create({
   methods: [tempo({ account }), evm({ account })],
   funders: [TempoDexFunder.create()],
   policy: {
@@ -138,10 +138,10 @@ const fetchPaid = X402Fetch.from(x402, {
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-dark.svg">
-  <img src="./docs/assets/architecture-light.svg" alt="Your app calls MppxFetch.create, which pays the API over MPP or x402 after checking the policy, which calls funders when needed." width="100%">
+  <img src="./docs/assets/architecture-light.svg" alt="Your app calls MachineFetch.create, which pays the API over MPP or x402 after checking the policy, which calls funders when needed." width="100%">
 </picture>
 
-`MppxFetch.create` wraps Mppx, which handles MPP and x402. The policy caps every payment before anything is signed, and funders acquire the token when the wallet doesn't hold it.
+`MachineFetch.create` wraps Mppx, which handles MPP and x402. The policy caps every payment before anything is signed, and funders acquire the token when the wallet doesn't hold it.
 
 ### Spending limits
 
