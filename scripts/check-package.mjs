@@ -17,6 +17,13 @@ const pin = (name, modules = 'node_modules') =>
   `${name}@${JSON.parse(readFileSync(join(modules, name, 'package.json'), 'utf8')).version}`
 // zod is an Mppx dependency rather than a direct one; pnpm stores it beside Mppx.
 const mppxModules = dirname(realpathSync('node_modules/mppx'))
+// npm ignores pnpm's minimumReleaseAge, so transitive dependencies would otherwise resolve to
+// releases newer than the repository's cooldown, which the registry policy rejects.
+const releaseAge = Number(
+  /^minimumReleaseAge:\s*(\d+)\s*$/m.exec(readFileSync('pnpm-workspace.yaml', 'utf8'))?.[1],
+)
+assert(releaseAge > 0, 'pnpm-workspace.yaml must set minimumReleaseAge in minutes')
+const before = new Date(Date.now() - releaseAge * 60_000).toISOString()
 
 const root = mkdtempSync(join(tmpdir(), 'machine-fetch-package-'))
 const npm = (args, cwd = root) =>
@@ -55,6 +62,8 @@ try {
         '--ignore-scripts',
         '--no-audit',
         '--no-fund',
+        '--before',
+        before,
         join(root, packed.filename),
         pin('typescript'),
         ...variant.dependencies,
