@@ -4,6 +4,7 @@ import { Types as X402 } from 'mppx/x402'
 import { InvalidConfigurationError } from '../core/errors.js'
 import { immutableSnapshot } from '../core/immutable.js'
 import { machineFetch } from '../core/machine-fetch.js'
+import { assertFlatPolicy } from '../core/policy.js'
 import { createBeforePayment } from '../core/prepare.js'
 import { neverAborted } from '../core/time.js'
 import { assertOperationId, assertPayer, isPayer, isRecord } from '../core/validate.js'
@@ -113,6 +114,7 @@ export function mppxFetch<
   const methods extends Mppx.Methods,
   const transport extends Transport.AnyTransport = Transport.Transport,
 >(options: MppxFetchOptions<methods, transport>): MachineFetch {
+  assertFlatPolicy(options)
   const {
     deadlineSeconds,
     funders,

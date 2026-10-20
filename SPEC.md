@@ -130,13 +130,18 @@ or a custom one. Both return the same paid Fetch function and run the same pipel
 
 The returned function follows the Fetch call shape; each call is one payment operation. Its init
 accepts every `RequestInit` field plus `operationId`, the caller-chosen operation ID, the way Mppx
-adds `context`; `operationId` is removed before the init reaches the payment client. `raw` exposes
+adds `context`. An init without `operationId` reaches the payment client unchanged. Otherwise the
+client receives a plain copy without it, made by reading every standard `RequestInit` member by
+property access, as Fetch does, plus the init's other own fields; a `Request` or class-instance
+init keeps its method, headers, body, and signal. `raw` exposes
 the unwrapped Fetch implementation and bypasses all payment handling and policy.
 
 Policy fields (`maxPayment`, `maxFundingSpend`, `sameCurrencyOnly`, `maxSlippageBps`,
 `deadlineSeconds`) sit directly in the options, beside `funders` and `payer`. Policy is resolved and
 validated once, when the wrapper is created and before the payment client is bound. Invalid policy
-throws.
+throws. Options that still carry the removed nested `policy` key, even `policy: undefined`, are
+rejected with `Errors.InvalidConfigurationError` rather than ignored, so a caller migrating from the
+old shape never loses its limits silently.
 
 `dispose()` marks the wrapper disposed, then releases adapter state. Every later call rejects with
 `MachineFetch.DisposedError` before validating its init or reaching the payment client. `raw` is unaffected. Dispose only after pending requests finish.
@@ -295,8 +300,8 @@ callback can neither delay nor change payment control flow.
 
 Policy fields are flat options of every wrapper, `Payment.plan`, and `MppxFetch.extension`. Policy is
 resolved once, when the wrapper or plan is created, into a frozen snapshot with defaults applied,
-which funders receive as `Funder.Context['policy']`. Any invalid value throws
-`Errors.InvalidConfigurationError`.
+which funders receive as `Funder.Context['policy']`. Any invalid value, or a leftover nested
+`policy` option, throws `Errors.InvalidConfigurationError`; `ensureBalance` rejects it too.
 
 | Field | Accepted values | Default |
 | --- | --- | --- |
