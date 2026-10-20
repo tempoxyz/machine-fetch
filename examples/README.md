@@ -33,7 +33,7 @@ These typecheck in CI but need your own keys, endpoints, or providers:
 | [client-transport.ts](./client-transport.ts) | A custom Fetch transport under `X402Fetch.from` |
 | [evm-fund.ts](./evm-fund.ts) | Same-chain EVM funding through trusted routes |
 | [custom-funder.ts](./custom-funder.ts) | A minimal custom `Funder.Funder` |
-| [tempo-base-relay.ts](./tempo-base-relay.ts) | Tempo OUSD to Base USDC cross-chain funding |
-| [relay-protocol.ts](./relay-protocol.ts) | Relay Protocol route with application signing |
+| [tempo-base-relay.ts](./tempo-base-relay.ts) | Tempo OUSD to Base USDC funding from two Viem clients |
+| [relay-protocol.ts](./relay-protocol.ts) | Relay Protocol route with a custom signer |
 | [cross-chain-x402.ts](./cross-chain-x402.ts), [cross-chain-mppx.ts](./cross-chain-mppx.ts), [mppx-cross-chain.config.ts](./mppx-cross-chain.config.ts) | Wiring cross-chain funding into each client |
 | [tempo-testnet-mpp-x402](./tempo-testnet-mpp-x402/) | A live Tempo testnet walkthrough |

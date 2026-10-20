@@ -33,8 +33,12 @@ quotes, and chain.
 Cross-chain funders contact and execute only routes supplied by the application. Named adapters
 are opt-in convenience integrations, not an endorsement or automatic trust grant. Relay quotes are
 untrusted: adapters must strictly parse them and validate source and destination accounts, assets,
-chains, exact output, and operation identity. Execution callbacks own wallet signing, must stay
-within the validated limits, and must validate every step they submit. Never retry through another
+chains, exact output, and operation identity. The built-in Relay execution never signs provider
+calldata: it rebuilds each call locally, binds a contract deposit to an order whose recomputed ID
+pays the destination owner, and refuses to sign a transaction whose gas limit times fee cap
+exceeds the declared gas fee. It trusts Relay's `/chains` registry for depository addresses, and a
+deposit-address quote's single-use address. Custom execution callbacks own wallet signing, must
+stay within the validated limits, and must validate every step they submit. Never retry through another
 provider after ambiguous submission; reconcile the operation first.
 
 ## Payment operations and recovery

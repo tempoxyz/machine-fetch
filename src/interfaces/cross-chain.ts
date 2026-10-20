@@ -127,12 +127,21 @@ export type CrossChainRoute<quote extends CrossChainQuote = CrossChainQuote> = R
     operation: CrossChainOperation<quote>,
     context: Readonly<{ signal: AbortSignal }>,
   ): CrossChainStatus | Promise<CrossChainStatus>
+  /**
+   * Reads an account's balance on chain, in atomic units, through the application's own client,
+   * never the provider. `CrossChainFunder.create` uses the first route that has one when no
+   * `balance` option is set.
+   */
+  balance?: ((account: EvmTokenAccount) => bigint | Promise<bigint>) | undefined
 }>
 
 /** Options for exact-output cross-network payment funding. */
 export type CrossChainFunderOptions = Readonly<{
-  /** Read the destination balance independently of the relay; return atomic units. */
-  balance(account: EvmTokenAccount): bigint | Promise<bigint>
+  /**
+   * Read the destination balance independently of the relay; return atomic units.
+   * @default the first route's `balance`, such as a `RelayProtocolRoute` created with `clients`
+   */
+  balance?: ((account: EvmTokenAccount) => bigint | Promise<bigint>) | undefined
   from: EvmTokenAccount
   routes: readonly CrossChainRoute[]
   to: EvmTokenAccount

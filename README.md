@@ -170,8 +170,8 @@ Funders run only when the wallet doesn't hold the requested token. Same-chain fu
 | --- | --- |
 | [`TempoDexFunder.create`](./docs/API.md#tempodexfunderoptions) | Atomic Tempo swaps via the Stablecoin DEX (Mppx) |
 | [`EvmFunder.create`](./docs/API.md#evmfunderoptions) | Swap ERC-20 tokens before payment through trusted routes |
-| [`CrossChainFunder.create`](./docs/API.md#crosschainfunderoptions) | Acquire the payment token on another chain |
-| [`RelayProtocolRoute.create`](./docs/API.md#relayprotocolrouteoptions) | Cross-chain route through Relay Protocol |
+| [`CrossChainFunder.create`](./docs/API.md#crosschainfundercreateoptions) | Acquire the payment token on another chain |
+| [`RelayProtocolRoute.create`](./docs/API.md#relayprotocolroutecreateoptions) | Cross-chain route through Relay Protocol, signed with Viem clients |
 | [`PrivyRoute.evm` / `PrivyRoute.crossChain`](./docs/API.md#machine-fetchroutesprivy) | Fund through Privy wallet actions |
 
 ### Cross-chain funding
@@ -181,17 +181,24 @@ import { CrossChainFunder } from 'machine-fetch/cross-chain'
 import { Evm } from 'machine-fetch/evm'
 import { RelayProtocolRoute } from 'machine-fetch/relay'
 import { FileStore } from 'machine-fetch/stores/file'
+import { createClient, http } from 'viem'
 import { base, tempo } from 'viem/chains'
 import { ousd, usdc } from 'viem/tokens'
 
+const tempoClient = createClient({ account, chain: tempo, transport: http() })
+const baseClient = createClient({ chain: base, transport: http() })
+
 CrossChainFunder.create({
-  from: Evm.tokenAccount({ token: ousd, chainId: tempo.id, owner: tempoAccount.address }),
-  to: Evm.tokenAccount({ token: usdc, chainId: base.id, owner: baseAccount.address }),
-  routes: [RelayProtocolRoute.create({ guarantees, submit, status })],
+  from: Evm.tokenAccount({ token: ousd, chainId: tempo.id, owner: account.address }),
+  to: Evm.tokenAccount({ token: usdc, chainId: base.id, owner: account.address }),
+  routes: [
+    RelayProtocolRoute.create({ clients: { [tempo.id]: tempoClient, [base.id]: baseClient } }),
+  ],
   operations: FileStore.create('./private/operations'),
-  balance: readDestinationBalance,
 })
 ```
+
+The route checks each Relay quote against a recomputed order, caps gas before signing, signs with `tempoClient`, and polls Relay until Base confirms delivery. The funder reads the Base USDC balance through `baseClient`. To use your own signer, pass `submit`, `guarantees`, or `status`.
 
 ### Crash recovery
 

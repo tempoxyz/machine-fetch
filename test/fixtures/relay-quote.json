@@ -1,0 +1,367 @@
+{
+  "requestId": "0x17925106278411cc08135b1fbfa2c95bb7498aa6cfe02ea6311b23e718c2e373",
+  "steps": [
+    {
+      "id": "approve",
+      "action": "Confirm transaction in your wallet",
+      "description": "Sign an approval for OUSD",
+      "kind": "transaction",
+      "items": [
+        {
+          "status": "incomplete",
+          "data": {
+            "from": "0x000000000000000000000000000000000000dEaD",
+            "to": "0x20c0000000000000000000006a37da5c996874be",
+            "data": "0x095ea7b30000000000000000000000004cd00e387622c35bddb9b4c962c136462338bc310000000000000000000000000000000000000000000000000000000000008cae",
+            "value": "0",
+            "chainId": 4217,
+            "gas": "689850",
+            "maxFeePerGas": "1660000000",
+            "maxPriorityFeePerGas": "1000000000"
+          }
+        }
+      ],
+      "requestId": "0x17925106278411cc08135b1fbfa2c95bb7498aa6cfe02ea6311b23e718c2e373"
+    },
+    {
+      "id": "deposit",
+      "action": "Confirm transaction in your wallet",
+      "description": "Depositing funds to the relayer to execute the swap for USDC",
+      "kind": "transaction",
+      "items": [
+        {
+          "status": "incomplete",
+          "data": {
+            "from": "0x000000000000000000000000000000000000dEaD",
+            "to": "0x4cd00e387622c35bddb9b4c962c136462338bc31",
+            "data": "0xe8017952000000000000000000000000000000000000000000000000000000000000dead00000000000000000000000020c0000000000000000000006a37da5c996874be0000000000000000000000000000000000000000000000000000000000008cae6d6f268eb6d01e446c293cb91566aaf2faecc61dfe2a771a578dcb5c7a7fdcd0",
+            "value": "0",
+            "chainId": 4217,
+            "gas": "412383",
+            "maxFeePerGas": "1660000000",
+            "maxPriorityFeePerGas": "1000000000"
+          },
+          "check": {
+            "endpoint": "/intents/status/v3?requestId=0x17925106278411cc08135b1fbfa2c95bb7498aa6cfe02ea6311b23e718c2e373",
+            "method": "GET"
+          }
+        }
+      ],
+      "requestId": "0x17925106278411cc08135b1fbfa2c95bb7498aa6cfe02ea6311b23e718c2e373",
+      "depositAddress": ""
+    }
+  ],
+  "fees": {
+    "gas": {
+      "currency": {
+        "chainId": 4217,
+        "address": "0x0000000000000000000000000000000000000000",
+        "symbol": "USD",
+        "name": "USD",
+        "decimals": 18,
+        "metadata": {}
+      },
+      "amount": "684555780000000",
+      "amountFormatted": "0.00068455578",
+      "amountUsd": "0.000684",
+      "minimumAmount": "684555780000000"
+    },
+    "relayer": {
+      "currency": {
+        "chainId": 4217,
+        "address": "0x20c0000000000000000000006a37da5c996874be",
+        "symbol": "OUSD",
+        "name": "OpenUSD",
+        "decimals": 6,
+        "metadata": {
+          "logoURI": "https://token-metadata.bridge.xyz/images/ousd.svg",
+          "verified": true
+        }
+      },
+      "amount": "25915",
+      "amountFormatted": "0.025915",
+      "amountUsd": "0.025910",
+      "minimumAmount": "25915"
+    },
+    "relayerGas": {
+      "currency": {
+        "chainId": 4217,
+        "address": "0x20c0000000000000000000006a37da5c996874be",
+        "symbol": "OUSD",
+        "name": "OpenUSD",
+        "decimals": 6,
+        "metadata": {
+          "logoURI": "https://token-metadata.bridge.xyz/images/ousd.svg",
+          "verified": true
+        }
+      },
+      "amount": "5907",
+      "amountFormatted": "0.005907",
+      "amountUsd": "0.005906",
+      "minimumAmount": "5907"
+    },
+    "relayerService": {
+      "currency": {
+        "chainId": 4217,
+        "address": "0x20c0000000000000000000006a37da5c996874be",
+        "symbol": "OUSD",
+        "name": "OpenUSD",
+        "decimals": 6,
+        "metadata": {
+          "logoURI": "https://token-metadata.bridge.xyz/images/ousd.svg",
+          "verified": true
+        }
+      },
+      "amount": "20008",
+      "amountFormatted": "0.020008",
+      "amountUsd": "0.020004",
+      "minimumAmount": "20008"
+    },
+    "app": {
+      "currency": {
+        "chainId": 4217,
+        "address": "0x20c0000000000000000000006a37da5c996874be",
+        "symbol": "OUSD",
+        "name": "OpenUSD",
+        "decimals": 6,
+        "metadata": {
+          "logoURI": "https://token-metadata.bridge.xyz/images/ousd.svg",
+          "verified": true
+        }
+      },
+      "amount": "0",
+      "amountFormatted": "0.0",
+      "amountUsd": "0",
+      "minimumAmount": "0"
+    },
+    "subsidized": {
+      "currency": {
+        "chainId": 4217,
+        "address": "0x20c0000000000000000000006a37da5c996874be",
+        "symbol": "OUSD",
+        "name": "OpenUSD",
+        "decimals": 6,
+        "metadata": {
+          "logoURI": "https://token-metadata.bridge.xyz/images/ousd.svg",
+          "verified": true
+        }
+      },
+      "amount": "0",
+      "amountFormatted": "0.0",
+      "amountUsd": "0",
+      "minimumAmount": "0"
+    }
+  },
+  "details": {
+    "operation": "swap",
+    "sender": "0x000000000000000000000000000000000000dEaD",
+    "recipient": "0x000000000000000000000000000000000000dEaD",
+    "currencyIn": {
+      "currency": {
+        "chainId": 4217,
+        "address": "0x20c0000000000000000000006a37da5c996874be",
+        "symbol": "OUSD",
+        "name": "OpenUSD",
+        "decimals": 6,
+        "metadata": {
+          "logoURI": "https://token-metadata.bridge.xyz/images/ousd.svg",
+          "verified": true
+        }
+      },
+      "amount": "36014",
+      "amountFormatted": "0.036014",
+      "amountUsd": "0.036007",
+      "minimumAmount": "36014"
+    },
+    "currencyOut": {
+      "currency": {
+        "chainId": 8453,
+        "address": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+        "symbol": "USDC",
+        "name": "USD Coin",
+        "decimals": 6,
+        "metadata": {
+          "logoURI": "https://coin-images.coingecko.com/coins/images/6319/large/usdc.png?1696506694",
+          "verified": true
+        }
+      },
+      "amount": "10000",
+      "amountFormatted": "0.01",
+      "amountUsd": "0.009998",
+      "minimumAmount": "10000"
+    },
+    "refundCurrency": {
+      "currency": {
+        "chainId": 4217,
+        "address": "0x20c0000000000000000000006a37da5c996874be",
+        "symbol": "OUSD",
+        "name": "OpenUSD",
+        "decimals": 6,
+        "metadata": {
+          "logoURI": "https://token-metadata.bridge.xyz/images/ousd.svg",
+          "verified": true
+        }
+      },
+      "amount": "36014",
+      "amountFormatted": "0.036014",
+      "amountUsd": "0.036007",
+      "minimumAmount": "36014"
+    },
+    "totalImpact": { "usd": "-0.026009", "percent": "-72.23" },
+    "swapImpact": { "usd": "-0.000099", "percent": "-0.27" },
+    "expandedPriceImpact": {
+      "swap": { "usd": "-0.000104" },
+      "execution": { "usd": "-0.025905" },
+      "relay": { "usd": "0" },
+      "app": { "usd": "0" },
+      "sponsored": { "usd": "0" }
+    },
+    "rate": "0.27766979507969125",
+    "slippageTolerance": {
+      "total": "50",
+      "origin": { "usd": "0.000000", "value": "0", "percent": "0.00" },
+      "destination": { "usd": "0.000000", "value": "0", "percent": "0.00" }
+    },
+    "timeEstimate": 2,
+    "userBalance": "0",
+    "isFixedRate": false,
+    "route": {
+      "origin": {
+        "inputCurrency": {
+          "currency": {
+            "chainId": 4217,
+            "address": "0x20c0000000000000000000006a37da5c996874be",
+            "symbol": "OUSD",
+            "name": "OpenUSD",
+            "decimals": 6,
+            "metadata": {
+              "logoURI": "https://token-metadata.bridge.xyz/images/ousd.svg",
+              "verified": true
+            }
+          },
+          "amount": "36014",
+          "amountFormatted": "0.036014",
+          "amountUsd": "0.036007",
+          "minimumAmount": "36014"
+        },
+        "outputCurrency": {
+          "currency": {
+            "chainId": 4217,
+            "address": "0x20c0000000000000000000006a37da5c996874be",
+            "symbol": "OUSD",
+            "name": "OpenUSD",
+            "decimals": 6,
+            "metadata": {
+              "logoURI": "https://token-metadata.bridge.xyz/images/ousd.svg",
+              "verified": true
+            }
+          },
+          "amount": "36014",
+          "amountFormatted": "0.036014",
+          "amountUsd": "0.036007",
+          "minimumAmount": "36014"
+        },
+        "router": "relay"
+      },
+      "destination": {
+        "inputCurrency": {
+          "currency": {
+            "chainId": 8453,
+            "address": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+            "symbol": "USDC",
+            "name": "USD Coin",
+            "decimals": 6,
+            "metadata": {
+              "logoURI": "https://coin-images.coingecko.com/coins/images/6319/large/usdc.png?1696506694",
+              "verified": true
+            }
+          },
+          "amount": "10000",
+          "amountFormatted": "0.01",
+          "amountUsd": "0.009998",
+          "minimumAmount": "10000"
+        },
+        "outputCurrency": {
+          "currency": {
+            "chainId": 8453,
+            "address": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+            "symbol": "USDC",
+            "name": "USD Coin",
+            "decimals": 6,
+            "metadata": {
+              "logoURI": "https://coin-images.coingecko.com/coins/images/6319/large/usdc.png?1696506694",
+              "verified": true
+            }
+          },
+          "amount": "10000",
+          "amountFormatted": "0.01",
+          "amountUsd": "0.009998",
+          "minimumAmount": "10000"
+        },
+        "router": "relay"
+      }
+    }
+  },
+  "protocol": {
+    "v2": {
+      "orderId": "0x6d6f268eb6d01e446c293cb91566aaf2faecc61dfe2a771a578dcb5c7a7fdcd0",
+      "hubType": "onchain",
+      "orderData": {
+        "version": "v1",
+        "solverChainId": "base",
+        "solver": "0xf70da97812cb96acdf810712aa562db8dfa3dbef",
+        "salt": "0xb9d48005f39840bb0323c8ea605a2b4e8a4263b84ee6ee4041a61d8ac9a0eb42",
+        "inputs": [
+          {
+            "payment": {
+              "chainId": "tempo",
+              "currency": "0x20c0000000000000000000006a37da5c996874be",
+              "amount": "36014",
+              "weight": "1"
+            },
+            "refunds": [
+              {
+                "chainId": "tempo",
+                "recipient": "0x000000000000000000000000000000000000dEaD",
+                "currency": "0x20c0000000000000000000006a37da5c996874be",
+                "minimumAmount": "0",
+                "deadline": 1793115428,
+                "extraData": "0x000000000000000000000000b92fe925dc43a0ecde6c8b1a2709c170ec4fff4f"
+              },
+              {
+                "chainId": "base",
+                "recipient": "0x000000000000000000000000000000000000dEaD",
+                "currency": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+                "minimumAmount": "0",
+                "deadline": 1793115428,
+                "extraData": "0x000000000000000000000000b92fe925dc43a0ecde6c8b1a2709c170ec4fff4f"
+              }
+            ]
+          }
+        ],
+        "output": {
+          "chainId": "base",
+          "payments": [
+            {
+              "recipient": "0x000000000000000000000000000000000000dEaD",
+              "currency": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+              "minimumAmount": "10000",
+              "expectedAmount": "10000"
+            }
+          ],
+          "calls": [],
+          "deadline": 1793115428,
+          "extraData": "0x000000000000000000000000b92fe925dc43a0ecde6c8b1a2709c170ec4fff4f"
+        },
+        "fees": []
+      },
+      "orderSignature": "0x62319b3d28e6ef8a29c0b9a6b6cd16e45f5d71534188487e601ff959aa4f396b4749b78ca5646ab70d35c012b19f1da02000bdf6aa0212a378d515ff708fa2361c",
+      "paymentDetails": {
+        "chainId": "tempo",
+        "depository": "0x4cd00e387622c35bddb9b4c962c136462338bc31",
+        "currency": "0x20c0000000000000000000006a37da5c996874be",
+        "amount": "36014"
+      }
+    }
+  }
+}
