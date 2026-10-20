@@ -36,8 +36,9 @@ untrusted: adapters must strictly parse them and validate source and destination
 chains, exact output, and operation identity. The built-in Relay execution never signs provider
 calldata: it rebuilds each call locally, binds a contract deposit to an order whose recomputed ID
 pays the destination owner, and refuses to sign a transaction whose gas limit times fee cap
-exceeds the declared gas fee. It trusts Relay's `/chains` registry for depository addresses, and a
-deposit-address quote's single-use address. Custom execution callbacks own wallet signing, must
+exceeds the declared gas fee. Every step must belong to the one Relay request it polls. It trusts
+Relay's `/chains` registry for depository addresses, and a deposit-address quote's single-use
+address. Custom execution callbacks own wallet signing, must
 stay within the validated limits, and must validate every step they submit. Never retry through another
 provider after ambiguous submission; reconcile the operation first.
 

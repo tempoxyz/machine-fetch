@@ -182,6 +182,7 @@ export function relayProtocolRoute(
     fetch,
     url,
     useDepositAddress: options.useDepositAddress === true,
+    settled: new Map(),
   })
   const guarantees = options.guarantees?.bind(options) ?? viemGuarantees.bind(undefined, viem)
   const submit = options.submit?.bind(options) ?? viemSubmit.bind(undefined, viem)
@@ -213,7 +214,7 @@ export function relayProtocolRoute(
     status: options.status?.bind(options) ?? viemStatus.bind(undefined, viem),
     ...(options.clients === undefined
       ? {}
-      : { balance: (account: EvmTokenAccount) => viemBalance(clients, account) }),
+      : { balance: (account: EvmTokenAccount) => viemBalance(viem, account) }),
   })
 }
 
@@ -221,7 +222,9 @@ async function fetchRelayQuote(
   options: RelayQuoteOptions,
   request: CrossChainRequest,
 ): Promise<Parsed> {
-  const response = await options.fetch(`${options.url}/quote/v2`, {
+  // Called without a receiver: browser and Workers fetch rejects any `this` but the global.
+  const { fetch } = options
+  const response = await fetch(`${options.url}/quote/v2`, {
     body: JSON.stringify({
       amount: request.amountOut.toString(),
       destinationChainId: request.to.chainId,
@@ -290,6 +293,14 @@ function parseQuote(value: unknown, request: CrossChainRequest): Parsed {
   const steps = value.steps as readonly RelayStep[] | undefined
   const reference = steps?.find((step) => step.requestId)?.requestId
   if (!reference) throw new FundingError('Relay Protocol quote has no request ID')
+  // Status is polled by this ID, so every step that names a request, and the quote, must name it.
+  if (
+    (steps as readonly RelayStep[]).some(
+      (step) => step.requestId !== undefined && step.requestId !== reference,
+    ) ||
+    (value.requestId !== undefined && value.requestId !== reference)
+  )
+    throw new FundingError('Relay Protocol quote steps belong to different requests')
   return Object.freeze({
     quote: value as RelayApiQuote,
     amountIn: BigInt(input.amount),

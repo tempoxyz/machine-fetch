@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { type Address, encodeFunctionData, erc20Abi, parseTransaction, zeroAddress } from 'viem'
 import { base, mainnet, tempo } from 'viem/chains'
@@ -145,10 +146,47 @@ describe('chain registry', () => {
     )
   })
 
-  test('passes the lookup signal to the registry request', async () => {
+  test('loads the registry under its own signal, never a caller signal', async () => {
     const fetch = vi.fn(relayApi().fetch)
     await relayChains(fetch, 'https://relay.test')(tempo.id, signal)
-    expect(fetch).toHaveBeenCalledWith('https://relay.test/chains', { signal })
+    const init = fetch.mock.calls[0]?.[1]
+    expect(init?.signal).toBeInstanceOf(AbortSignal)
+    expect(init?.signal).not.toBe(signal)
+  })
+
+  test('keeps the shared registry load alive when one caller aborts', async () => {
+    let respond!: () => void
+    const api = relayApi()
+    const fetch = vi.fn(
+      (url: string) =>
+        new Promise<Response>((resolve) => {
+          respond = () => resolve(api.fetch(url))
+        }),
+    ) as unknown as typeof globalThis.fetch
+    const chains = relayChains(fetch, 'https://relay.test')
+    const caller = new AbortController()
+    const first = chains(tempo.id, caller.signal)
+    const second = chains(base.id, signal)
+    caller.abort(new Error('caller cancelled'))
+    await expect(first).rejects.toThrow('caller cancelled')
+    respond()
+    await expect(second).resolves.toEqual({ name: 'base', depository })
+    expect(fetch).toHaveBeenCalledOnce()
+  })
+
+  test('removes its abort listener once the lookup settles', async () => {
+    const caller = new AbortController()
+    const chains = relayChains(relayApi().fetch, 'https://relay.test')
+    await chains(tempo.id, caller.signal)
+    await expect(chains(1, caller.signal)).rejects.toThrow()
+    expect(getEventListeners(caller.signal, 'abort')).toHaveLength(0)
+  })
+
+  test('rejects a lookup whose signal already aborted', async () => {
+    const caller = new AbortController()
+    caller.abort(new Error('already cancelled'))
+    const chains = relayChains(relayApi().fetch, 'https://relay.test')
+    await expect(chains(tempo.id, caller.signal)).rejects.toThrow('already cancelled')
   })
 
   test.each([
@@ -226,17 +264,42 @@ describe('guarantees', () => {
   test.each([
     ['no gas', [undefined, '0']],
     ['malformed gas', ['a1', '1a']],
-  ] as const)('estimates calls the quote gives %s for', async (_name, gas) => {
+    ['gas for only one call', ['689850', undefined]],
+  ] as const)('estimates a Tempo quote with %s as one transaction', async (_name, gas) => {
     const { route, request, source } = setup({
       quote: (request) => relayQuote(request, 36_014n, { gas }),
     })
     source.state.gas = 100_000n
-    await expect(route.quote(request)).resolves.toMatchObject({ fees: [{ amount: 880n }] })
+    await expect(route.quote(request)).resolves.toMatchObject({ fees: [{ amount: 440n }] })
     const estimates = source.calls.filter(({ method }) => method === 'eth_estimateGas')
-    // Tempo requests carry each call in `calls`.
-    const targets = estimates.map(({ params }) => (params as [{ calls: { to: string }[] }])[0])
-    expect(targets.map(({ calls }) => calls[0]?.to)).toEqual([request.from.asset, depository])
-    expect(estimates[0]?.params).toMatchObject([{ from: relayAccount.address }])
+    expect(estimates).toHaveLength(1)
+    expect(estimates[0]?.params).toMatchObject([
+      {
+        from: relayAccount.address,
+        feeToken: ousd,
+        calls: [{ to: request.from.asset }, { to: depository }],
+      },
+    ])
+  })
+
+  test('estimates the first call on other chains and bounds a dependent one', async () => {
+    const request = relayRequest({
+      from: baseUsdcAccount(relayAccount.address),
+      to: tempoOusdAccount(relayAccount.address),
+    })
+    const { route, source } = setup({
+      request,
+      quote: (request) => relayQuote(request, 36_014n, { gas: [undefined, undefined] }),
+    })
+    source.state.gas = 100_000n
+    // (100,000 estimated + 500,000 bound) gas at 2.2 gwei, doubled.
+    await expect(route.quote(request)).resolves.toMatchObject({
+      fees: [{ amount: 2_640_000_000_000_000n }],
+    })
+    const estimates = source.calls.filter(({ method }) => method === 'eth_estimateGas')
+    expect(estimates.map(({ params }) => params)).toMatchObject([
+      [{ from: relayAccount.address, to: request.from.asset }],
+    ])
   })
 
   test("charges Tempo fees in the chain's fee token", async () => {
@@ -282,13 +345,27 @@ describe('guarantees', () => {
     })
   })
 
+  test('expires no later than the verified order', async () => {
+    const request = relayRequest({
+      from: baseUsdcAccount(relayAccount.address),
+      to: tempoOusdAccount(relayAccount.address),
+    })
+    const { route } = setup({
+      request,
+      quote: (request) => relayQuote(request, 36_014n, { orderDeadline: now + 50 }),
+    })
+    await expect(route.quote(request)).resolves.toMatchObject({ expiresAt: now + 50 })
+  })
+
   test('charges native gas, in wei, on other chains', async () => {
     const request = relayRequest({
       from: { ...baseUsdcAccount(relayAccount.address) },
       to: tempoOusdAccount(relayAccount.address),
     })
     const { route } = setup({ request })
+    // One-at-a-time calls must not expire between an approval and its deposit.
     await expect(route.quote(request)).resolves.toMatchObject({
+      expiresAt: request.deadline,
       fees: [{ asset: zeroAddress, network: 'eip155:8453', amount: 4_849_825_200_000_000n }],
     })
   })
@@ -401,6 +478,11 @@ describe('step verification', () => {
       outputMismatch,
     ],
     ['an expired order', (q) => edit(q, [...order, 'output', 'deadline'], now), outputMismatch],
+    [
+      'a non-integer order deadline',
+      (q) => edit(q, [...order, 'output', 'deadline'], String(now + 600)),
+      outputMismatch,
+    ],
     [
       'a refund on another chain',
       (q) => edit(q, [...order, 'inputs', 0, 'refunds', 0, 'chainId'], 'ethereum'),
@@ -736,6 +818,24 @@ describe('submit', () => {
     expect(source.sent).toHaveLength(0)
   })
 
+  test('sends the deposit after its approval even once the quote expires', async () => {
+    const request = relayRequest({
+      from: baseUsdcAccount(relayAccount.address),
+      to: tempoOusdAccount(relayAccount.address),
+    })
+    const { route, quote, source } = await quoted({ request })
+    const client = source.client as unknown as {
+      request(args: { method: string }): Promise<unknown>
+    }
+    const send = client.request
+    vi.spyOn(client, 'request').mockImplementation(async (args) => {
+      if (args.method === 'eth_sendRawTransaction') vi.setSystemTime((now + 60) * 1_000)
+      return send(args)
+    })
+    await route.submit({ quote: { ...quote, expiresAt: now + 30 }, request })
+    expect(source.sent).toHaveLength(2)
+  })
+
   test('refuses to sign an expired quote', async () => {
     const { route, request, quote, source } = await quoted()
     vi.setSystemTime((now + 25) * 1_000)
@@ -782,6 +882,7 @@ describe('status', () => {
       clients: options.client === false ? {} : { [base.id]: destination.client },
       fetch: api.fetch,
       url: 'https://relay.test',
+      settled: new Map<string, bigint>(),
     }
     return { destination, api, viem }
   }
@@ -836,12 +937,43 @@ describe('status', () => {
     })
   })
 
-  test('rethrows other receipt failures', async () => {
-    const { viem } = check({ status: 'success', txHashes: [fillHash] })
-    const failing = { ...viem, clients: { [base.id]: fakeChain(tempoChain).client } }
-    const client = failing.clients[base.id] as unknown as { request(): Promise<unknown> }
-    vi.spyOn(client, 'request').mockRejectedValue(new Error('rpc down'))
-    await expect(viemStatus(failing, operation(), context)).rejects.toThrow('rpc down')
+  test('stays pending while destination receipt reads fail', async () => {
+    const { viem, destination } = check({ status: 'success', txHashes: [fillHash] })
+    destination.state.failReceipts = true
+    await expect(viemStatus(viem, operation(), context)).resolves.toEqual({ status: 'pending' })
+  })
+
+  test('stops checking receipts once cancelled', async () => {
+    const { viem, destination } = check({ status: 'success', txHashes: [fillHash] })
+    const controller = new AbortController()
+    controller.abort(new Error('cancelled'))
+    await expect(viemStatus(viem, operation(), { signal: controller.signal })).rejects.toThrow(
+      'cancelled',
+    )
+    expect(destination.calls.some(({ method }) => method === 'eth_getTransactionReceipt')).toBe(
+      false,
+    )
+  })
+
+  test('checks at most eight destination transactions', async () => {
+    const { viem } = check({ status: 'success', txHashes: Array(8).fill(fillHash) })
+    await expect(viemStatus(viem, operation(), context)).resolves.toEqual({ status: 'completed' })
+    const { viem: many } = check({ status: 'success', txHashes: Array(9).fill(fillHash) })
+    await expect(viemStatus(many, operation(), context)).rejects.toThrow(
+      error('Relay Protocol success has no destination transaction'),
+    )
+  })
+
+  test('records the latest delivery block for the destination account', async () => {
+    const { viem, destination } = check({ status: 'success', txHashes: [fillHash, requestId] })
+    destination.state.receiptBlocks.set(fillHash, 7n).set(requestId, 5n)
+    await viemStatus(viem, operation(), context)
+    const key = `8453:${baseUsdcAccount(relayAccount.address).asset.toLowerCase()}:${relayAccount.address.toLowerCase()}`
+    expect(viem.settled.get(key)).toBe(7n)
+    // An older delivery never lowers the recorded block.
+    destination.state.receiptBlocks.set(fillHash, 3n).set(requestId, 3n)
+    await viemStatus(viem, operation(), context)
+    expect(viem.settled.get(key)).toBe(7n)
   })
 
   test.each([
@@ -888,10 +1020,70 @@ describe('status', () => {
   })
 
   test('rejects a failed status request', async () => {
-    const { viem } = check({}, { httpStatus: 502 })
+    const { viem } = check({}, { httpStatus: 404 })
     await expect(viemStatus(viem, operation(), context)).rejects.toThrow(
-      error('Relay Protocol status request failed with HTTP 502'),
+      error('Relay Protocol status request failed with HTTP 404'),
     )
+  })
+
+  test.each([429, 500, 503])('stays pending after a transient HTTP %i', async (httpStatus) => {
+    const { viem } = check({}, { httpStatus })
+    await expect(viemStatus(viem, operation(), context)).resolves.toEqual({ status: 'pending' })
+  })
+
+  test('stays pending when the status body fails to arrive', async () => {
+    const { viem } = check({})
+    const failing = { ...viem, fetch: () => Promise.resolve(new Response('{"status":')) }
+    await expect(viemStatus(failing, operation(), context)).resolves.toEqual({ status: 'pending' })
+  })
+
+  test('rejects a status body cancelled in flight', async () => {
+    const { viem } = check({})
+    const controller = new AbortController()
+    const failing = {
+      ...viem,
+      fetch: () => {
+        controller.abort(new Error('cancelled'))
+        return Promise.resolve(new Response('{"status":'))
+      },
+    }
+    await expect(viemStatus(failing, operation(), { signal: controller.signal })).rejects.toThrow(
+      'cancelled',
+    )
+  })
+
+  test('stays pending after a network failure', async () => {
+    const { viem } = check({})
+    const failing = { ...viem, fetch: () => Promise.reject(new TypeError('fetch failed')) }
+    await expect(viemStatus(failing, operation(), context)).resolves.toEqual({ status: 'pending' })
+  })
+
+  test('rejects a status request cancelled in flight', async () => {
+    const { viem } = check({})
+    const controller = new AbortController()
+    const failing = {
+      ...viem,
+      fetch: () => {
+        controller.abort(new Error('cancelled'))
+        return Promise.reject(new DOMException('aborted', 'AbortError'))
+      },
+    }
+    await expect(viemStatus(failing, operation(), { signal: controller.signal })).rejects.toThrow(
+      'cancelled',
+    )
+  })
+
+  test('calls fetch without a receiver', async () => {
+    const { viem } = check({})
+    const api = relayApi({ status: { status: 'waiting' } })
+    // Browser and Workers fetch throw unless called on the global or with no receiver.
+    const fetch = function (this: unknown, input: string) {
+      if (this !== undefined) throw new TypeError('Illegal invocation')
+      return api.fetch(input)
+    } as typeof globalThis.fetch
+    await expect(viemStatus({ ...viem, fetch }, operation(), context)).resolves.toEqual({
+      status: 'pending',
+    })
   })
 })
 
@@ -900,7 +1092,9 @@ describe('balance', () => {
     const chain = fakeChain(base)
     chain.state.balance = 7n
     const account = baseUsdcAccount(relayAccount.address)
-    await expect(viemBalance({ [base.id]: chain.client }, account)).resolves.toBe(7n)
+    await expect(
+      viemBalance({ clients: { [base.id]: chain.client }, settled: new Map() }, account),
+    ).resolves.toBe(7n)
     expect(chain.calls.find(({ method }) => method === 'eth_call')?.params).toMatchObject([
       { to: account.asset },
       'latest',
@@ -911,17 +1105,84 @@ describe('balance', () => {
     const chain = fakeChain(base)
     chain.state.nativeBalance = 9n
     const account = { ...baseUsdcAccount(relayAccount.address), asset: zeroAddress }
-    await expect(viemBalance({ [base.id]: chain.client }, account)).resolves.toBe(9n)
+    await expect(
+      viemBalance({ clients: { [base.id]: chain.client }, settled: new Map() }, account),
+    ).resolves.toBe(9n)
     expect(chain.calls.find(({ method }) => method === 'eth_getBalance')?.params).toEqual([
       relayAccount.address,
       'latest',
     ])
   })
 
-  test('requires a client for the account chain', () => {
-    expect(() => viemBalance({}, baseUsdcAccount(relayAccount.address))).toThrow(
-      new InvalidConfigurationError('No Viem client configured for chain 8453'),
-    )
+  describe('after a delivery', () => {
+    const account = baseUsdcAccount(relayAccount.address)
+    const delivered = (block: bigint) => {
+      const chain = fakeChain(base)
+      chain.state.balance = 7n
+      const settled = new Map([
+        [`8453:${account.asset.toLowerCase()}:${account.owner.toLowerCase()}`, block],
+      ])
+      return { chain, viem: { clients: { [base.id]: chain.client }, settled } }
+    }
+    const heads = (chain: ReturnType<typeof fakeChain>) =>
+      chain.calls.filter(({ method }) => method === 'eth_blockNumber').length
+
+    test('reads at the head once it reaches the delivery block', async () => {
+      const { chain, viem } = delivered(5n)
+      chain.state.head = 3n
+      chain.state.headStep = 1n
+      await expect(viemBalance(viem, account)).resolves.toBe(7n)
+      expect(heads(chain)).toBe(3)
+      expect(chain.calls.find(({ method }) => method === 'eth_call')?.params).toMatchObject([
+        {},
+        '0x5',
+      ])
+    })
+
+    test('reads immediately when the head is at the delivery block', async () => {
+      const { chain, viem } = delivered(2n)
+      await expect(viemBalance(viem, account)).resolves.toBe(7n)
+      expect(heads(chain)).toBe(1)
+    })
+
+    test('retries a read pinned to a block the backend cannot serve yet', async () => {
+      const { chain, viem } = delivered(2n)
+      const client = chain.client as unknown as {
+        request(args: { method: string }): Promise<unknown>
+      }
+      const send = client.request
+      let failures = 1
+      vi.spyOn(client, 'request').mockImplementation(async (args) => {
+        if (args.method === 'eth_call' && failures-- > 0) throw new Error('header not found')
+        return send(args)
+      })
+      await expect(viemBalance(viem, account)).resolves.toBe(7n)
+      expect(heads(chain)).toBe(2)
+    })
+
+    test('fails with the last RPC error after four failed reads', async () => {
+      const { chain, viem } = delivered(2n)
+      const client = chain.client as unknown as { request(): Promise<unknown> }
+      vi.spyOn(client, 'request').mockRejectedValue(new Error('header not found'))
+      const failure = await viemBalance(viem, account).catch((cause: unknown) => cause)
+      expect(failure).toStrictEqual(error('Destination RPC has not reached the delivery block'))
+      expect(((failure as Error).cause as Error).message).toContain('header not found')
+    })
+
+    test('fails after four reads that never reach the delivery block', async () => {
+      const { chain, viem } = delivered(9n)
+      await expect(viemBalance(viem, account)).rejects.toThrow(
+        error('Destination RPC has not reached the delivery block'),
+      )
+      expect(heads(chain)).toBe(4)
+      expect(chain.calls.some(({ method }) => method === 'eth_call')).toBe(false)
+    })
+  })
+
+  test('requires a client for the account chain', async () => {
+    await expect(
+      viemBalance({ clients: {}, settled: new Map() }, baseUsdcAccount(relayAccount.address)),
+    ).rejects.toThrow(new InvalidConfigurationError('No Viem client configured for chain 8453'))
   })
 })
 

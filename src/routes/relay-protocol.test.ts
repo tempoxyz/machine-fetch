@@ -145,6 +145,7 @@ const changedOutput = error('Relay Protocol quote changed the exact output amoun
 const invalidInput = error('Relay Protocol quote has an invalid input amount')
 const malformedSteps = error('Relay Protocol quote has malformed steps')
 const missingRequestId = error('Relay Protocol quote has no request ID')
+const mixedRequests = error('Relay Protocol quote steps belong to different requests')
 const invalidLimits = error('Relay Protocol spending limits are invalid')
 
 afterEach(() => vi.unstubAllGlobals())
@@ -226,6 +227,16 @@ describe('relayProtocolRoute', () => {
       1, 1, 1,
     ])
     expect(typeof relay.balance).toBe('function')
+  })
+
+  test('calls fetch without a receiver', async () => {
+    // Browser and Workers fetch throw unless called on the global or with no receiver.
+    const fetch = function (this: unknown) {
+      if (this !== undefined) throw new TypeError('Illegal invocation')
+      return Promise.resolve(response(providerQuote()))
+    } as typeof globalThis.fetch
+    const { relay } = route(providerQuote(), { fetch })
+    await expect(relay.quote(request)).resolves.toMatchObject({ reference: 'relay-request' })
   })
 
   test('rejects invalid Viem clients', () => {
@@ -485,12 +496,23 @@ describe('provider quote parsing', () => {
       amountIn: 1n,
     },
     {
-      name: 'the first step with a request ID',
-      quote: quoteWith(
-        ['steps'],
-        [{ id: 'approve' }, { requestId: '' }, { requestId: 'deposit' }, { requestId: 'later' }],
-      ),
+      name: 'every step and the quote sharing a request ID',
+      quote: quoteWith(['steps'], [{ requestId: 'deposit' }, { requestId: 'deposit' }]),
       reference: 'deposit',
+    },
+    {
+      name: 'an approval step without a request ID',
+      quote: quoteWith(['steps'], [{ id: 'approve' }, { requestId: 'deposit' }]),
+      reference: 'deposit',
+    },
+    {
+      name: 'a later step without a request ID',
+      quote: quoteWith(['steps'], [{ requestId: 'deposit' }, { id: 'check' }]),
+      reference: 'deposit',
+    },
+    {
+      name: 'a matching quote-level request ID',
+      quote: quoteWith(['requestId'], 'relay-request'),
     },
     {
       name: 'steps with only optional fields absent',
@@ -627,6 +649,19 @@ describe('provider quote parsing', () => {
       quote: quoteWith(['steps'], steps),
       error: missingRequestId,
     })),
+    ...[
+      [{ requestId: 'relay-request' }, { requestId: 'other' }],
+      [{ requestId: '' }, { requestId: 'relay-request' }],
+    ].map((steps) => ({
+      name: `steps ${JSON.stringify(steps)}`,
+      quote: quoteWith(['steps'], steps),
+      error: mixedRequests,
+    })),
+    {
+      name: 'another quote-level request ID',
+      quote: quoteWith(['requestId'], 'other'),
+      error: mixedRequests,
+    },
   ])('rejects $name', async ({ quote, error }) => {
     const { relay, guarantees } = route(quote)
     await expect(relay.quote(request)).rejects.toStrictEqual(error)
