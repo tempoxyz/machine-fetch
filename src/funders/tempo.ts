@@ -1,7 +1,7 @@
 import { type Address, getAddress } from 'viem'
 import { tempo } from 'viem/chains'
 import { pathusd, usdce } from 'viem/tokens'
-import { FundingError } from '../core/errors.js'
+import { InvalidConfigurationError } from '../core/errors.js'
 import { assetKey, isEvmAddress } from '../core/validate.js'
 import type { Funder } from '../interfaces/funder.js'
 
@@ -32,21 +32,22 @@ export type TempoDexContext = Readonly<{
 
 /** Options for Mppx's canonical Tempo stablecoin DEX route. */
 export type TempoDexFunderOptions = Readonly<{
-  /** Tempo chain ID; set explicitly for testnet or local Tempo nodes. Defaults to mainnet. */
-  chainId?: number
+  /** Tempo chain ID; set explicitly for testnet or local Tempo nodes. @default 4217 (Tempo mainnet) */
+  chainId?: number | undefined
   /**
-   * Funding tokens to try first, in order; defaults to canonical pathUSD then USDC. Mppx appends
-   * pathUSD and USDC to every swap list, so this sets priority and is not an allowlist.
-   * Inputs that are the requested token, or in another currency under `sameCurrencyOnly`, are
-   * skipped; when none remains, auto-swap is disabled for that payment. A bare address is a USD
-   * token; pass `{ address, currency }` for any other currency.
+   * Funding tokens to try first, in order. Mppx appends pathUSD and USDC to every swap list, so
+   * this sets priority and is not an allowlist. Inputs that are the requested token, or in another
+   * currency under `sameCurrencyOnly`, are skipped; when none remains, auto-swap is disabled for
+   * that payment. A bare address is a USD token; pass `{ address, currency }` for any other
+   * currency.
+   * @default [pathUSD, USDC]
    */
-  preferredInputs?: readonly (Address | TempoToken)[]
+  preferredInputs?: readonly (Address | TempoToken)[] | undefined
   /**
-   * Requested tokens eligible for automatic acquisition, in the same form as `preferredInputs`;
-   * defaults to canonical pathUSD and USDC.
+   * Requested tokens eligible for automatic acquisition, in the same form as `preferredInputs`.
+   * @default [pathUSD, USDC]
    */
-  outputs?: readonly (Address | TempoToken)[]
+  outputs?: readonly (Address | TempoToken)[] | undefined
 }>
 
 /**
@@ -61,7 +62,7 @@ export type TempoDexFunderOptions = Readonly<{
 export function tempoDexFunder(options: TempoDexFunderOptions = {}): Funder<TempoDexContext> {
   const chainId = options.chainId ?? tempo.id
   if (!Number.isSafeInteger(chainId) || chainId <= 0)
-    throw configuration('Tempo chain ID must be a positive safe integer')
+    throw new InvalidConfigurationError('Tempo chain ID must be a positive safe integer')
   const inputs = tokens(options.preferredInputs)
   const outputs = tokens(options.outputs)
   const network = `eip155:${chainId}`
@@ -126,12 +127,9 @@ function tokens(configured: TempoDexFunderOptions['outputs']): readonly TempoTok
 function token(configured: Address | TempoToken): TempoToken {
   const { address, currency } =
     typeof configured === 'string' ? { address: configured, currency: 'USD' } : configured
-  if (!isEvmAddress(address)) throw configuration('Tempo token address must be an EVM address')
+  if (!isEvmAddress(address))
+    throw new InvalidConfigurationError('Tempo token address must be an EVM address')
   if (typeof currency !== 'string' || !currency.trim())
-    throw configuration('Tempo token currency must be a non-empty string')
+    throw new InvalidConfigurationError('Tempo token currency must be a non-empty string')
   return Object.freeze({ address: getAddress(address), currency: currency.toUpperCase() })
-}
-
-function configuration(message: string): FundingError {
-  return new FundingError(message, { code: 'INVALID_CONFIGURATION' })
 }

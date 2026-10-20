@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert'
-import { mppxFetch } from 'machine-fetch/adapters/mppx'
-import { memoryStore } from 'machine-fetch/stores/memory'
+import { MachineFetch } from 'machine-fetch'
+import { MemoryStore } from 'machine-fetch/stores/memory'
 import { evm } from 'mppx/client'
 import { createClient, type Hex, http } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
@@ -31,24 +31,25 @@ export async function run(options: ClientOptions): Promise<void> {
   const funder = relay({
     // Faucet-funded demo only; use a persistent store and a persisted operation ID for restart
     // recovery.
-    operations: memoryStore(),
+    operations: MemoryStore.create(),
     payerPrivateKey: privateKey,
     relayPrivateKey: options.relayPrivateKey,
   })
   const events: string[] = []
-  const fetchPaid = mppxFetch({
+  const fetchPaid = MachineFetch.create({
     methods: [evm({ account, currencies: [evm.assets.baseSepolia.USDC] })],
     funders: [funder],
-    onEvent(event) {
-      events.push(event.type)
-      if (event.type === 'payment.challenge') {
-        assert.equal(event.requirement.protocol, 'x402')
-        assert.equal(event.requirement.method, 'exact')
-        assert.equal(event.requirement.network, 'eip155:84532')
-        assert.equal(event.requirement.asset.toLowerCase(), baseUsdc.toLowerCase())
-        assert.equal(event.requirement.amount, 1_000n)
-      }
+    onPaymentRequired(event) {
+      events.push('payment.challenge')
+      assert.equal(event.requirement.protocol, 'x402')
+      assert.equal(event.requirement.method, 'exact')
+      assert.equal(event.requirement.network, 'eip155:84532')
+      assert.equal(event.requirement.asset.toLowerCase(), baseUsdc.toLowerCase())
+      assert.equal(event.requirement.amount, 1_000n)
     },
+    onFundingComplete: () => void events.push('funding.complete'),
+    onPaymentReady: () => void events.push('payment.ready'),
+    onPaymentFailed: () => void events.push('payment.failed'),
     policy: {
       deadlineSeconds: 90,
       maxPayment: { amount: '0.001', currency: 'USD' },

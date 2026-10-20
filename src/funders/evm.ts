@@ -6,6 +6,7 @@ import {
   FundingError,
   FundingRecoveryError,
   InsufficientFundsError,
+  InvalidConfigurationError,
   NoRouteError,
 } from '../core/errors.js'
 import { addSlippage } from '../core/policy.js'
@@ -59,11 +60,13 @@ type Candidate = Readonly<{
 /** Validates a caller-owned route and returns a frozen snapshot of its route fields. */
 export function evmRoute(route: EvmRoute): EvmRoute {
   if (typeof route.name !== 'string' || !route.name.trim())
-    throw configuration('EVM route name must be a non-empty string')
+    throw new InvalidConfigurationError('EVM route name must be a non-empty string')
   if (route.executionMode !== undefined && !executionModes.includes(route.executionMode))
-    throw configuration('EVM route executionMode must be bounded or provider-managed')
+    throw new InvalidConfigurationError(
+      'EVM route executionMode must be bounded or provider-managed',
+    )
   if (typeof route.quote !== 'function' || typeof route.execute !== 'function')
-    throw configuration('EVM route quote and execute must be functions')
+    throw new InvalidConfigurationError('EVM route quote and execute must be functions')
   return Object.freeze({
     // Reads prototype getters too, so class-based routes keep their name.
     name: route.name,
@@ -97,14 +100,17 @@ export function evmFunder(options: EvmFunderOptions): Funder {
     async prepare(requirement, context) {
       context.signal.throwIfAborted()
       const resolved = resolveRequirement(requirement, configured.outputs)
-      if (!resolved) throw configuration('EVM payment token is not configured')
+      if (!resolved) throw new InvalidConfigurationError('EVM payment token is not configured')
       const client = await configured.client(resolved.chainId)
-      if (!client) throw configuration(`No Viem client configured for chain ${resolved.chainId}`)
+      if (!client)
+        throw new InvalidConfigurationError(
+          `No Viem client configured for chain ${resolved.chainId}`,
+        )
       const account = configured.account ?? client.account?.address
-      if (!account) throw configuration('An EVM account address is required')
+      if (!account) throw new InvalidConfigurationError('An EVM account address is required')
       // Funds acquired by an account that will not sign the payment cannot pay for it.
       if (!isPayer(context.payer, account))
-        throw configuration('EVM funding account is not the payer')
+        throw new InvalidConfigurationError('EVM funding account is not the payer')
       // Stryker disable next-line MethodExpression: any consistent case fold yields equal lock keys
       const key = `${resolved.chainId}:${account.toLowerCase()}`
       return withLock(locks, key, () =>
@@ -143,7 +149,7 @@ async function acquire(acquisition: Acquisition): Promise<PaymentPreparation> {
     }),
   )
   // The route has executed, so funds may have moved even if verification fails.
-  const recovery = (detail: Readonly<{ cause?: unknown; message?: string }>) =>
+  const recovery = (detail: Readonly<{ cause?: unknown; message?: string | undefined }>) =>
     new FundingRecoveryError(context.operationId, {
       ...detail,
       ...(result?.reference ? { reference: result.reference } : {}),
@@ -369,15 +375,18 @@ async function withLock<value>(
 }
 
 function validateOptions(options: EvmFunderOptions): void {
-  if (options.outputs.length === 0) throw configuration('At least one payment token is required')
-  if (options.inputs.length === 0) throw configuration('At least one source token is required')
-  if (options.routes.length === 0) throw configuration('At least one trusted route is required')
+  if (options.outputs.length === 0)
+    throw new InvalidConfigurationError('At least one payment token is required')
+  if (options.inputs.length === 0)
+    throw new InvalidConfigurationError('At least one source token is required')
+  if (options.routes.length === 0)
+    throw new InvalidConfigurationError('At least one trusted route is required')
   assertQuoteOptions(options)
   for (const token of [...options.outputs, ...options.inputs]) {
     if (!isTokenDecimals(token.decimals))
-      throw configuration('Token decimals must be an integer from 0 to 255')
+      throw new InvalidConfigurationError('Token decimals must be an integer from 0 to 255')
     if (!Object.values(token.addresses).every(isEvmAddress))
-      throw configuration('Token addresses must be EVM addresses')
+      throw new InvalidConfigurationError('Token addresses must be EVM addresses')
   }
 }
 
@@ -403,8 +412,4 @@ function tokenSnapshot(token: Token): Token {
   // Stryker disable next-line CallExpression: defense in depth; routes get resolved copies
   Object.freeze(snapshot)
   return snapshot
-}
-
-function configuration(message: string): FundingError {
-  return new FundingError(message, { code: 'INVALID_CONFIGURATION' })
 }

@@ -1,6 +1,6 @@
-import { fundPayment, planPayment } from 'machine-fetch'
-import type { BoundedCrossChainQuote, CrossChainRoute } from 'machine-fetch/interfaces/evm'
-import { baseUsdcAccount, tempoOusdAccount } from 'machine-fetch/presets'
+import { Payment } from 'machine-fetch'
+import type { CrossChain } from 'machine-fetch/cross-chain'
+import { Presets } from 'machine-fetch/presets'
 import type { Address } from 'viem'
 import { zeroAddress } from 'viem'
 import { describe, expect, test, vi } from 'vitest'
@@ -8,8 +8,8 @@ import { fundingState } from '../test/fixtures/cross-chain.js'
 import { tempoOusdToBaseUsdc } from './tempo-base-relay.js'
 
 const account = '0x0000000000000000000000000000000000000001' as Address
-const ousd = tempoOusdAccount(zeroAddress).asset
-const destination = baseUsdcAccount(account)
+const ousd = Presets.tempoOusdAccount(zeroAddress).asset
+const destination = Presets.baseUsdcAccount(account)
 const requirement = {
   protocol: 'x402',
   method: 'exact',
@@ -24,7 +24,7 @@ describe('Tempo-to-Base example composition', () => {
     'uses shared relay funding with a starting balance of %s',
     async (balance) => {
       let current = balance
-      const quoteExactOutput = vi.fn<CrossChainRoute<BoundedCrossChainQuote>['quote']>(
+      const quoteExactOutput = vi.fn<CrossChain.Route<CrossChain.BoundedQuote>['quote']>(
         (request) => ({
           maxAmountIn: 61n,
           amountOut: request.amountOut,
@@ -36,7 +36,7 @@ describe('Tempo-to-Base example composition', () => {
           reference: 'quote',
         }),
       )
-      const submit = vi.fn<CrossChainRoute<BoundedCrossChainQuote>['submit']>(() => {
+      const submit = vi.fn<CrossChain.Route<CrossChain.BoundedQuote>['submit']>(() => {
         current = 100n
         return { status: 'confirmed', reference: 'fill' }
       })
@@ -53,12 +53,12 @@ describe('Tempo-to-Base example composition', () => {
         destinationAccount: account,
         readBaseUsdcBalance,
       })
-      const paymentPlan = await planPayment(requirement, {
+      const paymentPlan = await Payment.plan(requirement, {
         funders: [source],
         policy: { maxPayment: { amount: '0.25', currency: 'USD' } },
       })
       expect(paymentPlan.requirement).toMatchObject({ currency: 'USD', decimals: 6 })
-      const result = await fundPayment(paymentPlan)
+      const result = await Payment.fund(paymentPlan)
       expect(result?.funding?.status).toBe(balance === 100n ? 'available' : 'acquired')
       expect(readBaseUsdcBalance).toHaveBeenCalledWith(account)
       if (balance === 100n) {

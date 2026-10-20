@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { uniswap } from '../../../examples/swap-x402/uniswap.js'
 import { mppxFetch } from '../../../src/adapters/mppx.js'
 import { x402Fetch } from '../../../src/adapters/x402.js'
-import { PaymentPolicyError } from '../../../src/core/errors.js'
+import { LimitExceededError } from '../../../src/core/errors.js'
 import { tempoDexFunder } from '../../../src/funders/tempo.js'
 import type { EvmExecuteRequest } from '../../../src/interfaces/evm.js'
 import { withServer } from './runtime.js'
@@ -123,7 +123,7 @@ describe('runnable paid servers', () => {
     try {
       await withServer(tempoServer(), async (origin) => {
         await expect(fetchPaid(`${origin}${path}`)).rejects.toThrow(
-          allowed ? beforeSigning : PaymentPolicyError,
+          allowed ? beforeSigning : LimitExceededError,
         )
       })
       if (allowed)

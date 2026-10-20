@@ -1,5 +1,5 @@
 import { failureCause, settleConcurrent } from '../core/concurrent.js'
-import { FundingError, NoRouteError, PaymentPolicyError } from '../core/errors.js'
+import { FundingError, InvalidConfigurationError, NoRouteError } from '../core/errors.js'
 import { immutableSnapshot } from '../core/immutable.js'
 import { addSlippage, resolvePolicy } from '../core/policy.js'
 import { acquiredReceipt, availableReceipt } from '../core/receipt.js'
@@ -74,7 +74,9 @@ export function crossChainFunder(options: CrossChainFunderOptions): CrossChainFu
   ): Promise<PaymentPreparation> => {
     outerSignal.throwIfAborted()
     if (!matchesDestination(requirement, to))
-      throw configuration('Cross-chain destination does not match the selected payment')
+      throw new InvalidConfigurationError(
+        'Cross-chain destination does not match the selected payment',
+      )
     if (policy.sameCurrencyOnly && from.currency.toUpperCase() !== to.currency.toUpperCase())
       throw new NoRouteError('Cross-chain source and destination currencies do not match')
     assertOperationId(operationId)
@@ -132,13 +134,11 @@ export function crossChainFunder(options: CrossChainFunderOptions): CrossChainFu
         minimum < 0n ||
         target < minimum
       )
-        throw configuration('Invalid balance replenishment settings')
+        throw new InvalidConfigurationError('Invalid balance replenishment settings')
       assertOperationId(operationId)
       // Replenishment is not a payment, so a payment ceiling here would be silently meaningless.
       if (Object.hasOwn(topUp.policy ?? {}, 'maxPayment'))
-        throw new PaymentPolicyError('ensureBalance policy cannot include maxPayment', {
-          code: 'INVALID_CONFIGURATION',
-        })
+        throw new InvalidConfigurationError('ensureBalance policy cannot include maxPayment')
       const policy = resolvePolicy(topUp.policy)
       const signal = topUp.signal ?? neverAborted
       signal.throwIfAborted()
@@ -172,7 +172,7 @@ export function crossChainFunder(options: CrossChainFunderOptions): CrossChainFu
     async prepare(requirement, context) {
       // Funds delivered to an account that will not sign the payment cannot pay for it.
       if (!isPayer(context.payer, to.owner))
-        throw configuration('Cross-chain destination account is not the payer')
+        throw new InvalidConfigurationError('Cross-chain destination account is not the payer')
       return fund(requirement, context.policy, context.operationId, context.signal)
     },
   })
@@ -390,7 +390,7 @@ function requirementKeyOf(requirement: PaymentRequirement): string {
 
 function assertOperationId(operationId: string): void {
   if (typeof operationId !== 'string' || !operationId.trim())
-    throw configuration('Cross-chain operation ID must be a non-empty string')
+    throw new InvalidConfigurationError('Cross-chain operation ID must be a non-empty string')
 }
 
 function settingsOf(options: CrossChainFunderOptions): Settings {
@@ -401,25 +401,26 @@ function settingsOf(options: CrossChainFunderOptions): Settings {
     typeof store.claim !== 'function' ||
     typeof store.setReference !== 'function'
   )
-    throw configuration('A durable operation store is required')
+    throw new InvalidConfigurationError('A durable operation store is required')
   if (typeof options.balance !== 'function')
-    throw configuration('A destination balance reader is required')
+    throw new InvalidConfigurationError('A destination balance reader is required')
   if (options.pollIntervalMs !== undefined && !isPositive(options.pollIntervalMs))
-    throw configuration('pollIntervalMs must be positive')
+    throw new InvalidConfigurationError('pollIntervalMs must be positive')
   if (!Array.isArray(routes) || routes.length === 0)
-    throw configuration('At least one trusted cross-chain route is required')
+    throw new InvalidConfigurationError('At least one trusted cross-chain route is required')
   assertQuoteOptions(options)
   const names = new Set<string>()
   for (const route of routes) {
     if (!isRecord(route) || typeof route.name !== 'string' || !route.name.trim())
-      throw configuration('Cross-chain route name must be a non-empty string')
-    if (names.has(route.name)) throw configuration(`Duplicate cross-chain route: ${route.name}`)
+      throw new InvalidConfigurationError('Cross-chain route name must be a non-empty string')
+    if (names.has(route.name))
+      throw new InvalidConfigurationError(`Duplicate cross-chain route: ${route.name}`)
     if (
       typeof route.quote !== 'function' ||
       typeof route.submit !== 'function' ||
       typeof route.status !== 'function'
     )
-      throw configuration(
+      throw new InvalidConfigurationError(
         `Cross-chain route ${route.name} must implement quote, submit, and status`,
       )
     names.add(route.name)
@@ -438,15 +439,15 @@ function settingsOf(options: CrossChainFunderOptions): Settings {
 
 function accountSnapshot(account: EvmTokenAccount): EvmTokenAccount {
   if (!Number.isSafeInteger(account?.chainId) || account.chainId <= 0)
-    throw configuration('Funding account chainId must be a positive safe integer')
+    throw new InvalidConfigurationError('Funding account chainId must be a positive safe integer')
   if (account.network !== `eip155:${account.chainId}`)
-    throw configuration('Funding account network must match chainId')
+    throw new InvalidConfigurationError('Funding account network must match chainId')
   if (!isEvmAddress(account.owner) || !isEvmAddress(account.asset))
-    throw configuration('Funding account and asset must be EVM addresses')
+    throw new InvalidConfigurationError('Funding account and asset must be EVM addresses')
   if (typeof account.currency !== 'string' || !account.currency.trim())
-    throw configuration('Funding account currency must be a non-empty string')
+    throw new InvalidConfigurationError('Funding account currency must be a non-empty string')
   if (!isTokenDecimals(account.decimals))
-    throw configuration('Funding account decimals must be an integer from 0 to 255')
+    throw new InvalidConfigurationError('Funding account decimals must be an integer from 0 to 255')
   return Object.freeze({ ...account })
 }
 
@@ -472,7 +473,7 @@ function assertOperation(
     !sameAccount(operation.request.from, from) ||
     !sameAccount(operation.request.to, to)
   )
-    throw configuration('Operation ID belongs to a different funding intent')
+    throw new InvalidConfigurationError('Operation ID belongs to a different funding intent')
 }
 
 function validGuarantees(
@@ -543,8 +544,4 @@ async function readBalance(read: Settings['balance'], account: EvmTokenAccount):
 
 function isText(value: unknown): value is string {
   return typeof value === 'string' && value !== ''
-}
-
-function configuration(message: string): FundingError {
-  return new FundingError(message, { code: 'INVALID_CONFIGURATION' })
 }

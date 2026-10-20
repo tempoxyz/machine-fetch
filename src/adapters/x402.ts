@@ -1,7 +1,7 @@
 import type { PaymentCreationContext, x402Client } from '@x402/core/client'
 import type { PaymentRequired } from '@x402/core/types'
 import { wrapFetchWithPayment } from '@x402/fetch'
-import { MachineFetchError } from '../core/errors.js'
+import { DisposedError, InvalidConfigurationError, type MachineFetchError } from '../core/errors.js'
 import { machineFetch } from '../core/machine-fetch.js'
 import type {
   BeforePayment,
@@ -57,9 +57,7 @@ export function fromX402(client: x402Client, options: FromX402Options = {}): Pay
   return {
     bind({ beforePayment }) {
       if (state.binding)
-        throw new MachineFetchError('This x402 client is already bound to machine-fetch', {
-          code: 'INVALID_CONFIGURATION',
-        })
+        throw new InvalidConfigurationError('This x402 client is already bound to machine-fetch')
       const binding: Binding = Object.freeze({ beforePayment })
       state.binding = binding
       return {
@@ -137,11 +135,9 @@ function getState(client: x402Client): ClientState {
       const creation = state.creation
       if (creation?.paymentRequired !== upstream.paymentRequired) {
         if (state.binding || creation)
-          throw new MachineFetchError(
+          throw new InvalidConfigurationError(
             'A bound x402 client creates payments only through its fetch',
-            {
-              code: 'INVALID_CONFIGURATION',
-            },
+            {},
           )
         return
       }
@@ -154,9 +150,7 @@ function getState(client: x402Client): ClientState {
       creation.context.signal.throwIfAborted()
       if (creation.binding !== state.binding) throw disposed()
       if (prepared?.context !== undefined)
-        throw new MachineFetchError('x402 funders cannot provide credential context', {
-          code: 'INVALID_CONFIGURATION',
-        })
+        throw new InvalidConfigurationError('x402 funders cannot provide credential context')
     } catch (cause) {
       // This hook runs outside upstream credential recovery, so rejection cannot be bypassed.
       throw cause instanceof Error ? cause : new Error('Payment preparation failed')
@@ -166,5 +160,5 @@ function getState(client: x402Client): ClientState {
 }
 
 function disposed(): MachineFetchError {
-  return new MachineFetchError('x402 payment client binding was disposed', { code: 'DISPOSED' })
+  return new DisposedError('x402 payment client binding was disposed')
 }

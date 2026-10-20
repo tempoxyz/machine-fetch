@@ -74,7 +74,9 @@ export function checkRelease(
 }
 
 /** Reports every backend failure, such as I/O or quota errors, as OperationStoreError. */
-export function guardStore(store: Required<CrossChainOperationStore>): CrossChainOperationStore {
+export function guardStore(
+  store: { [key in keyof CrossChainOperationStore]-?: NonNullable<CrossChainOperationStore[key]> },
+): CrossChainOperationStore {
   const guarded =
     <args extends unknown[], result>(method: (...args: args) => result | Promise<result>) =>
     async (...args: args): Promise<result> => {

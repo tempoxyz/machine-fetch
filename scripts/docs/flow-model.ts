@@ -72,7 +72,7 @@ export const SCENARIOS: readonly Scenario[] = [
       {
         node: 'fund',
         title: 'Fund',
-        body: 'The wallet only holds pathUSD, so tempoDexFunder swaps into USDC atomically with the payment.',
+        body: 'The wallet only holds pathUSD, so TempoDexFunder swaps into USDC atomically with the payment.',
         log: '  funding.complete  pathUSD → USDC',
       },
       {

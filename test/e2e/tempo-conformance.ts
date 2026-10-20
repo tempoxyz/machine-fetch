@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { closeSync, openSync, writeFileSync } from 'node:fs'
-import { mppxFetch } from 'machine-fetch/adapters/mppx'
-import { tempoDexFunder } from 'machine-fetch/funders/tempo'
+import { MachineFetch } from 'machine-fetch'
+import { TempoDexFunder } from 'machine-fetch/tempo'
 import { Receipt } from 'mppx'
 import { tempo } from 'mppx/client'
 import { type Address, createClient, type Hex, http, parseEventLogs } from 'viem'
@@ -61,7 +61,7 @@ await runLocal(async (local) => {
     assert.equal(await balance(), amount)
   }
   const request = async (origin: string, inputs: readonly Address[]) => {
-    const paid = mppxFetch({
+    const paid = MachineFetch.create({
       methods: [
         tempo.charge({
           account: local.payer,
@@ -70,7 +70,11 @@ await runLocal(async (local) => {
         }),
       ],
       funders: [
-        tempoDexFunder({ chainId: 31337, preferredInputs: inputs, outputs: [local.tempoUsdc] }),
+        TempoDexFunder.create({
+          chainId: 31337,
+          preferredInputs: inputs,
+          outputs: [local.tempoUsdc],
+        }),
       ],
       policy: {
         maxPayment: [{ network: 'eip155:31337', asset: local.tempoUsdc, amount: 10_000n }],

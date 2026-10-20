@@ -1,11 +1,11 @@
-import { mppxExtension } from 'machine-fetch/adapters/mppx'
+import { MppxFetch } from 'machine-fetch/mppx'
 import { type TempoBaseRelaySourceOptions, tempoOusdToBaseUsdc } from './tempo-base-relay.js'
 
 /** Build a CLI config with application dependencies; export its result from mppx.config.ts. */
 export function createCrossChainConfig(funding: TempoBaseRelaySourceOptions) {
   return {
     extensions: [
-      mppxExtension({
+      MppxFetch.extension({
         funders: [tempoOusdToBaseUsdc(funding)],
         policy: {
           maxPayment: { amount: '0.25', currency: 'USD' },

@@ -4,11 +4,159 @@
 
 ```ts
 
+import { Mppx } from 'mppx/client';
+import { Transport } from 'mppx/client';
+
 // @public
-export class FundingError extends MachineFetchError {
-    constructor(message: string, options?: Readonly<{
-        cause?: unknown;
-        code?: FundingErrorCode;
+type AcquiredReceipt = Readonly<{
+    status: 'acquired';
+    route: string;
+    input: Readonly<{
+        network: string;
+        asset: string;
+        quotedAmount: bigint;
+        amount?: bigint | undefined;
+    }>;
+    output: Readonly<{
+        network: string;
+        asset: string;
+        amount: bigint;
+    }>;
+    reference?: string | undefined;
+}>;
+
+// @public
+type AssetAmount = Readonly<{
+    network: string;
+    asset: string;
+    amount: bigint;
+}>;
+
+// @public
+type AvailableReceipt = Readonly<{
+    status: 'available';
+    network: string;
+    asset: string;
+    amount: bigint;
+}>;
+
+// @public
+type BaseErrorType = MachineFetchError & {
+    name: 'Errors.BaseError';
+};
+
+// @public
+type BeforePayment<context = never> = (requirement: PaymentRequirement, context: PaymentContext) => Promise<PaymentPreparation<context> | undefined>;
+
+// @public
+type BoundPaymentClient = Readonly<{
+    fetch(input: RequestInfo | URL, init: RequestInit | undefined, context: PaymentContext): Promise<Response>;
+    raw: typeof globalThis.fetch;
+    dispose?: (() => void) | undefined;
+}>;
+
+// @public
+const create: <const methods extends Mppx.Methods, const transport extends Transport.AnyTransport = Transport.Transport>(options: create.Options<methods, transport>) => MachineFetch_2;
+
+// @public (undocumented)
+namespace create {
+    type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+    type Options<methods extends Mppx.Methods = Mppx.Methods, transport extends Transport.AnyTransport = Transport.Transport> = MppxFetchOptions<methods, transport>;
+}
+
+// @public
+class DisposedError extends MachineFetchError {
+    constructor(shortMessage: string, options?: MachineFetchErrorOptions);
+    // (undocumented)
+    readonly code: 'DISPOSED';
+    // (undocumented)
+    readonly name: string;
+}
+
+// @public
+type DisposedErrorType = DisposedError & {
+    name: 'MachineFetch.DisposedError';
+};
+
+declare namespace Errors {
+    export {
+        BaseErrorType,
+        GlobalErrorType,
+        InvalidConfigurationErrorType,
+        MachineFetchErrorCode as Code,
+        MachineFetchErrorOptions as Options,
+        MachineFetchErrorType as ErrorType,
+        OperationStoreErrorType,
+        InvalidConfigurationError,
+        MachineFetchError as BaseError,
+        OperationStoreError
+    }
+}
+export { Errors }
+
+// @public
+type ErrorType = Errors.ErrorType | Errors.GlobalErrorType;
+
+// @public
+const from: <context = never>(client: PaymentClient<context>, options?: from.Options<context>) => MachineFetch_2;
+
+// @public (undocumented)
+namespace from {
+    type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+    type Options<context = never> = Omit<MachineFetchOptions<context>, 'client'>;
+}
+
+// @public
+const fund: <context = never>(plan: PaymentPlan<context>, context?: Partial<PaymentContext>) => Promise<PaymentPreparation<context> | undefined>;
+
+// @public (undocumented)
+namespace fund {
+    type ErrorType = Errors.InvalidConfigurationErrorType | Funder.FundingErrorType | Funder.NoRouteErrorType | Funder.InsufficientFundsErrorType | Funder.FundingRecoveryErrorType | Errors.OperationStoreErrorType | Errors.GlobalErrorType;
+}
+
+// @public
+type FundContext = PaymentContext & Readonly<{
+    policy: ResolvedPaymentPolicy;
+}>;
+
+declare namespace Funder {
+    export {
+        FundingErrorCode as ErrorCode,
+        FundingErrorType,
+        FundingRecoveryErrorType,
+        InsufficientFundsErrorType,
+        NoRouteErrorType,
+        FundingError,
+        FundingRecoveryError,
+        InsufficientFundsError,
+        NoRouteError,
+        AcquiredReceipt,
+        AvailableReceipt,
+        FundContext as Context,
+        Funder_2 as Funder,
+        FundingReceipt as Receipt
+    }
+}
+export { Funder }
+
+// @public
+type Funder_2<context = never> = Readonly<{
+    name: string;
+    enforcesFundingSpend?: boolean | undefined;
+    resolve?: ((requirement: PaymentRequirement) => MaybePromise<PaymentRequirement | undefined>) | undefined;
+    prepare(requirement: PaymentRequirement, context: FundContext): MaybePromise<PaymentPreparation<context> | undefined>;
+}>;
+
+// @public
+type FundingCompleteEvent = PaymentEvent & Readonly<{
+    funder: string;
+    receipt: FundingReceipt;
+}>;
+
+// @public
+class FundingError extends MachineFetchError {
+    constructor(shortMessage: string, options?: MachineFetchErrorOptions & Readonly<{
+        code?: FundingErrorCode | undefined;
     }>);
     // (undocumented)
     readonly code: FundingErrorCode;
@@ -17,14 +165,30 @@ export class FundingError extends MachineFetchError {
 }
 
 // @public
-export type FundingErrorCode = 'INVALID_CONFIGURATION' | 'FUNDING_FAILED' | 'NO_ROUTE' | 'INSUFFICIENT_FUNDS' | 'RECOVERY_REQUIRED';
+type FundingErrorCode = 'FUNDING_FAILED' | 'NO_ROUTE' | 'INSUFFICIENT_FUNDS' | 'RECOVERY_REQUIRED';
 
 // @public
-export class FundingRecoveryError extends FundingError {
-    constructor(operationId: string, options?: Readonly<{
-        cause?: unknown;
-        message?: string;
-        reference?: string;
+type FundingErrorType = FundingError & {
+    name: 'Funder.FundingError';
+    code: 'FUNDING_FAILED';
+};
+
+// @public
+type FundingPolicy = Readonly<{
+    maxFundingSpend?: readonly AssetAmount[] | undefined;
+    sameCurrencyOnly?: boolean | undefined;
+    maxSlippageBps?: number | undefined;
+    deadlineSeconds?: number | undefined;
+}>;
+
+// @public
+type FundingReceipt = AvailableReceipt | AcquiredReceipt;
+
+// @public
+class FundingRecoveryError extends FundingError {
+    constructor(operationId: string, options?: MachineFetchErrorOptions & Readonly<{
+        message?: string | undefined;
+        reference?: string | undefined;
     }>);
     // (undocumented)
     readonly code: 'RECOVERY_REQUIRED';
@@ -35,13 +199,18 @@ export class FundingRecoveryError extends FundingError {
 }
 
 // @public
-export function fundPayment<context = never>(paymentPlan: PaymentPlan<context>, context?: Partial<PaymentContext>): Promise<PaymentPreparation<context> | undefined>;
+type FundingRecoveryErrorType = FundingRecoveryError & {
+    name: 'Funder.FundingRecoveryError';
+};
 
 // @public
-export class InsufficientFundsError extends FundingError {
-    constructor(message: string, options?: Readonly<{
-        cause?: unknown;
-    }>);
+type GlobalErrorType<name extends string = 'Error'> = Error & {
+    name: name;
+};
+
+// @public
+class InsufficientFundsError extends FundingError {
+    constructor(shortMessage: string, options?: MachineFetchErrorOptions);
     // (undocumented)
     readonly code: 'INSUFFICIENT_FUNDS';
     // (undocumented)
@@ -49,25 +218,99 @@ export class InsufficientFundsError extends FundingError {
 }
 
 // @public
-export function machineFetch<context = never>(options: MachineFetchOptions<context>): MachineFetch;
+type InsufficientFundsErrorType = InsufficientFundsError & {
+    name: 'Funder.InsufficientFundsError';
+};
 
 // @public
-export class MachineFetchError extends Error {
-    constructor(message: string, options: Readonly<{
-        cause?: unknown;
-        code: MachineFetchErrorCode;
-    }>);
+class InvalidConfigurationError extends MachineFetchError {
+    constructor(shortMessage: string, options?: MachineFetchErrorOptions);
     // (undocumented)
-    readonly code: MachineFetchErrorCode;
+    readonly code: 'INVALID_CONFIGURATION';
     // (undocumented)
     readonly name: string;
 }
 
 // @public
-export type MachineFetchErrorCode =
+type InvalidConfigurationErrorType = InvalidConfigurationError & {
+    name: 'Errors.InvalidConfigurationError';
+};
+
+// @public
+class InvalidPaymentError extends PaymentPolicyError {
+    constructor(shortMessage: string, options?: MachineFetchErrorOptions);
+    // (undocumented)
+    readonly code: 'INVALID_PAYMENT';
+    // (undocumented)
+    readonly name: string;
+}
+
+// @public
+type InvalidPaymentErrorType = InvalidPaymentError & {
+    name: 'Policy.InvalidPaymentError';
+};
+
+// @public
+class LimitExceededError extends PaymentPolicyError {
+    constructor(shortMessage: string, options?: MachineFetchErrorOptions);
+    // (undocumented)
+    readonly code: 'LIMIT_EXCEEDED';
+    // (undocumented)
+    readonly name: string;
+}
+
+// @public
+type LimitExceededErrorType = LimitExceededError & {
+    name: 'Policy.LimitExceededError';
+};
+
+declare namespace MachineFetch {
+    export {
+        DisposedErrorType,
+        DisposedError,
+        FundingCompleteEvent,
+        MachineFetch_2 as MachineFetch,
+        PaymentEvent,
+        PaymentFailedEvent,
+        PaymentObservers as Observers,
+        create,
+        from,
+        ErrorType
+    }
+}
+export { MachineFetch }
+
+// @public
+type MachineFetch_2 = {
+    (input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+    withOperation(operationId: string): typeof globalThis.fetch;
+    readonly raw: typeof globalThis.fetch;
+    dispose(): void;
+};
+
+// @public
+class MachineFetchError extends Error {
+    constructor(shortMessage: string, options: MachineFetchErrorOptions & Readonly<{
+        code: MachineFetchErrorCode;
+        hint?: string | undefined;
+    }>);
+    readonly code: MachineFetchErrorCode;
+    readonly details: string | undefined;
+    readonly docsUrl: string;
+    readonly hint: string | undefined;
+    readonly metaMessages: readonly string[] | undefined;
+    // (undocumented)
+    readonly name: string;
+    readonly shortMessage: string;
+    walk(): unknown;
+    walk(match: (error: unknown) => boolean): unknown;
+}
+
+// @public
+type MachineFetchErrorCode =
 /** The payment wrapper was disposed. */
 'DISPOSED'
-/** Policy, funder, route, or store options are invalid. */
+/** Policy, funder, route, store, or adapter options are invalid, or an API is misused. */
 | 'INVALID_CONFIGURATION'
 /** The payment challenge is malformed or lacks metadata that policy needs. */
 | 'INVALID_PAYMENT'
@@ -85,10 +328,27 @@ export type MachineFetchErrorCode =
 | 'STORE_FAILED';
 
 // @public
-export class NoRouteError extends FundingError {
-    constructor(message: string, options?: Readonly<{
-        cause?: unknown;
-    }>);
+type MachineFetchErrorOptions = Readonly<{
+    cause?: unknown;
+    details?: string | undefined;
+    metaMessages?: readonly string[] | undefined;
+}>;
+
+// @public
+type MachineFetchErrorType = DisposedErrorType | InvalidConfigurationErrorType | InvalidPaymentErrorType | LimitExceededErrorType | FundingErrorType | NoRouteErrorType | InsufficientFundsErrorType | FundingRecoveryErrorType | OperationStoreErrorType;
+
+// @public
+export type MaybePromise<value> = value | Promise<value>;
+
+// @public
+type Money = Readonly<{
+    amount: string;
+    currency: string;
+}>;
+
+// @public
+class NoRouteError extends FundingError {
+    constructor(shortMessage: string, options?: MachineFetchErrorOptions);
     // (undocumented)
     readonly code: 'NO_ROUTE';
     // (undocumented)
@@ -96,10 +356,13 @@ export class NoRouteError extends FundingError {
 }
 
 // @public
-export class OperationStoreError extends MachineFetchError {
-    constructor(message: string, options?: Readonly<{
-        cause?: unknown;
-    }>);
+type NoRouteErrorType = NoRouteError & {
+    name: 'Funder.NoRouteError';
+};
+
+// @public
+class OperationStoreError extends MachineFetchError {
+    constructor(shortMessage: string, options?: MachineFetchErrorOptions);
     // (undocumented)
     readonly code: 'STORE_FAILED';
     // (undocumented)
@@ -107,11 +370,72 @@ export class OperationStoreError extends MachineFetchError {
 }
 
 // @public
-export class PaymentPolicyError extends MachineFetchError {
-    constructor(message: string, options: Readonly<{
-        cause?: unknown;
-        code: PolicyErrorCode;
-    }>);
+type OperationStoreErrorType = OperationStoreError & {
+    name: 'Errors.OperationStoreError';
+};
+
+declare namespace Payment {
+    export {
+        PaymentPlan as Plan,
+        PaymentPreparation as Preparation,
+        BeforePayment,
+        BoundPaymentClient as BoundClient,
+        PaymentClient as Client,
+        PaymentContext as Context,
+        PaymentRequirement as Requirement,
+        plan,
+        fund
+    }
+}
+export { Payment }
+
+// @public
+type PaymentClient<context = never> = Readonly<{
+    bind: (options: Readonly<{
+        beforePayment: BeforePayment<context>;
+    }>) => BoundPaymentClient;
+}>;
+
+// @public
+type PaymentContext = Readonly<{
+    operationId: string;
+    signal: AbortSignal;
+    payer?: string | undefined;
+}>;
+
+// @public
+type PaymentEvent = Readonly<{
+    operationId: string;
+    requirement: PaymentRequirement;
+}>;
+
+// @public
+type PaymentFailedEvent = PaymentEvent & Readonly<{
+    error: Error;
+}>;
+
+// @public
+type PaymentObservers = Readonly<{
+    onPaymentRequired?: ((event: PaymentEvent) => MaybePromise<void>) | undefined;
+    onFundingComplete?: ((event: FundingCompleteEvent) => MaybePromise<void>) | undefined;
+    onPaymentReady?: ((event: PaymentEvent) => MaybePromise<void>) | undefined;
+    onPaymentFailed?: ((event: PaymentFailedEvent) => MaybePromise<void>) | undefined;
+}>;
+
+// @public
+type PaymentPlan<context = never> = Readonly<{
+    requirement: PaymentRequirement;
+    policy: ResolvedPaymentPolicy;
+    funder?: Funder_2<context> | undefined;
+}>;
+
+// @public
+type PaymentPolicy = FundingPolicy & Readonly<{
+    maxPayment?: Money | readonly AssetAmount[] | undefined;
+}>;
+
+// @public
+abstract class PaymentPolicyError extends MachineFetchError {
     // (undocumented)
     readonly code: PolicyErrorCode;
     // (undocumented)
@@ -119,13 +443,62 @@ export class PaymentPolicyError extends MachineFetchError {
 }
 
 // @public
-export function planPayment<context = never>(initial: PaymentRequirement, options?: Readonly<{
-    policy?: PaymentPolicy;
-    funders?: readonly Funder<context>[];
-}>): Promise<PaymentPlan<context>>;
+type PaymentPreparation<context = never> = Readonly<{
+    context?: context | undefined;
+    funding?: FundingReceipt | undefined;
+}>;
 
 // @public
-export type PolicyErrorCode = 'INVALID_CONFIGURATION' | 'INVALID_PAYMENT' | 'LIMIT_EXCEEDED';
+type PaymentRequirement = Readonly<{
+    protocol: string;
+    method: string;
+    intent: string;
+    network: string;
+    asset: string;
+    amount: bigint;
+    recipient?: string | undefined;
+    resource?: string | undefined;
+    currency?: string | undefined;
+    decimals?: number | undefined;
+    metadata?: Readonly<Record<string, unknown>> | undefined;
+}>;
+
+// @public
+const plan: <context = never>(requirement: PaymentRequirement, options?: plan.Options<context>) => Promise<PaymentPlan<context>>;
+
+// @public (undocumented)
+namespace plan {
+    type ErrorType = Errors.InvalidConfigurationErrorType | Policy.InvalidPaymentErrorType | Policy.LimitExceededErrorType | Errors.GlobalErrorType;
+    type Options<context = never> = Readonly<{
+        policy?: PaymentPolicy | undefined;
+        funders?: readonly Funder.Funder<context>[] | undefined;
+    }>;
+}
+
+declare namespace Policy {
+    export {
+        InvalidPaymentErrorType,
+        LimitExceededErrorType,
+        PolicyErrorCode as ErrorCode,
+        InvalidPaymentError,
+        LimitExceededError,
+        PaymentPolicyError,
+        AssetAmount,
+        FundingPolicy as Funding,
+        Money,
+        PaymentPolicy as Policy,
+        ResolvedPaymentPolicy as Resolved
+    }
+}
+export { Policy }
+
+// @public
+type PolicyErrorCode = 'INVALID_PAYMENT' | 'LIMIT_EXCEEDED';
+
+// @public
+type ResolvedPaymentPolicy = Pick<PaymentPolicy, 'maxPayment' | 'maxFundingSpend'> & {
+    readonly [key in 'sameCurrencyOnly' | 'maxSlippageBps' | 'deadlineSeconds']-?: NonNullable<PaymentPolicy[key]>;
+};
 
 // (No @packageDocumentation comment for this package)
 

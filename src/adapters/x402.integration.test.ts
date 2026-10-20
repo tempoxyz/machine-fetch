@@ -10,6 +10,7 @@ import { usdc } from 'viem/tokens'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { tempoOusdToBaseUsdc } from '../../examples/tempo-base-relay.js'
 import { fundingState } from '../../test/fixtures/cross-chain.js'
+import { observe } from '../../test/observe.js'
 import { FundingRecoveryError } from '../core/errors.js'
 import type { CrossChainRequest } from '../interfaces/evm.js'
 import { tempoOusdAccount } from '../presets.js'
@@ -161,9 +162,9 @@ describe('official x402 live HTTP integration', () => {
         maxSlippageBps: 50,
       },
       funders: [source],
-      onEvent(event) {
+      ...observe((event) => {
         events.push([event.type, event.operationId])
-      },
+      }),
     })
 
     const response = await fetch.withOperation('live-attempt')(`${origin}/base-usdc`)

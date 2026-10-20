@@ -1,7 +1,7 @@
 import fc from 'fast-check'
 import type { Address } from 'viem'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { FundingError } from '../core/errors.js'
+import { FundingError, InvalidConfigurationError } from '../core/errors.js'
 import type { BoundedCrossChainQuote, CrossChainRequest } from '../interfaces/cross-chain.js'
 import { baseUsdcAccount, tempoOusdAccount } from '../presets.js'
 import {
@@ -154,9 +154,9 @@ describe('relayProtocolRoute', () => {
       [callback]: undefined,
     } as unknown as RelayProtocolRouteOptions
     expect(() => relayProtocolRoute(options)).toThrow(
-      new FundingError('Relay Protocol guarantees, submit, and status callbacks are required', {
-        code: 'INVALID_CONFIGURATION',
-      }),
+      new InvalidConfigurationError(
+        'Relay Protocol guarantees, submit, and status callbacks are required',
+      ),
     )
   })
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { FundingError, MachineFetchError } from './errors.js'
+import { InvalidConfigurationError } from './errors.js'
 import {
   assertOperationId,
   assertPayer,
@@ -152,9 +152,7 @@ describe('validate', () => {
     { name: 'an object', operationId: { toString: () => 'attempt' } },
   ])('assertOperationId rejects $name', ({ operationId }) => {
     expect(thrown(() => assertOperationId(operationId))).toStrictEqual(
-      new MachineFetchError('Operation ID must be a non-empty string', {
-        code: 'INVALID_CONFIGURATION',
-      }),
+      new InvalidConfigurationError('Operation ID must be a non-empty string'),
     )
   })
 
@@ -205,7 +203,7 @@ describe('validate', () => {
     },
   ])('rejects quote options $options', ({ options, message }) => {
     expect(thrown(() => assertQuoteOptions(options))).toStrictEqual(
-      new FundingError(message, { code: 'INVALID_CONFIGURATION' }),
+      new InvalidConfigurationError(message),
     )
   })
 
@@ -225,7 +223,7 @@ describe('validate', () => {
 
   test.each(['', ' ', 1, undefined])('assertPayer rejects %j', (payer) => {
     expect(thrown(() => assertPayer(payer))).toStrictEqual(
-      new MachineFetchError('Payer must be a non-empty string', { code: 'INVALID_CONFIGURATION' }),
+      new InvalidConfigurationError('Payer must be a non-empty string'),
     )
   })
 

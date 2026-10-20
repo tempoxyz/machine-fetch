@@ -9,7 +9,8 @@ import { usdc } from 'viem/tokens'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { tempoOusdToBaseUsdc } from '../../examples/tempo-base-relay.js'
 import { fundingState } from '../../test/fixtures/cross-chain.js'
-import { PaymentPolicyError } from '../core/errors.js'
+import { observe } from '../../test/observe.js'
+import { LimitExceededError } from '../core/errors.js'
 import type { CrossChainRequest } from '../interfaces/evm.js'
 import { tempoOusdAccount } from '../presets.js'
 import { mppxFetch } from './mppx.js'
@@ -79,9 +80,9 @@ describe('Mppx live HTTP integration', () => {
       methods: [clientMethod('test')],
       policy: { maxPayment: [{ network: 'mpp:test', asset: 'OUSD', amount: 100n }] },
       funders: [{ name: 'tempo-ousd', prepare }],
-      onEvent(event) {
+      ...observe((event) => {
         events.push([event.type, event.operationId])
-      },
+      }),
     })
 
     const response = await fetch.withOperation('live-attempt')(`${origin}/weather`)
@@ -119,7 +120,7 @@ describe('Mppx live HTTP integration', () => {
     })
 
     await expect(fetch(`${origin}/weather`)).rejects.toStrictEqual(
-      new PaymentPolicyError('Payment exceeds maxPayment', { code: 'LIMIT_EXCEEDED' }),
+      new LimitExceededError('Payment exceeds maxPayment'),
     )
     expect(requests).toBe(1)
   })
@@ -210,10 +211,10 @@ describe('Mppx live HTTP integration', () => {
       methods: [clientMethod(X402.paymentMethod, () => steps.push('credential'))],
       policy: { maxPayment: [{ network: `eip155:${base.id}`, asset: baseUsdcc, amount: 100n }] },
       funders: [source],
-      onEvent(event) {
+      ...observe((event) => {
         if (event.type === 'payment.challenge')
           requirements.push(`${event.requirement.protocol}:${event.requirement.method}`)
-      },
+      }),
     })
 
     const response = await fetch.withOperation('live-attempt')(`${origin}/tempo-ousd`)

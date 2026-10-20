@@ -1,4 +1,4 @@
-import { FundingError } from '../core/errors.js'
+import { FundingError, InvalidConfigurationError } from '../core/errors.js'
 import { immutableSnapshot } from '../core/immutable.js'
 import { isRecord } from '../core/validate.js'
 import type { MaybePromise } from '../interfaces/common.js'
@@ -11,29 +11,32 @@ import type {
 /** Transaction fields returned in a Relay Protocol step. Execution must validate them before use. */
 export type RelayTx = Readonly<Record<string, unknown>> &
   Readonly<{
-    chainId?: number
-    data?: string
-    from?: string
-    to?: string
-    value?: string
+    chainId?: number | undefined
+    data?: string | undefined
+    from?: string | undefined
+    to?: string | undefined
+    value?: string | undefined
   }>
 
 /** One executable or checkable item in a Relay Protocol step. */
 export type RelayItem = Readonly<Record<string, unknown>> &
   Readonly<{
-    check?: Readonly<Record<string, unknown>> & Readonly<{ endpoint?: string; method?: string }>
-    data?: RelayTx
-    status?: string
+    check?:
+      | (Readonly<Record<string, unknown>> &
+          Readonly<{ endpoint?: string | undefined; method?: string | undefined }>)
+      | undefined
+    data?: RelayTx | undefined
+    status?: string | undefined
   }>
 
 /** One Relay Protocol execution step. */
 export type RelayStep = Readonly<Record<string, unknown>> &
   Readonly<{
-    id?: string
-    items?: readonly RelayItem[]
-    kind?: string
-    requestId?: string
-    depositAddress?: string
+    id?: string | undefined
+    items?: readonly RelayItem[] | undefined
+    kind?: string | undefined
+    requestId?: string | undefined
+    depositAddress?: string | undefined
   }>
 
 /** A source or destination amount in a Relay Protocol quote. */
@@ -66,13 +69,13 @@ export type RelayProtocolLimits = Pick<BoundedCrossChainQuote, 'maxAmountIn' | '
 /** Wallet-owned spending bounds and recoverable execution for Relay Protocol. */
 export type RelayProtocolRouteOptions = Readonly<{
   /** Route name; set distinct names to configure several Relay endpoints. @default relay-protocol */
-  name?: string
+  name?: string | undefined
   /** Relay API base URL. @default https://api.relay.link */
-  url?: string
+  url?: string | undefined
   /** Fetch implementation override. @default globalThis.fetch */
-  fetch?: typeof globalThis.fetch
+  fetch?: typeof globalThis.fetch | undefined
   /** Request a strict single-use deposit address; unsupported origins reject the quote. */
-  useDepositAddress?: boolean
+  useDepositAddress?: boolean | undefined
   /** Validate executable source debits, gas maxima, and quote validity before submission. */
   guarantees(
     input: Readonly<{ quote: RelayApiQuote; request: CrossChainRequest }>,
@@ -123,9 +126,9 @@ export function relayProtocolRoute(
     typeof options.submit !== 'function' ||
     typeof options.status !== 'function'
   )
-    throw new FundingError('Relay Protocol guarantees, submit, and status callbacks are required', {
-      code: 'INVALID_CONFIGURATION',
-    })
+    throw new InvalidConfigurationError(
+      'Relay Protocol guarantees, submit, and status callbacks are required',
+    )
   const guarantees = options.guarantees.bind(options)
   const submit = options.submit.bind(options)
   const quoteOptions: RelayQuoteOptions = Object.freeze({ ...options })

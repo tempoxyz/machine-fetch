@@ -1,8 +1,16 @@
-import type { MachineFetch, MachineFetchOptions } from '../interfaces/payment.js'
-import { MachineFetchError } from './errors.js'
+import type { MachineFetch, MachineFetchOptions, PaymentClient } from '../interfaces/payment.js'
+import { DisposedError } from './errors.js'
 import { createBeforePayment } from './prepare.js'
 import { neverAborted } from './time.js'
 import { assertOperationId, assertPayer } from './validate.js'
+
+/** Creates a paid Fetch function from any protocol client; `client` overrides `options.client`. */
+export function machineFetchFrom<context = never>(
+  client: PaymentClient<context>,
+  options: Omit<MachineFetchOptions<context>, 'client'> = {},
+): MachineFetch {
+  return machineFetch({ ...options, client })
+}
 
 /** Creates a Fetch-compatible client that prepares funds before payment signing. */
 export function machineFetch<context = never>(options: MachineFetchOptions<context>): MachineFetch {
@@ -13,8 +21,7 @@ export function machineFetch<context = never>(options: MachineFetchOptions<conte
   const operation =
     (operationId: string): typeof globalThis.fetch =>
     async (input, init) => {
-      if (disposed)
-        throw new MachineFetchError('machine-fetch wrapper was disposed', { code: 'DISPOSED' })
+      if (disposed) throw new DisposedError('machine-fetch wrapper was disposed')
       return bound.fetch(
         input,
         init,

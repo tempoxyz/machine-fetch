@@ -1,4 +1,4 @@
-import { PaymentPolicyError } from '../core/errors.js'
+import { InvalidPaymentError, type PaymentPolicyError } from '../core/errors.js'
 import { isEvmNetwork } from '../core/validate.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
 
@@ -50,5 +50,5 @@ export function parseNetwork(network: string): string {
 
 /** A malformed or unsupported server challenge. */
 export function invalidPayment(message: string, cause?: unknown): PaymentPolicyError {
-  return new PaymentPolicyError(message, { cause, code: 'INVALID_PAYMENT' })
+  return new InvalidPaymentError(message, { cause })
 }

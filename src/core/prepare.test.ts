@@ -1,11 +1,8 @@
 import { describe, expect, test, vi } from 'vitest'
+import { type ObservedEvent as MachineFetchEvent, observe } from '../../test/observe.js'
 import type { Funder, PaymentPlan, PaymentPreparation } from '../interfaces/funder.js'
-import type {
-  MachineFetchEvent,
-  PaymentContext,
-  PaymentRequirement,
-} from '../interfaces/payment.js'
-import { MachineFetchError, PaymentPolicyError } from './errors.js'
+import type { PaymentContext, PaymentRequirement } from '../interfaces/payment.js'
+import { InvalidConfigurationError, InvalidPaymentError, LimitExceededError } from './errors.js'
 import { resolvePolicy } from './policy.js'
 import { createBeforePayment, fundPayment, planPayment } from './prepare.js'
 import { neverAborted } from './time.js'
@@ -33,8 +30,7 @@ const solana: PaymentRequirement = {
 }
 const receipt = { status: 'available', network: requirement.network, asset, amount: 1n } as const
 
-const configuration = (message: string) =>
-  new PaymentPolicyError(message, { code: 'INVALID_CONFIGURATION' })
+const configuration = (message: string) => new InvalidConfigurationError(message)
 const changed = configuration('Funder resolution changed the selected payment')
 const forged = configuration('Payment plans must come from planPayment')
 const unenforced = configuration('Funder does not enforce maxFundingSpend')
@@ -82,9 +78,7 @@ describe('planPayment', () => {
         policy: { maxPayment: [{ network: requirement.network, asset, amount: 99_999n }] },
         funders: [{ name: 'blocked', prepare }],
       }),
-    ).rejects.toStrictEqual(
-      new PaymentPolicyError('Payment exceeds maxPayment', { code: 'LIMIT_EXCEEDED' }),
-    )
+    ).rejects.toStrictEqual(new LimitExceededError('Payment exceeds maxPayment'))
     expect(prepare).not.toHaveBeenCalled()
   })
 
@@ -104,9 +98,9 @@ describe('planPayment', () => {
   const display = { maxPayment: { amount: '0.25', currency: 'USD' } }
   // The challenge claims 18 decimals, which would let 10^12 units pass a $0.25 cap.
   const claimed = { ...requirement, amount: 10n ** 12n, currency: 'USD', decimals: 18 }
-  const untrusted = new PaymentPolicyError(
+  const untrusted = new InvalidPaymentError(
     'A currency maxPayment requires metadata from a matching funder',
-    { code: 'INVALID_PAYMENT' },
+    {},
   )
 
   test.each<{ name: string; funders: readonly Funder[] }>([
@@ -139,7 +133,7 @@ describe('planPayment', () => {
     const policy = { maxPayment: [{ network: requirement.network, asset, amount: 99_999n }] }
 
     await expect(planPayment(requirement, { policy, funders })).rejects.toStrictEqual(
-      new PaymentPolicyError('Payment exceeds maxPayment', { code: 'LIMIT_EXCEEDED' }),
+      new LimitExceededError('Payment exceeds maxPayment'),
     )
   })
 
@@ -245,9 +239,7 @@ describe('planPayment', () => {
         { funders: [{ name: 'identity', resolve: (selected) => selected, prepare: vi.fn() }] },
       ),
     ).rejects.toStrictEqual(
-      new PaymentPolicyError('Payment decimals must be an integer from 0 to 255', {
-        code: 'INVALID_PAYMENT',
-      }),
+      new InvalidPaymentError('Payment decimals must be an integer from 0 to 255'),
     )
   })
 
@@ -505,11 +497,7 @@ describe('fundPayment', () => {
 
     await expect(
       fundPayment(paymentPlan, { payer } as Partial<PaymentContext>),
-    ).rejects.toStrictEqual(
-      new MachineFetchError('Payer must be a non-empty string', {
-        code: 'INVALID_CONFIGURATION',
-      }),
-    )
+    ).rejects.toStrictEqual(new InvalidConfigurationError('Payer must be a non-empty string'))
     expect(prepare).not.toHaveBeenCalled()
   })
 
@@ -525,9 +513,7 @@ describe('fundPayment', () => {
     await expect(
       fundPayment(paymentPlan, { operationId } as Partial<PaymentContext>),
     ).rejects.toStrictEqual(
-      new MachineFetchError('Operation ID must be a non-empty string', {
-        code: 'INVALID_CONFIGURATION',
-      }),
+      new InvalidConfigurationError('Operation ID must be a non-empty string'),
     )
     expect(prepare).not.toHaveBeenCalled()
   })
@@ -634,9 +620,9 @@ describe('createBeforePayment', () => {
     const beforePayment = createBeforePayment({
       funders,
       policy,
-      onEvent: (event) => {
+      ...observe((event) => {
         events.push(event)
-      },
+      }),
     })
     return { beforePayment, events }
   }
@@ -799,12 +785,12 @@ describe('createBeforePayment', () => {
   test('delivers events without waiting for or failing on observers', async () => {
     const observed = vi.fn()
     const beforePayment = createBeforePayment({
-      onEvent: (event) => {
+      ...observe((event) => {
         observed(event.type)
         return event.type === 'payment.challenge'
           ? new Promise<void>(() => undefined)
           : Promise.reject(new Error('observer failure'))
-      },
+      }),
     })
 
     await expect(beforePayment(requirement, context())).resolves.toBeUndefined()
@@ -827,5 +813,23 @@ describe('createBeforePayment', () => {
       policy: resolvePolicy({ maxSlippageBps: 50 }),
       signal: neverAborted,
     })
+  })
+
+  test('snapshots lifecycle callbacks when the pipeline is created', async () => {
+    const original = vi.fn()
+    const replacement = vi.fn()
+    const options: {
+      onPaymentRequired?: (() => void) | undefined
+      onPaymentReady?: (() => void) | undefined
+    } = { onPaymentRequired: original, onPaymentReady: original }
+    const beforePayment = createBeforePayment(options)
+
+    options.onPaymentRequired = replacement
+    options.onPaymentReady = undefined
+    await beforePayment(requirement, context())
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(original).toHaveBeenCalledTimes(2)
+    expect(replacement).not.toHaveBeenCalled()
   })
 })

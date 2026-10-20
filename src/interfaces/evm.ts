@@ -19,7 +19,7 @@ export type EvmQuote = Readonly<{
   /** Quoted input in atomic units of tokenIn. */
   amountIn: bigint
   /** Unix timestamp in seconds after which the quote is invalid. */
-  expiresAt?: number
+  expiresAt?: number | undefined
   /** Opaque route-owned quote data; execution must independently validate it. */
   data?: unknown
 }>
@@ -55,12 +55,14 @@ export type EvmExecuteRequest = EvmQuoteRequest &
 export type EvmRoute = Readonly<{
   name: string
   /** Omission requires execution to enforce maxAmountIn; provider-managed is estimate-only. */
-  executionMode?: 'bounded' | 'provider-managed'
+  executionMode?: 'bounded' | 'provider-managed' | undefined
   quote(request: EvmQuoteRequest): MaybePromise<EvmQuote | undefined>
   /** Report `amountIn` when actual spend is known; receipts otherwise carry only the quote. */
   execute(
     request: EvmExecuteRequest,
-  ): MaybePromise<Readonly<{ amountIn?: bigint; reference?: string }> | undefined>
+  ): MaybePromise<
+    Readonly<{ amountIn?: bigint | undefined; reference?: string | undefined }> | undefined
+  >
 }>
 
 /** Options for the Viem-backed EVM funder. */
@@ -73,20 +75,22 @@ export type EvmFunderOptions = Readonly<{
   routes: readonly EvmRoute[]
   /** Resolve a client for the requested chain; undefined means unavailable. */
   client(chainId: number): MaybePromise<EvmClient | undefined>
-  /** Payer address override; defaults to the resolved client account. */
-  account?: Address
+  /** Payer address override. @default the resolved client's account */
+  account?: Address | undefined
   /** Maximum simultaneous route quote calls. @default 4 */
-  concurrency?: number
+  concurrency?: number | undefined
   /** Maximum time allowed for one route quote. @default 10000 */
-  timeoutMs?: number
+  timeoutMs?: number | undefined
   /** Override ERC-20 balanceOf reads; return atomic units for the requested token. */
-  balance?(
-    parameters: Readonly<{
-      client: EvmClient
-      account: Address
-      token: EvmToken
-    }>,
-  ): MaybePromise<bigint>
+  balance?:
+    | ((
+        parameters: Readonly<{
+          client: EvmClient
+          account: Address
+          token: EvmToken
+        }>,
+      ) => MaybePromise<bigint>)
+    | undefined
 }>
 
 export type {

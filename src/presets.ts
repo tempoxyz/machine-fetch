@@ -1,8 +1,7 @@
 import { type Address, getAddress } from 'viem'
 import { base, tempo } from 'viem/chains'
 import { defineToken, ousd, type Token, usdc } from 'viem/tokens'
-import { FundingError } from './core/errors.js'
-import { isEvmAddress } from './core/validate.js'
+import { evmTokenAccount } from './funders/tokens.js'
 import type { EvmTokenAccount } from './interfaces/cross-chain.js'
 
 const baseUsdcAddress = getAddress(usdc.addresses[base.id])
@@ -36,36 +35,16 @@ export function tempoOusdToken(): Token {
 
 /** Creates the canonical Tempo OUSD account held by `owner`, such as a relay source. */
 export function tempoOusdAccount(owner: Address): EvmTokenAccount {
-  return Object.freeze({
-    owner: ownerAddress(owner),
-    asset: tempoOusdAddress,
-    chainId: tempo.id,
-    currency: 'USD',
-    decimals: 6,
-    network: `eip155:${tempo.id}`,
-  })
+  return evmTokenAccount({ token: tempoOusdToken(), chainId: tempo.id, owner })
 }
 
 /** Creates the canonical Base USDC account held by `owner`, such as a relay destination. */
 export function baseUsdcAccount(owner: Address): EvmTokenAccount {
-  return Object.freeze({
-    owner: ownerAddress(owner),
-    asset: baseUsdcAddress,
-    chainId: base.id,
-    currency: 'USD',
-    decimals: 6,
-    network: `eip155:${base.id}`,
-  })
+  return evmTokenAccount({ token: baseUsdcToken(), chainId: base.id, owner })
 }
 
 /** Viem tokens are callable; freezing in place keeps the call signature in the type. */
 function frozenToken(token: Token): Token {
   Object.freeze(token)
   return token
-}
-
-function ownerAddress(owner: Address): Address {
-  if (!isEvmAddress(owner))
-    throw new FundingError('Owner must be an EVM address', { code: 'INVALID_CONFIGURATION' })
-  return getAddress(owner)
 }

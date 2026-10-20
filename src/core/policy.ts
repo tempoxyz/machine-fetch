@@ -5,7 +5,7 @@ import type {
   PaymentPolicy,
   ResolvedPaymentPolicy,
 } from '../interfaces/policy.js'
-import { PaymentPolicyError } from './errors.js'
+import { InvalidConfigurationError, InvalidPaymentError, LimitExceededError } from './errors.js'
 import { immutableSnapshot } from './immutable.js'
 import { assetKey, isRecord, isTokenDecimals } from './validate.js'
 
@@ -23,21 +23,32 @@ const maxDecimalAmountLength = 1_024
 
 /** Resolves defaults and validates a policy once at construction time. */
 export function resolvePolicy(policy: PaymentPolicy = {}): ResolvedPaymentPolicy {
-  const resolved = immutableSnapshot({ ...defaults, ...policy })
+  // Not a spread over defaults: an explicit `undefined` keeps the default, while `null` from an
+  // untyped caller still fails validation below.
+  const pick = <key extends keyof typeof defaults>(key: key) =>
+    policy[key] === undefined ? defaults[key] : (policy[key] as (typeof defaults)[key])
+  const resolved = immutableSnapshot({
+    ...policy,
+    sameCurrencyOnly: pick('sameCurrencyOnly'),
+    maxSlippageBps: pick('maxSlippageBps'),
+    deadlineSeconds: pick('deadlineSeconds'),
+  })
   if (
     !Number.isInteger(resolved.maxSlippageBps) ||
     resolved.maxSlippageBps < 0 ||
     resolved.maxSlippageBps > 10_000
   )
-    throw configuration('maxSlippageBps must be an integer from 0 to 10000')
+    throw new InvalidConfigurationError('maxSlippageBps must be an integer from 0 to 10000')
   if (
     !Number.isInteger(resolved.deadlineSeconds) ||
     resolved.deadlineSeconds <= 0 ||
     resolved.deadlineSeconds > maxDeadlineSeconds
   )
-    throw configuration(`deadlineSeconds must be an integer from 1 to ${maxDeadlineSeconds}`)
+    throw new InvalidConfigurationError(
+      `deadlineSeconds must be an integer from 1 to ${maxDeadlineSeconds}`,
+    )
   if (typeof resolved.sameCurrencyOnly !== 'boolean')
-    throw configuration('sameCurrencyOnly must be a boolean')
+    throw new InvalidConfigurationError('sameCurrencyOnly must be a boolean')
   const { maxPayment } = resolved
   if (maxPayment !== undefined)
     if (isAssetLimits(maxPayment)) assertAssetLimits(maxPayment, 'maxPayment')
@@ -56,26 +67,27 @@ export function assertRequirement(
   policy: ResolvedPaymentPolicy,
   trustedMetadata: boolean,
 ): void {
-  if (requirement.amount < 0n) throw invalidPayment('Payment amount cannot be negative')
+  if (requirement.amount < 0n) throw new InvalidPaymentError('Payment amount cannot be negative')
   if (requirement.decimals !== undefined && !isTokenDecimals(requirement.decimals))
-    throw invalidPayment('Payment decimals must be an integer from 0 to 255')
+    throw new InvalidPaymentError('Payment decimals must be an integer from 0 to 255')
   const { maxPayment } = policy
   if (maxPayment === undefined) return
   if (isAssetLimits(maxPayment)) {
     const key = assetKey(requirement)
     const limit = maxPayment.find((limit) => assetKey(limit) === key)
-    if (!limit) throw limitExceeded('Payment asset has no maxPayment limit')
-    if (requirement.amount > limit.amount) throw limitExceeded('Payment exceeds maxPayment')
+    if (!limit) throw new LimitExceededError('Payment asset has no maxPayment limit')
+    if (requirement.amount > limit.amount)
+      throw new LimitExceededError('Payment exceeds maxPayment')
     return
   }
   if (!trustedMetadata)
-    throw invalidPayment('A currency maxPayment requires metadata from a matching funder')
+    throw new InvalidPaymentError('A currency maxPayment requires metadata from a matching funder')
   if (requirement.currency?.toUpperCase() !== maxPayment.currency.toUpperCase())
-    throw invalidPayment('Payment currency cannot be compared with maxPayment')
+    throw new InvalidPaymentError('Payment currency cannot be compared with maxPayment')
   if (requirement.decimals === undefined)
-    throw invalidPayment('Payment decimals are required to enforce maxPayment')
+    throw new InvalidPaymentError('Payment decimals are required to enforce maxPayment')
   if (requirement.amount > parseUnits(maxPayment.amount, requirement.decimals))
-    throw limitExceeded('Payment exceeds maxPayment')
+    throw new LimitExceededError('Payment exceeds maxPayment')
 }
 
 /**
@@ -86,7 +98,7 @@ export function parseUnits(value: string, decimals: number): bigint {
   const match = decimalPattern.exec(value) as RegExpExecArray
   const fraction = match[2] ?? ''
   if (fraction.length > decimals)
-    throw invalidPayment('maxPayment has more decimal places than the payment asset')
+    throw new InvalidPaymentError('maxPayment has more decimal places than the payment asset')
   return BigInt(`${match[1]}${fraction.padEnd(decimals, '0')}`)
 }
 
@@ -104,13 +116,13 @@ function isAssetLimits(limit: Money | readonly AssetAmount[]): limit is readonly
 function assertMoney(money: unknown): void {
   const { amount, currency } = (money ?? {}) as Partial<Record<'amount' | 'currency', unknown>>
   if (typeof currency !== 'string' || !currency.trim())
-    throw configuration('maxPayment currency must be a non-empty string')
+    throw new InvalidConfigurationError('maxPayment currency must be a non-empty string')
   if (
     typeof amount !== 'string' ||
     amount.length > maxDecimalAmountLength ||
     !decimalPattern.test(amount)
   )
-    throw configuration('maxPayment amount must be a non-negative decimal string')
+    throw new InvalidConfigurationError('maxPayment amount must be a non-negative decimal string')
 }
 
 function assertAssetLimits(limits: readonly AssetAmount[], name: string): void {
@@ -125,21 +137,9 @@ function assertAssetLimits(limits: readonly AssetAmount[], name: string): void {
       typeof limit.amount !== 'bigint' ||
       limit.amount < 0n
     )
-      throw configuration(`Invalid ${name} limit`)
+      throw new InvalidConfigurationError(`Invalid ${name} limit`)
     const key = assetKey(limit)
-    if (keys.has(key)) throw configuration(`Duplicate ${name} limit`)
+    if (keys.has(key)) throw new InvalidConfigurationError(`Duplicate ${name} limit`)
     keys.add(key)
   }
-}
-
-function configuration(message: string): PaymentPolicyError {
-  return new PaymentPolicyError(message, { code: 'INVALID_CONFIGURATION' })
-}
-
-function invalidPayment(message: string): PaymentPolicyError {
-  return new PaymentPolicyError(message, { code: 'INVALID_PAYMENT' })
-}
-
-function limitExceeded(message: string): PaymentPolicyError {
-  return new PaymentPolicyError(message, { code: 'LIMIT_EXCEEDED' })
 }
