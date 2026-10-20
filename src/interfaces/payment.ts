@@ -105,7 +105,7 @@ export type PaymentObservers = Readonly<{
 export type MachineFetchOptions<context = never> = Readonly<{
   /** Protocol adapter responsible for negotiation, signing, and paid retries. */
   client: PaymentClient<context>
-  /** Ordered funders; only the first match prepares funds. Defaults to none. */
+  /** Ordered funders; only the first match prepares funds. @default [] */
   funders?: readonly Funder<context>[] | undefined
   /** Local limits applied before funding and signing; maxPayment is unset by default. */
   policy?: PaymentPolicy | undefined

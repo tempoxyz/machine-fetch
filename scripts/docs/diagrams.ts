@@ -383,7 +383,7 @@ const ARCHITECTURE: StaticSpec = {
   groups: [{ x: 214, y: 20, w: 432, h: 182, label: 'machine-fetch' }],
   boxes: [
     { id: 'app', x: 24, y: 52, w: 120, title: 'your app' },
-    { id: 'adapter', x: 238, y: 52, w: 160, title: 'mppxFetch' },
+    { id: 'adapter', x: 238, y: 52, w: 160, title: 'MppxFetch.create' },
     { id: 'api', x: 722, y: 52, w: 120, title: 'paid API' },
     { id: 'policy', x: 238, y: 140, w: 160, title: 'policy' },
     { id: 'funders', x: 486, y: 140, w: 136, title: 'funders' },
@@ -402,11 +402,11 @@ const FUNDING: StaticSpec = {
   height: 288,
   boxes: [
     { id: 'funders', x: 24, y: 124, w: 120, title: 'funders' },
-    { id: 'tempo', x: 300, y: 24, w: 190, title: 'tempoDexFunder' },
-    { id: 'evm', x: 300, y: 84, w: 190, title: 'evmFunder' },
-    { id: 'cross', x: 300, y: 184, w: 190, title: 'crossChainFunder' },
-    { id: 'relay', x: 620, y: 134, w: 222, title: 'relayProtocolRoute' },
-    { id: 'privy', x: 620, y: 184, w: 222, title: 'privyCrossChainRoute' },
+    { id: 'tempo', x: 300, y: 24, w: 190, title: 'TempoDexFunder' },
+    { id: 'evm', x: 300, y: 84, w: 190, title: 'EvmFunder' },
+    { id: 'cross', x: 300, y: 184, w: 190, title: 'CrossChainFunder' },
+    { id: 'relay', x: 620, y: 134, w: 222, title: 'RelayProtocolRoute' },
+    { id: 'privy', x: 620, y: 184, w: 222, title: 'PrivyRoute.crossChain' },
     { id: 'store', x: 620, y: 234, w: 222, title: 'operation store', dashed: true },
   ],
   edges: [

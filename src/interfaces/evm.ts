@@ -75,7 +75,7 @@ export type EvmFunderOptions = Readonly<{
   routes: readonly EvmRoute[]
   /** Resolve a client for the requested chain; undefined means unavailable. */
   client(chainId: number): MaybePromise<EvmClient | undefined>
-  /** Payer address override; defaults to the resolved client account. */
+  /** Payer address override. @default the resolved client's account */
   account?: Address | undefined
   /** Maximum simultaneous route quote calls. @default 4 */
   concurrency?: number | undefined

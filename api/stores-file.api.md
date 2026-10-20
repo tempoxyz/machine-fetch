@@ -7,7 +7,19 @@
 import type { Address } from 'viem';
 
 // @public
-export function fileStore(directory: string): CrossChainOperationStore;
+const create: (directory: string) => CrossChainOperationStore;
+
+// @public (undocumented)
+namespace create {
+    type ErrorType = Errors.InvalidConfigurationErrorType | Errors.OperationStoreErrorType | Errors.GlobalErrorType;
+}
+
+declare namespace FileStore {
+    export {
+        create
+    }
+}
+export { FileStore }
 
 // (No @packageDocumentation comment for this package)
 

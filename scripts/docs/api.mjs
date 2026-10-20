@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import { Extractor, ExtractorConfig } from '@microsoft/api-extractor'
@@ -21,10 +21,12 @@ const ts = createRequire(createRequire(import.meta.url).resolve('@microsoft/api-
 
 mkdirSync(modelFolder, { recursive: true })
 const model = new ApiModel()
+const subpaths = new Map()
 for (const [subpath, { types }] of Object.entries(exports)) {
   // api-documenter keys packages by name, so each entry point gets its own valid package name.
   const name =
     subpath === '.' ? 'machine-fetch' : `machine-fetch-${subpath.slice(2).replaceAll('/', '-')}`
+  subpaths.set(name, subpath === '.' ? 'machine-fetch' : `machine-fetch/${subpath.slice(2)}`)
   const apiJsonFilePath = resolve(modelFolder, `${name}.api.json`)
   const config = ExtractorConfig.prepare({
     configObject: {
@@ -62,10 +64,7 @@ function silence(message) {
   message.handled = true
 }
 
-const entryName = (pkg) =>
-  pkg.name === 'machine-fetch'
-    ? 'machine-fetch'
-    : `machine-fetch/${pkg.name.slice('machine-fetch-'.length).replace('-', '/')}`
+const entryName = (pkg) => subpaths.get(pkg.name)
 
 /** Renders TSDoc nodes to inline Markdown. */
 function render(node) {
@@ -81,8 +80,7 @@ function render(node) {
       if (node.urlDestination)
         return `[${node.linkText ?? node.urlDestination}](${node.urlDestination})`
       const target = node.codeDestination?.memberReferences.at(-1)?.memberIdentifier?.identifier
-      const text = node.linkText ?? target
-      return target ? `[\`${text}\`](#${target.toLowerCase()})` : `\`${text}\``
+      return `\`${node.linkText ?? target}\``
     }
     case 'Paragraph':
       return `${node.nodes.map(render).join('').trim()}\n\n`
@@ -98,55 +96,178 @@ function render(node) {
   }
 }
 
-// API Extractor drops comments inside type literals, so type aliases are read from the declarations.
-const sources = new Map()
-function declarationText(item) {
-  if (item.kind !== ApiItemKind.TypeAlias || !item.fileUrlPath) return undefined
-  const path = resolve(item.fileUrlPath)
-  if (!sources.has(path)) {
-    sources.set(
-      path,
-      ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true),
+/** Summary, remarks, and examples, as Markdown paragraphs. */
+function docs(item) {
+  const comment = item.tsdocComment
+  if (!comment) return []
+  const blocks = [render(comment.summarySection), render(comment.remarksBlock?.content)]
+  for (const block of comment.customBlocks)
+    if (block.blockTag.tagName === '@example') blocks.push(render(block.content))
+  return blocks.map((text) => text.trim()).filter(Boolean)
+}
+
+// Every type alias in the built output, by qualified name, so an alias can show the fields it
+// stands for. API Extractor drops comments inside type literals, so read the declaration text.
+// Top-level aliases are keyed by name; aliases inside a namespace, such as create.Options, by file
+// too, because every module declares its own create namespace.
+const declarations = new Map()
+function visit(file, path, node, scope) {
+  for (const statement of node.statements ?? []) {
+    if (ts.isTypeAliasDeclaration(statement)) {
+      const name = [...scope, statement.name.text].join('.')
+      declarations.set(scope.length ? `${path}#${name}` : name, statement.getText(file))
+    } else if (
+      ts.isModuleDeclaration(statement) &&
+      statement.body &&
+      ts.isModuleBlock(statement.body)
     )
+      visit(file, path, statement.body, [...scope, statement.name.text])
   }
-  const file = sources.get(path)
-  const node = file.statements.find(
-    (statement) => ts.isTypeAliasDeclaration(statement) && statement.name.text === item.displayName,
+}
+for (const path of readdirSync(resolve('dist'), { recursive: true }))
+  if (String(path).endsWith('.d.ts')) {
+    const full = resolve('dist', String(path))
+    const file = ts.createSourceFile(full, readFileSync(full, 'utf8'), ts.ScriptTarget.Latest, true)
+    visit(file, `dist/${String(path)}`, file, [])
+  }
+
+/** The name a declaration had in source, before an entry point re-exported it. */
+const sourceName = (item) =>
+  /(?:class|type|interface|function)\s+(\w+)/.exec(item.excerpt?.text ?? '')?.[1] ??
+  item.displayName
+
+/** Matches a type alias that only renames another declaration, capturing that declaration. */
+const ALIAS = /^(?:export )?type \w+(?:<.*?>)?\s*=\s*([A-Za-z_]\w*)(?:<[^;]*>)?;?$/s
+
+// Internal declaration names, mapped to the public dotted names users import. An internal type
+// that is public only through an attached alias, such as create.Options, maps to that alias.
+const publicNames = new Map()
+function collect(module) {
+  for (const member of module.members)
+    if ([ApiItemKind.Class, ApiItemKind.TypeAlias].includes(member.kind))
+      publicNames.set(sourceName(member), `${module.displayName}.${member.displayName}`)
+  for (const member of module.members)
+    if (member.kind === ApiItemKind.Namespace)
+      for (const type of member.members) {
+        const text = declarations.get(
+          `${member.fileUrlPath}#${member.displayName}.${type.displayName}`,
+        )
+        const target = ALIAS.exec(text ?? '')?.[1]
+        if (target && declarations.has(target) && !publicNames.has(target))
+          publicNames.set(target, `${module.displayName}.${member.displayName}.${type.displayName}`)
+      }
+}
+
+/** Rewrites internal names in a signature to public dotted names; `own` is the item's own name. */
+function publish(text, own) {
+  const names = [...new Set([...publicNames.keys(), ...(own ? [own.source] : [])])].sort(
+    (a, b) => b.length - a.length,
   )
-  return node?.getText(file)
+  const pattern = new RegExp(`(?<![\\w.])(${names.join('|')})(?![\\w.])`, 'g')
+  return text.replace(pattern, (name) =>
+    own && name === own.source ? own.display : publicNames.get(name),
+  )
 }
 
-const KINDS = new Set([
-  ApiItemKind.Class,
-  ApiItemKind.Enum,
-  ApiItemKind.Function,
-  ApiItemKind.Interface,
-  ApiItemKind.TypeAlias,
-  ApiItemKind.Variable,
-])
-
-function title(item) {
-  if (item.kind === ApiItemKind.Function) {
-    const params = item.parameters.map((p) => `${p.name}${p.isOptional ? '?' : ''}`).join(', ')
-    return `\`${item.displayName}(${params})\``
+/** Signature text for an item, expanding a type alias that only renames an internal declaration. */
+function signature(item, scope) {
+  const own = { source: sourceName(item), display: item.displayName }
+  if (item.kind === ApiItemKind.TypeAlias) {
+    let text = scope
+      ? declarations.get(`${scope.file}#${scope.namespace}.${item.displayName}`)
+      : declarations.get(own.source)
+    const alias = ALIAS.exec(text ?? '')
+    if (
+      alias &&
+      declarations.has(alias[1]) &&
+      publicNames.get(alias[1])?.endsWith(`.${item.displayName}`)
+    ) {
+      text = declarations.get(alias[1])
+      own.source = alias[1]
+    }
+    return text && publish(text.replace(/^export /, ''), own)
   }
-  if (item.kind === ApiItemKind.Class) return `\`class ${item.displayName}\``
-  return `\`${item.displayName}\``
+  if (item.kind === ApiItemKind.Class) {
+    const members = item.members
+      .filter((m) => m.displayName !== 'name' && m.excerpt)
+      .map((m) => `  ${m.excerpt.text.trim()}`)
+    const head = item.excerpt.text.trim().replace(/^export (declare )?/, '')
+    return publish([`${head} {`, ...members, '}'].join('\n'), own)
+  }
+  const text = item.excerpt?.text?.trim()
+  if (!text) return undefined
+  // A re-exported function keeps its declaration; a const alias is rendered as a const.
+  return text.startsWith('export ')
+    ? publish(text.replace(/^export (declare )?/, ''), own)
+    : publish(`const ${text}`, own)
 }
 
-const exportsOf = (pkg) =>
-  pkg.entryPoints[0].members
-    .filter((m) => KINDS.has(m.kind))
-    // Functions first: they are what people call. Types follow.
-    .sort((a, b) => {
-      const fa = a.kind === ApiItemKind.Function
-      const fb = b.kind === ApiItemKind.Function
-      return fa === fb ? a.displayName.localeCompare(b.displayName) : fa ? -1 : 1
-    })
+/** A module's summary, from the leading comment of its source file. */
+function moduleSummary(name) {
+  try {
+    const text = readFileSync(resolve('src/modules', `${name}.ts`), 'utf8')
+    const block = /^\/\*\*([\s\S]*?)\*\//.exec(text)?.[1] ?? ''
+    return block
+      .split('\n')
+      .map((line) => line.replace(/^\s*\* ?/, ''))
+      .filter((line) => !line.startsWith('@module'))
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+  } catch {
+    return ''
+  }
+}
+
+const ORDER = [ApiItemKind.Function, ApiItemKind.Variable, ApiItemKind.Class, ApiItemKind.TypeAlias]
+const rank = (item) => (ORDER.indexOf(item.kind) + ORDER.length + 1) % (ORDER.length + 1)
+const byName = (a, b) => a.displayName.localeCompare(b.displayName)
+
+function section(item, path, depth, lines, scope) {
+  const prefix = item.kind === ApiItemKind.Class ? 'class ' : ''
+  lines.push(`${'#'.repeat(depth)} \`${prefix}${[...path, item.displayName].join('.')}\``, '')
+  // Prose keeps plain words; only code spans get public names.
+  for (const text of docs(item))
+    lines.push(
+      text.replace(/`[^`\n]+`/g, (span) => publish(span)),
+      '',
+    )
+  const text = signature(item, scope)
+  if (text) lines.push('```ts', text, '```', '')
+}
+
+function moduleSections(module, lines) {
+  const members = [...module.members].sort((a, b) => rank(a) - rank(b) || byName(a, b))
+  const attached = new Map(
+    members.filter((m) => m.kind === ApiItemKind.Namespace).map((m) => [m.displayName, m]),
+  )
+  for (const member of members) {
+    if (member.kind === ApiItemKind.Namespace) continue
+    section(member, [module.displayName], 4, lines)
+    // Types attached to a function, such as create.Options, follow the function.
+    const namespace = attached.get(member.displayName)
+    for (const type of [...(namespace?.members ?? [])].sort(byName))
+      section(type, [module.displayName, member.displayName], 4, lines, {
+        file: namespace.fileUrlPath,
+        namespace: member.displayName,
+      })
+  }
+}
 
 const packages = [...model.packages].sort((a, b) =>
   a.name === 'machine-fetch' ? -1 : b.name === 'machine-fetch' ? 1 : a.name.localeCompare(b.name),
 )
+for (const pkg of packages)
+  for (const member of pkg.entryPoints[0].members)
+    if (member.kind === ApiItemKind.Namespace) collect(member)
+    else publicNames.set(sourceName(member), member.displayName)
+
+// GitHub heading anchors drop backticks, dots, and slashes, and keep hyphens.
+const anchor = (text) =>
+  text
+    .toLowerCase()
+    .replace(/[^\w\s-]/g, '')
+    .replace(/\s/g, '-')
 
 const lines = [
   '# API reference',
@@ -155,35 +276,29 @@ const lines = [
   '',
   'Behavior is specified in [SPEC.md](../SPEC.md); guides are in [INTEGRATIONS.md](./INTEGRATIONS.md).',
   '',
-  '| Entry point | Exports |',
+  '| Entry point | Modules |',
   '| --- | --- |',
 ]
 for (const pkg of packages) {
-  // GitHub heading anchors keep hyphens and drop slashes and backticks.
-  lines.push(
-    `| [\`${entryName(pkg)}\`](#${entryName(pkg).replaceAll('/', '')}) | ${exportsOf(pkg).length} |`,
-  )
+  const modules = pkg.entryPoints[0].members
+    .filter((m) => m.kind === ApiItemKind.Namespace)
+    .sort(byName)
+    .map((m) => `[\`${m.displayName}\`](#${anchor(m.displayName)})`)
+  lines.push(`| [\`${entryName(pkg)}\`](#${anchor(entryName(pkg))}) | ${modules.join(', ')} |`)
 }
 lines.push('')
 
 for (const pkg of packages) {
   lines.push(`## \`${entryName(pkg)}\``, '')
-  for (const item of exportsOf(pkg)) {
-    lines.push(`### ${title(item)}`, '')
-    const summary = render(item.tsdocComment?.summarySection).trim()
-    if (summary) lines.push(summary, '')
-    const remarks = render(item.tsdocComment?.remarksBlock?.content).trim()
-    if (remarks) lines.push(remarks, '')
-    const signature = declarationText(item) ?? item.excerpt?.text?.trim()
-    if (signature) lines.push('```ts', signature, '```', '')
-    if (item.kind === ApiItemKind.Function && item.parameters.some((p) => p.tsdocParamBlock)) {
-      lines.push('| Parameter | Description |', '| --- | --- |')
-      for (const p of item.parameters) {
-        const description = render(p.tsdocParamBlock?.content).trim().replaceAll('\n', ' ')
-        lines.push(`| \`${p.name}\` | ${description} |`)
-      }
-      lines.push('')
+  for (const member of [...pkg.entryPoints[0].members].sort(byName)) {
+    if (member.kind !== ApiItemKind.Namespace) {
+      section(member, [], 3, lines)
+      continue
     }
+    lines.push(`### \`${member.displayName}\``, '')
+    const summary = moduleSummary(member.displayName)
+    if (summary) lines.push(summary, '')
+    moduleSections(member, lines)
   }
 }
 

@@ -17,12 +17,12 @@ rejected. Custom funders must resolve these fields from trusted token configurat
 the challenge.
 
 Policy cannot be bypassed after validation. Funder resolution may only add missing metadata, and
-`fundPayment` accepts only plans issued by `planPayment`, so a copied or edited plan cannot carry a
+`Payment.fund` accepts only plans issued by `Payment.plan`, so a copied or edited plan cannot carry a
 weaker policy into funding.
 
 Funders that deliver funds to a configured account check it against the payment's `payer` when one
 is set, and reject before any funds move if they differ. Set `payer` on the wrapper, or pass it to
-`fundPayment` and `mppxExtension`, so a misconfigured destination cannot receive funds for a
+`Payment.fund` and `MppxFetch.extension`, so a misconfigured destination cannot receive funds for a
 payment it will not sign. Without `payer`, the configured account is trusted to be the signer.
 
 The EVM funder executes only routes supplied by the application. It never executes a router
@@ -45,7 +45,7 @@ before a request whose funding must survive a crash, and retry only that same re
 operation funds one payment; never reuse an operation ID for a different payment, and never fund again
 under a new ID merely because a request failed.
 
-`FundingRecoveryError` (code `RECOVERY_REQUIRED`) means funds may have moved. Reconcile its
+`Funder.FundingRecoveryError` (code `RECOVERY_REQUIRED`) means funds may have moved. Reconcile its
 `operationId`, using its `reference` when present, before any new funding. A local claim cannot
 guarantee exactly-once effects at an arbitrary provider.
 
@@ -102,9 +102,9 @@ overrides if tests begin compiling those packages. Security scanning remains ena
 
 ## Built-in operation storage
 
-Choose persistence explicitly. `memoryStore` is disposable and cannot prevent duplicate submissions
-after restart. `localStorageStore` requires Web Locks for cooperating same-origin tabs, but browser
-storage can be cleared or evicted and is accessible to same-origin scripts. `fileStore` requires a
+Choose persistence explicitly. `MemoryStore.create` is disposable and cannot prevent duplicate submissions
+after restart. `LocalStorageStore.create` requires Web Locks for cooperating same-origin tabs, but browser
+storage can be cleared or evicted and is accessible to same-origin scripts. `FileStore.create` requires a
 trusted local POSIX directory, uses private creation modes and atomic immutable publication, and
 is not intended for network filesystems or multiple hosts. Storage and quota errors stop funding;
 there is no automatic volatile fallback. Store public operation metadata only, never credentials

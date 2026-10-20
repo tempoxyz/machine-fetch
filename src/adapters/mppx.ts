@@ -30,8 +30,9 @@ export type MppxExtension = Readonly<{
       credentialContext?: unknown
       signal?: AbortSignal | undefined
       /**
-       * Caller-chosen operation ID; defaults to a random UUID. Persist it before calling so funding
-       * interrupted by a crash can be recovered; use one ID per payment.
+       * Caller-chosen operation ID. Persist it before calling so funding interrupted by a crash
+       * can be recovered; use one ID per payment.
+       * @default crypto.randomUUID()
        */
       operationId?: string | undefined
       /**

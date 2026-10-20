@@ -28,19 +28,32 @@
 
 ## Naming
 
-Public names follow one pattern so a reader can predict them. Apply it to every new export.
+Public names follow the ox and Mppx conventions so a reader can predict them. Apply them to every
+new export.
 
-- A factory is named `<scope><Kind>`, where Kind is the interface it returns: `…Fetch`
-  (`MachineFetch`), `…Funder`, `…Route`, `…Store`, `…Requirement`, `…Account`
-  (`EvmTokenAccount`), `…Token` (Viem `Token`), and `…Extension`. Scope is the protocol, chain,
-  provider, or asset, such as `mppxFetch`, `crossChainFunder`, `relayProtocolRoute`, `fileStore`,
-  and `baseUsdcAccount`.
-- Add the route kind to the scope only when one provider offers several: `privyEvmRoute` and
-  `privyCrossChainRoute`.
-- `from<Client>` adapts an existing client into a `PaymentClient`: `fromMppx`, `fromX402`.
-- Options types are the factory name in PascalCase plus `Options`: `CrossChainFunderOptions`.
+- Every export belongs to a PascalCase module in `src/modules/`, re-exported by a subpath entry in
+  `src/entries/`: `MachineFetch`, `Payment`, `Policy`, `Funder`, `Errors`, `MppxFetch`,
+  `X402Fetch`, `TempoDexFunder`, `EvmFunder`, `EvmRoute`, `Evm`, `CrossChainFunder`, `CrossChain`,
+  `RelayProtocolRoute`, `PrivyRoute`, `Presets`, `MemoryStore`, `LocalStorageStore`, `FileStore`.
+  Subpaths are flat: `machine-fetch/mppx`, not `machine-fetch/adapters/mppx`.
+- A module's main type shares its name: `Funder.Funder`, `MachineFetch.MachineFetch`.
+- Functions are `create` when they build something new and `from` when they adapt or validate an
+  input: `MppxFetch.create`, `X402Fetch.from`, `EvmRoute.from`. `client` adapts an existing
+  protocol client into a `Payment.Client`. A provider with several route kinds names each:
+  `PrivyRoute.evm`, `PrivyRoute.crossChain`.
+- Attach types specific to one function as a namespace on it: `create.Options`, `create.ErrorType`.
+  Module functions are `const` aliases of the implementation, typed with a public signature.
+- Every function that can throw has an `ErrorType`: the machine-fetch errors it raises plus
+  `Errors.GlobalErrorType`.
+- Error classes live in the module whose operation raises them; `name` is `<Module>.<Class>`, such
+  as `Policy.LimitExceededError`, and each class has a matching `…ErrorType` narrowed by `name`.
+- Optional fields accept an explicit `undefined` (`?: T | undefined`); read them with `??` or
+  `=== undefined`, never a spread over defaults. Document defaults with `@default`. Types that
+  mirror a third-party SDK's request shape keep that SDK's optionality.
+- Lifecycle callbacks are `on<Event>`: `onPaymentRequired`, `onFundingComplete`, `onPaymentReady`,
+  `onPaymentFailed`.
 - Use `operationId` for the identity of a paid request and its funding work, everywhere: payment
-  context, events, route requests, durable operations, and recovery. Do not introduce synonyms.
+  context, callbacks, route requests, durable operations, and recovery. Do not introduce synonyms.
 - An address that holds a token is its `owner`; `account` means a wallet address elsewhere.
 
 ## Verification

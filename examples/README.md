@@ -27,12 +27,12 @@ These typecheck in CI but need your own keys, endpoints, or providers:
 
 | File | Shows |
 | --- | --- |
-| [tempo-autoswap.ts](./tempo-autoswap.ts) | Tempo MPP payment funded from OUSD through `tempoDexFunder` |
+| [tempo-autoswap.ts](./tempo-autoswap.ts) | Tempo MPP payment funded from OUSD through `TempoDexFunder.create` |
 | [mppx-x402.ts](./mppx-x402.ts) | One Mppx client paying MPP or x402 challenges |
 | [existing-x402.ts](./existing-x402.ts) | Adding a payment limit to an existing x402 client |
-| [client-transport.ts](./client-transport.ts) | A custom Fetch transport under `x402Fetch` |
+| [client-transport.ts](./client-transport.ts) | A custom Fetch transport under `X402Fetch.from` |
 | [evm-fund.ts](./evm-fund.ts) | Same-chain EVM funding through trusted routes |
-| [custom-funder.ts](./custom-funder.ts) | A minimal custom `Funder` |
+| [custom-funder.ts](./custom-funder.ts) | A minimal custom `Funder.Funder` |
 | [tempo-base-relay.ts](./tempo-base-relay.ts) | Tempo OUSD to Base USDC cross-chain funding |
 | [relay-protocol.ts](./relay-protocol.ts) | Relay Protocol route with application signing |
 | [cross-chain-x402.ts](./cross-chain-x402.ts), [cross-chain-mppx.ts](./cross-chain-mppx.ts), [mppx-cross-chain.config.ts](./mppx-cross-chain.config.ts) | Wiring cross-chain funding into each client |
