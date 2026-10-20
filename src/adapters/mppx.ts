@@ -7,7 +7,13 @@ import { machineFetch } from '../core/machine-fetch.js'
 import { createBeforePayment } from '../core/prepare.js'
 import { neverAborted } from '../core/time.js'
 import { assertOperationId, assertPayer, isPayer, isRecord } from '../core/validate.js'
-import { autoSwapDisabled, type TempoAutoSwap, tempoFunder } from '../funders/tempo.js'
+import {
+  autoSwapDisabled,
+  isTempoContext,
+  type TempoAutoSwap,
+  type TempoContext,
+  tempoFunder,
+} from '../funders/tempo.js'
 import type { FundingReceipt } from '../interfaces/funder.js'
 import type {
   MachineFetch,
@@ -58,7 +64,8 @@ export type MppxAutoSwapOptions = Readonly<{
    * Swaps into the requested Tempo stablecoin atomically with payment, through Mppx and the Tempo
    * Stablecoin DEX, under machine-fetch's `maxSlippageBps` and `sameCurrencyOnly`. `false` never
    * swaps; `{ tokens }` adds Viem tokens to trust and swap from first. Machine-fetch supplies this
-   * per payment, so it overrides the Tempo method's own `autoSwap`.
+   * per payment, so it overrides the Tempo method's own `autoSwap`. Mppx cannot cap a swap's input,
+   * so a policy with `maxFundingSpend` must set `false`.
    * @default true
    */
   autoSwap?: TempoAutoSwap | undefined
@@ -176,9 +183,9 @@ export function mppxExtension(options: MppxExtensionOptions = {}): MppxExtension
     ...machineFetchOptions,
     funders: [...(machineFetchOptions.funders ?? []), tempoFunder(autoSwap)],
   })
+  // `prepared` is never undefined: an undefined context counts as none.
   const combine = (current: unknown, prepared: unknown): unknown => {
     if (current === undefined) return prepared
-    if (prepared === undefined) return current
     if (compose) return compose(current, prepared)
     if (isRecord(current) && isRecord(prepared)) return Object.freeze({ ...current, ...prepared })
     throw new InvalidConfigurationError(
@@ -209,11 +216,14 @@ export function mppxExtension(options: MppxExtensionOptions = {}): MppxExtension
         }),
       )
       const funding = prepared?.funding ? { funding: immutableSnapshot(prepared.funding) } : {}
-      const source =
-        prepared && Object.hasOwn(prepared, 'context') ? prepared : unprepared(challenge)
-      if (!source) return prepared?.funding ? Object.freeze(funding) : undefined
+      const context = preparedContext(challenge, prepared?.context)
+      if (context === undefined) return prepared?.funding ? Object.freeze(funding) : undefined
       return Object.freeze({
-        credentialContext: combine(credentialContext, source.context),
+        // Machine-fetch's own Tempo context sets only `autoSwap`, outside `compose`, which sees only
+        // the configured funders' contexts.
+        credentialContext: isTempoContext(context)
+          ? withAutoSwap(credentialContext, context)
+          : combine(credentialContext, context),
         ...funding,
       })
     },
@@ -246,9 +256,7 @@ function createMppxPayment<
               const prepared = await beforePayment(mppxRequirement(challenge), context)
               // Observers and other callbacks may cancel after the hook settles; never sign then.
               context.signal.throwIfAborted()
-              return createCredential(
-                (prepared?.context ?? unprepared(challenge)?.context) as never,
-              )
+              return createCredential(preparedContext(challenge, prepared?.context) as never)
             },
           }).fetch(input, init)
         },
@@ -259,11 +267,22 @@ function createMppxPayment<
 }
 
 /**
- * Context for a payment no funder prepared. Mppx's Tempo auto-swap then stays off, so it never runs
- * with the method's own settings outside machine-fetch policy, such as for an unknown token.
+ * The funder's credential context. An undefined context counts as none. A Tempo payment with none
+ * keeps Mppx auto-swap off, so the method's own settings never swap outside machine-fetch policy,
+ * such as for an unknown token.
  */
-function unprepared(challenge: Challenge.Challenge) {
-  return challenge.method === 'tempo' ? autoSwapDisabled : undefined
+function preparedContext(challenge: Challenge.Challenge, context: unknown): unknown {
+  return context ?? (challenge.method === 'tempo' ? autoSwapDisabled.context : undefined)
+}
+
+/** Sets only the built-in `autoSwap` on the host's Tempo credential context. */
+function withAutoSwap(current: unknown, context: TempoContext): unknown {
+  if (current === undefined) return context
+  if (!isRecord(current))
+    throw new InvalidConfigurationError(
+      'Cannot set Tempo auto-swap on a non-object Mppx credential context',
+    )
+  return Object.freeze({ ...current, autoSwap: context.autoSwap })
 }
 
 /** Converts an MPP or Mppx-translated x402 challenge to the common model. */

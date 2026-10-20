@@ -426,6 +426,9 @@ explicitly listed in `mppx.config.ts`; `machine-fetch` does not install a separa
 both Mppx and a funder provide object credential contexts, they are shallow-merged with funder
 fields taking precedence. `compose(current, prepared)` defines the combination for non-object
 contexts or custom merge semantics; without it, non-object contexts are rejected with
+`Errors.InvalidConfigurationError`. A funder's undefined context counts as none. `compose` sees only
+the configured funders' contexts: the built-in Tempo context sets only `autoSwap` on the host's
+object context, and a non-object host context for a Tempo payment is rejected with
 `Errors.InvalidConfigurationError`.
 
 Native MPP request bodies are method-defined. The adapter normalizes their common amount, asset,
@@ -496,14 +499,22 @@ Tempo method's own `autoSwap` setting:
 - The requested token is never offered as its own input.
 - With `sameCurrencyOnly`, only inputs in the requested token's currency are offered. Swaps into a
   non-USD token are disabled, because the defaults Mppx appends are USD.
-- Mppx cannot cap a swap's input, so swapping is disabled while `maxFundingSpend` is set. The funder
-  declares `enforcesFundingSpend`: a swap that never runs spends nothing.
 - When no input is eligible, or `autoSwap` is `false`, auto-swap is disabled for the payment.
 
 Payment then uses the existing balance, and Mppx rejects a shortfall. A `tempo` payment that no
 funder supplies context for also runs with auto-swap disabled, so the method's own setting never
 swaps outside machine-fetch policy. This covers unknown tokens and configured funders that return
-no context.
+no context or an undefined one.
+
+The funder declares `enforcesFundingSpend`, and holds to it on every Mppx route:
+
+- Mppx cannot cap an auto-swap's input, so a Tempo payment the funder matches while
+  `maxFundingSpend` is set rejects with `Errors.InvalidConfigurationError` unless `autoSwap` is
+  `false`. Swaps are never silently turned off.
+- A challenge with `machineTokenEnabled` lets Mppx pay by swapping exactly the payment amount of its
+  machine token, whatever the auto-swap context says. Under `maxFundingSpend`, such a payment in
+  another token rejects with `Policy.LimitExceededError` unless a ceiling for the machine token on
+  that network covers the amount.
 
 ### Viem-backed EVM funding
 

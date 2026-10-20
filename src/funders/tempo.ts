@@ -1,6 +1,6 @@
 import { type Address, getAddress } from 'viem'
 import { pathusd, type Token, usdce } from 'viem/tokens'
-import { InvalidConfigurationError } from '../core/errors.js'
+import { InvalidConfigurationError, LimitExceededError } from '../core/errors.js'
 import {
   assetKey,
   isEvmAddress,
@@ -9,12 +9,21 @@ import {
   isTokenDecimals,
 } from '../core/validate.js'
 import type { Funder, PaymentPreparation } from '../interfaces/funder.js'
+import type { PaymentRequirement } from '../interfaces/payment.js'
+import type { AssetAmount } from '../interfaces/policy.js'
 
 /** Tokens trusted and swapped from on every Tempo chain Viem lists them for. */
 const defaultTokens: readonly Token[] = [pathusd, usdce]
 
 /** Currency of the inputs Mppx appends to every auto-swap list (pathUSD and USDC). */
 const mppxDefaultInputCurrency = 'USD'
+
+/**
+ * Mppx's first-party machine token, at this address on Tempo mainnet and Moderato. A challenge with
+ * `machineTokenEnabled` may be paid by swapping exactly the payment amount of it, whatever the
+ * auto-swap context says.
+ */
+const machineToken = getAddress('0x20c000000000000000000000f37de3740adec032')
 
 /**
  * Tempo auto-swap settings for Mppx payments. `false` never swaps; `true` swaps from pathUSD and
@@ -50,10 +59,22 @@ type TempoToken = Readonly<{
   decimals: number
 }>
 
+/** Contexts the built-in funder produced, so adapters can merge them outside a host's `compose`. */
+const builtIn = new WeakSet<object>()
+
+/** Whether a credential context came from the built-in Tempo funder. */
+export function isTempoContext(context: unknown): context is TempoContext {
+  return isRecord(context) && builtIn.has(context)
+}
+
+function tempoContext(autoSwap: TempoContext['autoSwap']): PaymentPreparation<TempoContext> {
+  const context = Object.freeze({ autoSwap })
+  builtIn.add(context)
+  return Object.freeze({ context })
+}
+
 /** Context that stops Mppx from swapping, whatever the method's own auto-swap setting. */
-export const autoSwapDisabled: PaymentPreparation<TempoContext> = Object.freeze({
-  context: Object.freeze({ autoSwap: false as const }),
-})
+export const autoSwapDisabled: PaymentPreparation<TempoContext> = tempoContext(false)
 
 /**
  * The funder every Mppx entry point adds after the configured ones. It trusts metadata only for
@@ -71,7 +92,8 @@ export function tempoFunder(autoSwap: TempoAutoSwap = true): Funder<TempoContext
   const find = (network: string, asset: string) => known.get(assetKey({ network, asset }))
   return Object.freeze({
     name: 'tempo',
-    // A swap that does not run spends nothing, and it never runs while `maxFundingSpend` is set.
+    // With `maxFundingSpend` set, auto-swap must be off and a machine-token payment must fit its
+    // ceiling; `prepare` rejects anything else, so no Mppx route spends past a limit.
     enforcesFundingSpend: true,
     resolve(requirement) {
       const token = find(requirement.network, requirement.asset)
@@ -86,6 +108,16 @@ export function tempoFunder(autoSwap: TempoAutoSwap = true): Funder<TempoContext
     },
     prepare(requirement, { policy, signal }) {
       signal.throwIfAborted()
+      if (policy.maxFundingSpend !== undefined) {
+        // Mppx cannot cap an auto-swap's input, so a ceiling cannot bound it. Fail loudly rather
+        // than silently turning swaps off.
+        if (autoSwap !== false)
+          throw new InvalidConfigurationError(
+            'Tempo auto-swap cannot enforce maxFundingSpend; set autoSwap: false or remove maxFundingSpend',
+          )
+        assertMachineTokenSpend(requirement, policy.maxFundingSpend)
+      }
+      if (autoSwap === false) return autoSwapDisabled
       const requested = find(requirement.network, requirement.asset) as TempoToken
       const tokenIn = [...known.values()]
         .filter(
@@ -95,27 +127,38 @@ export function tempoFunder(autoSwap: TempoAutoSwap = true): Funder<TempoContext
             (!policy.sameCurrencyOnly || token.currency === requested.currency),
         )
         .map((token) => token.address)
-      // Mppx appends its USD default inputs to any list and cannot cap a swap's input, so a swap
-      // into another currency under `sameCurrencyOnly`, or under a `maxFundingSpend` ceiling, cannot
-      // be enforced. Disable swapping then, and when nothing is eligible: payment uses the existing
-      // balance, and Mppx rejects a shortfall.
+      // Mppx appends its USD default inputs to any list, so a swap into another currency under
+      // `sameCurrencyOnly` cannot be enforced. Disable swapping then, and when nothing is eligible:
+      // payment uses the existing balance, and Mppx rejects a shortfall.
       if (
-        autoSwap === false ||
-        policy.maxFundingSpend !== undefined ||
         tokenIn.length === 0 ||
         (policy.sameCurrencyOnly && requested.currency !== mppxDefaultInputCurrency)
       )
         return autoSwapDisabled
-      return Object.freeze({
-        context: Object.freeze({
-          autoSwap: Object.freeze({
-            tokenIn: Object.freeze(tokenIn),
-            slippage: policy.maxSlippageBps / 100,
-          }),
-        }),
-      })
+      return tempoContext(
+        Object.freeze({ tokenIn: Object.freeze(tokenIn), slippage: policy.maxSlippageBps / 100 }),
+      )
     },
   })
+}
+
+/**
+ * Rejects a challenge that lets Mppx pay through the machine token unless a `maxFundingSpend`
+ * ceiling for the machine token covers the payment amount. The challenge is the same one Mppx reads,
+ * so trusting its flag here can only make funding stricter.
+ */
+function assertMachineTokenSpend(
+  requirement: PaymentRequirement,
+  limits: readonly AssetAmount[],
+): void {
+  const request = isRecord(requirement.metadata?.request) ? requirement.metadata.request : {}
+  const methodDetails = isRecord(request.methodDetails) ? request.methodDetails : {}
+  if (methodDetails.machineTokenEnabled !== true) return
+  const key = assetKey({ network: requirement.network, asset: machineToken })
+  if (assetKey(requirement) === key) return
+  const limit = limits.find((limit) => assetKey(limit) === key)
+  if (!limit || limit.amount < requirement.amount)
+    throw new LimitExceededError('Machine-token funding exceeds maxFundingSpend')
 }
 
 /** Trusted tokens keyed by network and address, in priority order; earlier tokens win. */

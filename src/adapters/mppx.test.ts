@@ -630,14 +630,14 @@ describe('mppxExtension', () => {
     expect(Object.isFrozen(prepared?.credentialContext)).toBe(true)
   })
 
-  test('preserves existing context when a funder explicitly returns no context', async () => {
+  test('treats an explicitly undefined context as none, keeping the host context', async () => {
     const cliExtension = mppxExtension({
       funders: [{ name: 'source', prepare: () => ({ context: undefined }) }],
     })
 
     await expect(
       cliExtension.preparePayment({ challenge: paymentChallenge, credentialContext: 'method' }),
-    ).resolves.toEqual({ credentialContext: 'method' })
+    ).resolves.toBeUndefined()
   })
 
   test('supports explicit credential context composition', async () => {
@@ -1068,15 +1068,35 @@ describe('Tempo auto-swap', () => {
     expect(contextOf(createCredential)).toEqual({ mode: 'push' })
   })
 
-  test('keeps Mppx auto-swap off when a configured funder returns no context', async () => {
+  test.each([
+    { name: 'returns no context', prepared: undefined },
+    { name: 'returns an undefined context', prepared: { context: undefined } },
+  ])('keeps Mppx auto-swap off when a configured funder $name', async ({ prepared }) => {
     const { method, createCredential } = tempoMethod()
     const fetch = mppxFetch({
       methods: [method],
       fetch: tempoPaywall(),
-      funders: [{ name: 'custom', prepare: () => undefined }],
+      funders: [{ name: 'custom', prepare: () => prepared }],
     })
 
     await fetch('https://api.example.com')
+    expect(contextOf(createCredential)).toEqual({ autoSwap: false })
+  })
+
+  test('rejects maxFundingSpend with auto-swap on before credential creation', async () => {
+    const { method, createCredential } = tempoMethod()
+    const maxFundingSpend = [{ network: 'eip155:4217', asset: tempoUsdc, amount: 1n }]
+    const on = mppxFetch({ methods: [method], fetch: tempoPaywall(), maxFundingSpend })
+    const off = mppxFetch({
+      methods: [method],
+      fetch: tempoPaywall(),
+      maxFundingSpend,
+      autoSwap: false,
+    })
+
+    await expect(on('https://api.example.com')).rejects.toBeInstanceOf(InvalidConfigurationError)
+    expect(createCredential).not.toHaveBeenCalled()
+    expect(await (await off('https://api.example.com')).text()).toBe('paid')
     expect(contextOf(createCredential)).toEqual({ autoSwap: false })
   })
 
@@ -1121,6 +1141,60 @@ describe('Tempo auto-swap', () => {
       })
 
       expect(prepared).toEqual({ credentialContext: { autoSwap: false } })
+    })
+
+    test.each([
+      { name: 'returns no context', prepared: undefined },
+      { name: 'returns an undefined context', prepared: { context: undefined } },
+    ])(
+      'overrides the host auto-swap setting when a configured funder $name',
+      async ({ prepared }) => {
+        const result = await mppxExtension({
+          funders: [{ name: 'custom', prepare: () => prepared }],
+        }).preparePayment({ challenge: tempoChallenge(), credentialContext: { autoSwap: true } })
+
+        expect(result).toEqual({ credentialContext: { autoSwap: false } })
+        expect(Object.isFrozen(result?.credentialContext)).toBe(true)
+      },
+    )
+
+    test('sets the built-in context outside compose, which sees only configured contexts', async () => {
+      const compose = vi.fn((current: unknown, prepared: unknown) => ({ current, prepared }))
+      const extension = mppxExtension({
+        compose,
+        maxSlippageBps: 50,
+        funders: [
+          {
+            name: 'custom',
+            resolve: (requirement) => (requirement.method === 'test' ? requirement : undefined),
+            prepare: () => ({ context: { source: 'custom' } }),
+          },
+        ],
+      })
+
+      await expect(
+        extension.preparePayment({
+          challenge: tempoChallenge(),
+          credentialContext: { mode: 'pull' },
+        }),
+      ).resolves.toEqual({ credentialContext: { mode: 'pull', ...swapUsdc } })
+      expect(compose).not.toHaveBeenCalled()
+      await expect(
+        extension.preparePayment({ challenge: challenge(), credentialContext: 'method' }),
+      ).resolves.toEqual({
+        credentialContext: { current: 'method', prepared: { source: 'custom' } },
+      })
+      expect(compose).toHaveBeenCalledOnce()
+    })
+
+    test('rejects setting auto-swap on a non-object host context', async () => {
+      await expect(
+        mppxExtension().preparePayment({ challenge: tempoChallenge(), credentialContext: 'pull' }),
+      ).rejects.toStrictEqual(
+        new InvalidConfigurationError(
+          'Cannot set Tempo auto-swap on a non-object Mppx credential context',
+        ),
+      )
     })
 
     test('keeps the funding receipt of a configured funder that returns no context', async () => {
