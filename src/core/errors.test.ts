@@ -182,7 +182,7 @@ describe('errors', () => {
 
   test('a base error without a hint omits the hint line', () => {
     const error = new MachineFetchError('failed', { code: 'DISPOSED' })
-    expect(error.name).toBe('BaseError')
+    expect(error.name).toBe('Errors.BaseError')
     expect(error.hint).toBeUndefined()
     expect(error.message).toBe(`failed\n\n${docs}`)
   })

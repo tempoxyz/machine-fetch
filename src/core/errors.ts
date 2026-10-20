@@ -41,7 +41,7 @@ export type MachineFetchErrorOptions = Readonly<{
  * to the error reference.
  */
 export class MachineFetchError extends Error {
-  override readonly name: string = 'BaseError'
+  override readonly name: string = 'Errors.BaseError'
   /** Stable failure reason. */
   readonly code: MachineFetchErrorCode
   /** One-line summary, without context, hint, or docs link. */
@@ -244,6 +244,8 @@ export class OperationStoreError extends MachineFetchError {
   }
 }
 
+/** {@link MachineFetchError} narrowed by `name`; machine-fetch throws only its subclasses. */
+export type BaseErrorType = MachineFetchError & { name: 'Errors.BaseError' }
 /** {@link DisposedError} narrowed by `name`. */
 export type DisposedErrorType = DisposedError & { name: 'MachineFetch.DisposedError' }
 /** {@link InvalidConfigurationError} narrowed by `name`. */

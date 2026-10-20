@@ -4,6 +4,7 @@
  * @module
  */
 export type {
+  BaseErrorType,
   GlobalErrorType,
   InvalidConfigurationErrorType,
   MachineFetchErrorCode as Code,

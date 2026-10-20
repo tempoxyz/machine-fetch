@@ -68,6 +68,16 @@ class OperationStoreError extends Errors.BaseError {
 }
 ```
 
+#### `Errors.BaseErrorType`
+
+`Errors.BaseError` narrowed by `name`; machine-fetch throws only its subclasses.
+
+```ts
+type BaseErrorType = Errors.BaseError & {
+    name: 'Errors.BaseError';
+};
+```
+
 #### `Errors.Code`
 
 Stable, machine-readable failure reasons; messages are for people and may change. Minor releases may add codes, so handle unknown codes with a default branch instead of an exhaustive switch.
@@ -505,7 +515,7 @@ const fund: <context = never>(plan: Payment.Plan<context>, context?: Partial<Pay
 Errors `fund` can throw.
 
 ```ts
-type ErrorType = Errors.InvalidConfigurationErrorType | FunderModule.FundingErrorType | FunderModule.NoRouteErrorType | FunderModule.InsufficientFundsErrorType | FunderModule.FundingRecoveryErrorType | Errors.OperationStoreErrorType | Errors.GlobalErrorType;
+type ErrorType = Errors.InvalidConfigurationErrorType | Funder.FundingErrorType | Funder.NoRouteErrorType | Funder.InsufficientFundsErrorType | Funder.FundingRecoveryErrorType | Errors.OperationStoreErrorType | Errors.GlobalErrorType;
 ```
 
 #### `Payment.plan`
@@ -1035,7 +1045,7 @@ EVM types shared by funders and routes, and helpers that build limits and accoun
 
 #### `Evm.amount`
 
-An `Policy.AssetAmount` for `maxPayment` or `maxFundingSpend`, from a Viem token, a chain, and a decimal amount in the token's units.
+A per-asset limit for `maxPayment` or `maxFundingSpend`, from a Viem token, a chain, and a decimal amount in the token's units.
 
 ```ts
 import { base } from 'viem/chains'
@@ -1046,11 +1056,30 @@ Evm.amount({ token: usdc, chainId: base.id, amount: '0.10' })
 ```
 
 ```ts
-function amount(parameters: Readonly<{
-    token: Token;
-    chainId: number;
-    amount: string;
-}>): Policy.AssetAmount;
+const amount: (parameters: amount.Parameters) => Policy.AssetAmount
+```
+
+#### `Evm.amount.ErrorType`
+
+Errors `amount` can throw.
+
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+```
+
+#### `Evm.amount.Parameters`
+
+Parameters for `amount`.
+
+```ts
+type Parameters = Readonly<{
+        /** Viem token, such as `usdc` from `viem/tokens`. */
+        token: ViemToken;
+        /** Chain the token is paid on; the token must have an address there. */
+        chainId: number;
+        /** Decimal amount in the token's units, such as `'0.10'`. Atomic bigints are rejected. */
+        amount: string;
+    }>;
 ```
 
 #### `Evm.tokenAccount`
@@ -1062,11 +1091,30 @@ Evm.tokenAccount({ token: usdc, chainId: base.id, owner: account.address })
 ```
 
 ```ts
-function tokenAccount(parameters: Readonly<{
-    token: Token;
-    chainId: number;
-    owner: Address;
-}>): Evm.TokenAccount;
+const tokenAccount: (parameters: tokenAccount.Parameters) => Evm.TokenAccount
+```
+
+#### `Evm.tokenAccount.ErrorType`
+
+Errors `tokenAccount` can throw.
+
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+```
+
+#### `Evm.tokenAccount.Parameters`
+
+Parameters for `tokenAccount`.
+
+```ts
+type Parameters = Readonly<{
+        /** Viem token with a reference currency, such as `usdc` from `viem/tokens`. */
+        token: ViemToken;
+        /** Chain the account holds the token on. */
+        chainId: number;
+        /** Address that holds the token and signs or receives funding. */
+        owner: Address;
+    }>;
 ```
 
 #### `Evm.Client`

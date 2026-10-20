@@ -132,6 +132,8 @@ export function createBeforePayment<context>(
 ): BeforePayment<context> {
   const policy = resolvePolicy(options.policy)
   const funders = funderSnapshots(options.funders)
+  // Captured once, like policy and funders: mutating the options later changes nothing.
+  const { onFundingComplete, onPaymentFailed, onPaymentReady, onPaymentRequired } = options
   // Observers run beside the payment, never in front of it, and cannot alter its control flow.
   const notify = <event>(observer: ((event: event) => unknown) | undefined, event: event) => {
     // Stryker disable next-line ConditionalExpression: then(undefined) passes the event through unobserved; the guard only skips allocating promises
@@ -144,25 +146,25 @@ export function createBeforePayment<context>(
   return async (initial, context) => {
     const { operationId, signal } = context
     let requirement = immutableSnapshot(initial)
-    notify(options.onPaymentRequired, { operationId, requirement })
+    notify(onPaymentRequired, { operationId, requirement })
     try {
       signal.throwIfAborted()
       const paymentPlan = await planSnapshot(requirement, policy, funders)
       requirement = paymentPlan.requirement
       const prepared = await fund(paymentPlan, context)
       if (prepared?.funding && paymentPlan.funder)
-        notify(options.onFundingComplete, {
+        notify(onFundingComplete, {
           operationId,
           funder: paymentPlan.funder.name,
           requirement,
           receipt: immutableSnapshot(prepared.funding),
         })
-      notify(options.onPaymentReady, { operationId, requirement })
+      notify(onPaymentReady, { operationId, requirement })
       signal.throwIfAborted()
       return prepared
     } catch (cause) {
       const error = cause instanceof Error ? cause : new Error('Payment preparation failed')
-      notify(options.onPaymentFailed, { operationId, requirement, error })
+      notify(onPaymentFailed, { operationId, requirement, error })
       throw error
     }
   }

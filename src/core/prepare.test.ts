@@ -814,4 +814,22 @@ describe('createBeforePayment', () => {
       signal: neverAborted,
     })
   })
+
+  test('snapshots lifecycle callbacks when the pipeline is created', async () => {
+    const original = vi.fn()
+    const replacement = vi.fn()
+    const options: {
+      onPaymentRequired?: (() => void) | undefined
+      onPaymentReady?: (() => void) | undefined
+    } = { onPaymentRequired: original, onPaymentReady: original }
+    const beforePayment = createBeforePayment(options)
+
+    options.onPaymentRequired = replacement
+    options.onPaymentReady = undefined
+    await beforePayment(requirement, context())
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(original).toHaveBeenCalledTimes(2)
+    expect(replacement).not.toHaveBeenCalled()
+  })
 })

@@ -4,11 +4,11 @@
  * @module
  */
 import { fundPayment, planPayment } from '../core/prepare.js'
-import type { Funder, PaymentPlan, PaymentPreparation } from '../interfaces/funder.js'
+import type { PaymentPlan, PaymentPreparation } from '../interfaces/funder.js'
 import type { PaymentContext, PaymentRequirement } from '../interfaces/payment.js'
 import type { PaymentPolicy } from '../interfaces/policy.js'
 import type * as Errors from './Errors.js'
-import type * as FunderModule from './Funder.js'
+import type * as Funder from './Funder.js'
 import type * as Policy from './Policy.js'
 
 export type {
@@ -43,7 +43,7 @@ export declare namespace plan {
     /** Partial policy; omitted fields receive the standard funding defaults. */
     policy?: PaymentPolicy | undefined
     /** Ordered funders; only the first match prepares funds. @default [] */
-    funders?: readonly Funder<context>[] | undefined
+    funders?: readonly Funder.Funder<context>[] | undefined
   }>
   /** Errors {@link plan} can throw. A funder's `resolve` may also throw its own errors. */
   type ErrorType =
@@ -66,10 +66,10 @@ export declare namespace fund {
   /** Errors {@link fund} can throw. */
   type ErrorType =
     | Errors.InvalidConfigurationErrorType
-    | FunderModule.FundingErrorType
-    | FunderModule.NoRouteErrorType
-    | FunderModule.InsufficientFundsErrorType
-    | FunderModule.FundingRecoveryErrorType
+    | Funder.FundingErrorType
+    | Funder.NoRouteErrorType
+    | Funder.InsufficientFundsErrorType
+    | Funder.FundingRecoveryErrorType
     | Errors.OperationStoreErrorType
     | Errors.GlobalErrorType
 }

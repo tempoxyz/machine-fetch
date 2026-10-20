@@ -82,6 +82,11 @@ describe('evmAmount', () => {
       message: 'amount must be a non-negative decimal string',
     },
     {
+      name: 'an atomic bigint instead of a decimal string',
+      parameters: { token: usdc, chainId: base.id, amount: 100_000n as unknown as string },
+      message: 'amount must be a non-negative decimal string',
+    },
+    {
       name: 'more decimals than the token',
       parameters: { token: usdc, chainId: base.id, amount: '0.0000001' },
       message: 'amount has more decimal places than the token',
@@ -116,6 +121,11 @@ describe('evmTokenAccount', () => {
     {
       name: 'a non-EVM owner',
       parameters: { token: usdc, chainId: base.id, owner: '0x1234' as `0x${string}` },
+      message: 'Owner must be an EVM address',
+    },
+    {
+      name: 'a non-string owner',
+      parameters: { token: usdc, chainId: base.id, owner: 1n as unknown as `0x${string}` },
       message: 'Owner must be an EVM address',
     },
     {

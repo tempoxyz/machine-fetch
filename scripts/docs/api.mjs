@@ -223,6 +223,18 @@ const ORDER = [ApiItemKind.Function, ApiItemKind.Variable, ApiItemKind.Class, Ap
 const rank = (item) => (ORDER.indexOf(item.kind) + ORDER.length + 1) % (ORDER.length + 1)
 const byName = (a, b) => a.displayName.localeCompare(b.displayName)
 
+// Namespaces a signature may reference: the public modules, plus Mppx's own types.
+const EXTERNAL_NAMESPACES = new Set(['Challenge', 'Mppx', 'Transport'])
+const publicModules = new Set()
+
+/** Fails when a signature names a namespace users cannot import, such as a private import alias. */
+function assertPublic(text, name) {
+  const code = text.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '')
+  for (const [, qualifier] of code.matchAll(/(?<![\w.])([A-Z]\w*)\.(?=[A-Za-z])/g))
+    if (!publicModules.has(qualifier) && !EXTERNAL_NAMESPACES.has(qualifier))
+      throw new Error(`${name} references ${qualifier}, which is not a public module`)
+}
+
 function section(item, path, depth, lines, scope) {
   const prefix = item.kind === ApiItemKind.Class ? 'class ' : ''
   lines.push(`${'#'.repeat(depth)} \`${prefix}${[...path, item.displayName].join('.')}\``, '')
@@ -233,7 +245,10 @@ function section(item, path, depth, lines, scope) {
       '',
     )
   const text = signature(item, scope)
-  if (text) lines.push('```ts', text, '```', '')
+  if (text) {
+    assertPublic(text, [...path, item.displayName].join('.'))
+    lines.push('```ts', text, '```', '')
+  }
 }
 
 function moduleSections(module, lines) {
@@ -259,8 +274,10 @@ const packages = [...model.packages].sort((a, b) =>
 )
 for (const pkg of packages)
   for (const member of pkg.entryPoints[0].members)
-    if (member.kind === ApiItemKind.Namespace) collect(member)
-    else publicNames.set(sourceName(member), member.displayName)
+    if (member.kind === ApiItemKind.Namespace) {
+      publicModules.add(member.displayName)
+      collect(member)
+    } else publicNames.set(sourceName(member), member.displayName)
 
 // GitHub heading anchors drop backticks, dots, and slashes, and keep hyphens.
 const anchor = (text) =>

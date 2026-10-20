@@ -22,25 +22,15 @@ function onChain(token: Token, chainId: number) {
   return { asset: getAddress(address), network: `eip155:${chainId}` as const }
 }
 
-/**
- * An {@link AssetAmount} for `maxPayment` or `maxFundingSpend`, from a Viem token, a chain, and a
- * decimal amount in the token's units.
- *
- * @example
- * ```ts
- * import { base } from 'viem/chains'
- * import { usdc } from 'viem/tokens'
- *
- * Evm.amount({ token: usdc, chainId: base.id, amount: '0.10' })
- * // { network: 'eip155:8453', asset: '0x8335…2913', amount: 100000n }
- * ```
- */
+/** Implements `Evm.amount`. */
 export function evmAmount(
   parameters: Readonly<{ token: Token; chainId: number; amount: string }>,
 ): AssetAmount {
   const { token, chainId, amount } = parameters
   const { asset, network } = onChain(token, chainId)
-  const match = amount.length > maxDecimalLength ? null : decimal.exec(amount)
+  // Check the type first: a bigint such as 100_000n would coerce to '100000' whole tokens.
+  const match =
+    typeof amount !== 'string' || amount.length > maxDecimalLength ? null : decimal.exec(amount)
   if (!match) throw new InvalidConfigurationError('amount must be a non-negative decimal string')
   const fraction = match[2] ?? ''
   if (fraction.length > token.decimals)
@@ -52,20 +42,13 @@ export function evmAmount(
   })
 }
 
-/**
- * The account that holds a Viem token on one chain for `owner`, as `CrossChainFunder.create` takes
- * for `from` and `to`.
- *
- * @example
- * ```ts
- * Evm.tokenAccount({ token: usdc, chainId: base.id, owner: account.address })
- * ```
- */
+/** Implements `Evm.tokenAccount`. */
 export function evmTokenAccount(
   parameters: Readonly<{ token: Token; chainId: number; owner: Address }>,
 ): EvmTokenAccount {
   const { token, chainId, owner } = parameters
-  if (!isEvmAddress(owner)) throw new InvalidConfigurationError('Owner must be an EVM address')
+  if (typeof owner !== 'string' || !isEvmAddress(owner))
+    throw new InvalidConfigurationError('Owner must be an EVM address')
   if (typeof token.currency !== 'string' || !token.currency.trim())
     throw new InvalidConfigurationError('Token currency is required')
   const { asset, network } = onChain(token, chainId)
