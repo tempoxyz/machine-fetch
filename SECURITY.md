@@ -63,7 +63,10 @@ reconciliation.
 
 Funding caps are per-operation, asset-denominated maximum debits, including all gas and approval
 costs. A route must validate those maxima against the transactions it signs; an estimate is not
-a bound. Missing accounting fails closed when caps are enabled. Payment price limits do not cap
+a bound. Missing accounting fails closed when caps are enabled. A payment client that can fund a
+payment itself with debits it cannot bound, such as Mppx's Tempo machine-token route and its fee
+token, marks the requirement `unboundedFunding`; any funding cap then rejects it before signing,
+whichever funder matches. Payment price limits do not cap
 bridge fees. Replenishment leaves wallet inventory, and separate operation IDs do not reserve
 that inventory or provide a cumulative spending budget.
 
