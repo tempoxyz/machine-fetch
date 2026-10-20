@@ -48,10 +48,6 @@
       "types": "./dist/entries/x402.d.ts",
       "default": "./dist/entries/x402.js"
     },
-    "./tempo": {
-      "types": "./dist/entries/tempo.d.ts",
-      "default": "./dist/entries/tempo.js"
-    },
     "./evm": {
       "types": "./dist/entries/evm.d.ts",
       "default": "./dist/entries/evm.js"

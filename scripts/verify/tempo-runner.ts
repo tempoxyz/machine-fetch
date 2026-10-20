@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { MachineFetch, Policy } from 'machine-fetch'
-import { TempoDexFunder } from 'machine-fetch/tempo'
 import { Receipt } from 'mppx'
 import { tempo } from 'mppx/client'
 import {
@@ -17,6 +16,7 @@ import {
 } from 'viem'
 import { getBlockNumber, getChainId, getTransactionReceipt } from 'viem/actions'
 import { Abis, Actions, Addresses } from 'viem/tempo'
+import { defineToken } from 'viem/tokens'
 import { withServer } from '../../test/e2e/servers/runtime.js'
 import { tempoServer } from '../../test/e2e/servers/tempo-server.js'
 import { chains } from './chains.js'
@@ -174,9 +174,9 @@ export async function verifyTempo() {
             getClient: () => client,
           }),
         ],
-        funders: [
-          TempoDexFunder.create({ preferredInputs: [token], outputs: [token, pathUsd, usdc] }),
-        ],
+        autoSwap: {
+          tokens: [defineToken({ addresses: { 4217: token }, currency: 'USD', decimals: 6 })],
+        },
         maxPayment: { amount: formatUnits(paymentAmount, 6), currency: 'USD' },
         maxSlippageBps: 50,
         maxPaymentRetries: 1,

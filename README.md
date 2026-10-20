@@ -63,7 +63,6 @@ npm i machine-fetch mppx viem
 
 ```ts
 import { MachineFetch } from 'machine-fetch'
-import { TempoDexFunder } from 'machine-fetch/tempo'
 import { tempo } from 'mppx/client'
 import { privateKeyToAccount } from 'viem/accounts'
 
@@ -71,7 +70,6 @@ const account = privateKeyToAccount(process.env.TEMPO_PRIVATE_KEY as `0x${string
 
 const fetchPaid = MachineFetch.create({
   methods: [tempo.charge({ account })],
-  funders: [TempoDexFunder.create()],
   maxPayment: { amount: '0.25', currency: 'USD' },
   maxSlippageBps: 50,
 })
@@ -82,10 +80,11 @@ const response = await fetchPaid('https://api.example.com/data')
 ```sh
 node pay.js
 # → onPaymentRequired   0.10 USDC
-# → onFundingComplete   TempoDexFunder  pathUSD → USDC
-# → onPaymentReady
+# → onPaymentReady      signs a pathUSD → USDC swap and the payment in one transaction
 # → 200 OK
 ```
+
+Tempo payments in pathUSD or USDC swap from the other, atomically with the payment, when the wallet lacks the requested token. Machine-fetch's `maxSlippageBps` and `sameCurrencyOnly` govern the swap. Pass `autoSwap: { tokens: [ousd] }` to also spend other Viem tokens first, or `autoSwap: false` to never swap.
 
 ### Paying x402 endpoints
 
@@ -99,7 +98,6 @@ import { pathusd, usdc } from 'viem/tokens'
 
 const fetchPaid = MachineFetch.create({
   methods: [tempo({ account }), evm({ account })],
-  funders: [TempoDexFunder.create()],
   // One limit per asset, in the token's own units.
   maxPayment: [
     Evm.amount({ token: pathusd, chainId: tempoChain.id, amount: '1' }),
@@ -159,16 +157,15 @@ node pay.js https://api.example.com/expensive
 
 ### Funding
 
-Funders run only when the wallet doesn't hold the requested token. Same-chain funders swap; the cross-chain funder bridges through a route and records progress in an operation store.
+Tempo swaps need no funder. For other chains, funders run only when the wallet doesn't hold the requested token: the EVM funder swaps on the same chain; the cross-chain funder bridges through a route and records progress in an operation store.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/funding-dark.svg">
-  <img src="./docs/assets/funding-light.svg" alt="Funders: TempoDexFunder and EvmFunder swap on the same chain; CrossChainFunder bridges through RelayProtocolRoute or PrivyRoute.crossChain and records progress in an operation store." width="100%">
+  <img src="./docs/assets/funding-light.svg" alt="Funders: built-in Tempo auto-swap and EvmFunder swap on the same chain; CrossChainFunder bridges through RelayProtocolRoute or PrivyRoute.crossChain and records progress in an operation store." width="100%">
 </picture>
 
 | Interface | Use |
 | --- | --- |
-| [`TempoDexFunder.create`](./docs/API.md#tempodexfunderoptions) | Atomic Tempo swaps via the Stablecoin DEX (Mppx) |
 | [`EvmFunder.create`](./docs/API.md#evmfunderoptions) | Swap ERC-20 tokens before payment through trusted routes |
 | [`CrossChainFunder.create`](./docs/API.md#crosschainfundercreateoptions) | Acquire the payment token on another chain |
 | [`RelayProtocolRoute.create`](./docs/API.md#relayprotocolroutecreateoptions) | Cross-chain route through Relay Protocol, signed with Viem clients |

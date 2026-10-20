@@ -5,6 +5,7 @@
 ```ts
 
 import { Mppx } from 'mppx/client';
+import { Token } from 'viem/tokens';
 import { Transport } from 'mppx/client';
 
 // @public
@@ -252,6 +253,7 @@ declare namespace MachineFetch {
     export {
         DisposedErrorType,
         DisposedError,
+        TempoAutoSwap as AutoSwap,
         FundingCompleteEvent,
         MachineFetch_2 as MachineFetch,
         MachineFetchRequestInit as RequestInit,
@@ -353,6 +355,7 @@ type PaymentClient<context = never> = Readonly<{
     bind: (options: Readonly<{
         beforePayment: BeforePayment<context>;
     }>) => BoundPaymentClient;
+    funders?: readonly Funder_2<context>[] | undefined;
 }>;
 
 // @public
@@ -445,6 +448,11 @@ declare namespace Policy {
     }
 }
 export { Policy }
+
+// @public
+type TempoAutoSwap = boolean | Readonly<{
+    tokens?: readonly Token[] | undefined;
+}>;
 
 // (No @packageDocumentation comment for this package)
 

@@ -6,7 +6,6 @@ import { machineFetchFrom } from '../core/machine-fetch.js'
 import { fundPayment, planPayment } from '../core/prepare.js'
 import { crossChainFunder } from '../funders/cross-chain.js'
 import { evmFunder, evmRoute } from '../funders/evm.js'
-import { tempoDexFunder } from '../funders/tempo.js'
 import { evmAmount, evmTokenAccount } from '../funders/tokens.js'
 import * as root from '../index.js'
 import { privyCrossChainRoute, privyEvmRoute } from '../routes/privy.js'
@@ -22,7 +21,6 @@ import * as relay from './relay.js'
 import * as file from './stores/file.js'
 import * as localStorage from './stores/local-storage.js'
 import * as memory from './stores/memory.js'
-import * as tempo from './tempo.js'
 import * as x402 from './x402.js'
 
 /** Every published module and the implementation each of its runtime members aliases. */
@@ -70,11 +68,6 @@ const entries: readonly {
     name: 'machine-fetch/x402',
     entry: x402,
     modules: { X402Fetch: { client: fromX402, from: x402Fetch, requirement: x402Requirement } },
-  },
-  {
-    name: 'machine-fetch/tempo',
-    entry: tempo,
-    modules: { TempoDexFunder: { create: tempoDexFunder } },
   },
   {
     name: 'machine-fetch/evm',

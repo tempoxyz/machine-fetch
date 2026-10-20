@@ -92,7 +92,6 @@ are package entry points.
 machine-fetch                      MachineFetch, Payment, Policy, Funder, Errors
 machine-fetch/mppx                 MppxFetch: existing Mppx clients, the CLI extension, challenges
 machine-fetch/x402                 X402Fetch: official x402 client adapter
-machine-fetch/tempo                TempoDexFunder: Mppx Tempo stablecoin DEX auto-swap
 machine-fetch/evm                  Evm, EvmFunder, EvmRoute: Viem tokens and exact-output routes
 machine-fetch/cross-chain          CrossChain, CrossChainFunder: exact-output relay orchestration
 machine-fetch/relay                RelayProtocolRoute: Relay Protocol route
@@ -106,7 +105,7 @@ Protocol, and the stores load only from their own subpaths.
 ### Naming
 
 Every export belongs to a PascalCase module, in the style of ox and Mppx, named for what it
-returns or groups: `MachineFetch`, `X402Fetch`, `TempoDexFunder`, `RelayProtocolRoute`,
+returns or groups: `MachineFetch`, `X402Fetch`, `EvmFunder`, `RelayProtocolRoute`,
 `FileStore`. A module's type of the same name is its main type (`Funder.Funder`,
 `MachineFetch.MachineFetch`). Functions are `create` when they build something new and `from` when
 they adapt or validate an input (`X402Fetch.from`, `EvmRoute.from`); a provider with several route
@@ -206,8 +205,7 @@ cannot be combined with a funder that returns context; TypeScript rejects that c
 Funders that never return context fit every client. Adapters still reject context they cannot use
 at run time.
 
-The Mppx adapter accepts any context. The x402 adapter accepts none. `TempoDexFunder.create` returns Mppx
-auto-swap context, so it works only with Mppx.
+The Mppx adapter accepts any context. The x402 adapter accepts none.
 
 ### `Funder.Funder`
 
@@ -227,6 +225,10 @@ resource, and any existing currency and decimals; machine-fetch rejects any chan
 
 No funder is required. Without a match, policy still runs and the payment client proceeds with its
 normal credential flow.
+
+A `Payment.Client` may supply its own `funders` for payments it knows how to fund. They are tried
+after the configured funders, under the same rules. The Mppx client supplies
+[Tempo auto-swap](#tempo-atomic-auto-swap) this way.
 
 ### `Payment.Plan`
 
@@ -402,7 +404,8 @@ funders, policy, and lifecycle callbacks. Mppx pays both MPP and x402 challenges
 methods, transport, and raw Fetch implementation; create-time Mppx settings that the client does not
 expose must be supplied again through `options`. Omitted settings take Mppx's defaults for an
 unpolyfilled client; in particular `acceptPaymentPolicy` defaults to `'always'`, paying challenges
-from any origin. Funders for either may return any Mppx credential context.
+from any origin. Funders for either may return any Mppx credential context. Both take `autoSwap`;
+see [Tempo atomic auto-swap](#tempo-atomic-auto-swap).
 
 Mppx selects native MPP or x402 challenges, creates their credentials, and retries requests. Mppx
 event listeners are observational and swallow errors, so each request runs through a request-local
@@ -418,7 +421,8 @@ that supply an operation ID must persist it before preparation and use one ID pe
 preparation then reconciles funding interrupted by a crash, exactly as a request's `operationId`
 does. The
 result also carries the funder's funding receipt, when it reported one. Extensions run only when
-explicitly listed in `mppx.config.ts`; `machine-fetch` does not install a separate CLI. Rejection aborts signing. When
+explicitly listed in `mppx.config.ts`; `machine-fetch` does not install a separate CLI. It takes
+`autoSwap` and tries Tempo auto-swap after its configured funders. Rejection aborts signing. When
 both Mppx and a funder provide object credential contexts, they are shallow-merged with funder
 fields taking precedence. `compose(current, prepared)` defines the combination for non-object
 contexts or custom merge semantics; without it, non-object contexts are rejected with
@@ -459,29 +463,47 @@ grammar, and EVM networks must be canonical; otherwise the challenge is rejected
 
 ### Tempo atomic auto-swap
 
-`TempoDexFunder.create(options?)` is the named funder for Mppx's canonical Tempo stablecoin DEX. It matches MPP
-`tempo` payments on its Tempo network whose token is a configured output, adds that token's
-currency and six decimals, and returns Mppx auto-swap context, so it requires the Mppx adapter. Mppx
-checks the requested TIP-20 balance and may batch an exact-output stablecoin swap with payment in
-one transaction.
+Every Mppx entry point (`MachineFetch.create`, `MppxFetch.client`, and `MppxFetch.extension`) funds
+MPP `tempo` payments through Mppx's canonical Tempo Stablecoin DEX auto-swap, with no funder to
+configure. Mppx checks the requested TIP-20 balance and may batch an exact-output swap with the
+payment in one transaction. Machine-fetch adds a built-in funder after the configured funders, so a
+configured funder that matches a payment takes precedence.
 
-- `chainId` is a positive safe integer selecting a Tempo network; mainnet is the default. Testnet
-  and local integrations should configure their input and output tokens explicitly.
-- `preferredInputs` are the tokens Mppx tries first, in order; the default is canonical pathUSD then
-  Tempo USDC. Mppx (0.12 and 0.13) appends pathUSD and USDC to every auto-swap list, so this sets priority and
-  is not an allowlist.
-- `outputs` are the requested tokens eligible for acquisition; the default is pathUSD and USDC.
-- A bare address is a USD token; `{ address, currency }` declares another currency. Invalid
-  addresses or empty currencies are rejected with `Errors.InvalidConfigurationError`. TIP-20 tokens always use
-  six decimals.
+The built-in funder knows pathUSD and USDC on every chain Viem lists them for (Tempo mainnet and
+Moderato), plus any tokens configured through `autoSwap`. It matches `tempo` payments in a known
+token on that token's network and resolves the token's currency and decimals. Only these tokens get
+trusted metadata. Any other Tempo payment is declined, so a currency `maxPayment` rejects it with
+`Policy.InvalidPaymentError`.
 
-`maxSlippageBps` is converted to Mppx's percent unit and supplied immediately before signing, so
-machine-fetch policy is authoritative even when the method has its own auto-swap configuration.
-Preferred inputs that are the requested token are skipped. With `sameCurrencyOnly`, only inputs in
-the requested token's currency are offered, and swaps into a non-USD token are disabled because the
-appended defaults are USD. When no input is eligible, auto-swap is disabled for that payment so
-neither Mppx defaults nor method-level settings can choose other inputs. `TempoDexFunder.create` does not
-enforce `maxFundingSpend`, so a policy that sets it is rejected before the funder runs.
+`autoSwap` takes one of three forms:
+
+- `true`, the default: swap from pathUSD and USDC.
+- `{ tokens }`: Viem tokens (`viem/tokens`, or `defineToken`) to trust and swap from first, in
+  order, on each chain in their `addresses`. Each must declare a non-empty `currency` and valid
+  `decimals`; chain IDs must be positive safe integers and addresses EVM addresses. Otherwise the
+  entry point throws `Errors.InvalidConfigurationError` when it is created. When two tokens declare the same
+  address on a network, the first wins. Local chains have no canonical tokens, so declare both the
+  payment token and its inputs.
+- `false`: never swap. Known tokens still resolve trusted metadata.
+
+Mppx (0.12 and 0.13) appends pathUSD and USDC to every auto-swap list, so configured tokens set
+priority. They do not form an allowlist.
+
+Machine-fetch supplies the auto-swap context immediately before signing, so its policy overrides the
+Tempo method's own `autoSwap` setting:
+
+- `maxSlippageBps` is converted to Mppx's percent unit.
+- The requested token is never offered as its own input.
+- With `sameCurrencyOnly`, only inputs in the requested token's currency are offered. Swaps into a
+  non-USD token are disabled, because the defaults Mppx appends are USD.
+- Mppx cannot cap a swap's input, so swapping is disabled while `maxFundingSpend` is set. The funder
+  declares `enforcesFundingSpend`: a swap that never runs spends nothing.
+- When no input is eligible, or `autoSwap` is `false`, auto-swap is disabled for the payment.
+
+Payment then uses the existing balance, and Mppx rejects a shortfall. A `tempo` payment that no
+funder supplies context for also runs with auto-swap disabled, so the method's own setting never
+swaps outside machine-fetch policy. This covers unknown tokens and configured funders that return
+no context.
 
 ### Viem-backed EVM funding
 

@@ -73,6 +73,12 @@ export type PaymentClient<context = never> = Readonly<{
    * Declared as a property so the credential context type is checked strictly.
    */
   bind: (options: Readonly<{ beforePayment: BeforePayment<context> }>) => BoundPaymentClient
+  /**
+   * Funders the client supplies for payments it knows how to fund, tried after the configured
+   * ones. The Mppx client supplies Tempo auto-swap.
+   * @default []
+   */
+  funders?: readonly Funder<context>[] | undefined
 }>
 
 /** Payload of every lifecycle callback; `operationId` correlates the callbacks of one Fetch call. */

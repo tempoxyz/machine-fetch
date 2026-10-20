@@ -17,7 +17,6 @@
       "machine-fetch": ["./src/index.ts"],
       "machine-fetch/mppx": ["./src/entries/mppx.ts"],
       "machine-fetch/x402": ["./src/entries/x402.ts"],
-      "machine-fetch/tempo": ["./src/entries/tempo.ts"],
       "machine-fetch/evm": ["./src/entries/evm.ts"],
       "machine-fetch/cross-chain": ["./src/entries/cross-chain.ts"],
       "machine-fetch/relay": ["./src/entries/relay.ts"],

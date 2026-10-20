@@ -7,7 +7,7 @@
 <text class="c cap cap0" x="24" y="264" font-size="13" fill="#e6edf3">Call the wrapped client exactly like fetch. Free endpoints pass straight through.</text>
 <text class="c cap cap1" x="24" y="264" font-size="13" fill="#e6edf3">The server answers 402 with an MPP or x402 payment requirement.</text>
 <text class="c cap cap2" x="24" y="264" font-size="13" fill="#e6edf3">The amount is checked against maxPayment before anything is signed.</text>
-<text class="c cap cap3" x="24" y="264" font-size="13" fill="#e6edf3">The wallet only holds pathUSD, so TempoDexFunder swaps into USDC atomically with the payment.</text>
+<text class="c cap cap3" x="24" y="264" font-size="13" fill="#e6edf3">The wallet only holds pathUSD, so Mppx swaps into USDC atomically with the payment, within maxSlippageBps.</text>
 <text class="c cap cap4" x="24" y="264" font-size="13" fill="#e6edf3">The underlying Mppx or x402 client signs the payment credential.</text>
 <text class="c cap cap5" x="24" y="264" font-size="13" fill="#e6edf3">The request is retried with the credential and resolves like any other Response.</text>
 </svg>

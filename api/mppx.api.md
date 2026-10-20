@@ -6,6 +6,7 @@
 
 import type { Challenge } from 'mppx';
 import { Mppx } from 'mppx/client';
+import { Token } from 'viem/tokens';
 import { Transport } from 'mppx/client';
 
 // @public
@@ -13,6 +14,7 @@ const client: <const methods extends Mppx.Methods, const transport extends Trans
 
 // @public (undocumented)
 namespace client {
+    type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
     type Options<methods extends Mppx.Methods = Mppx.Methods, transport extends Transport.AnyTransport = Transport.Transport> = FromMppxOptions<methods, transport>;
 }
 

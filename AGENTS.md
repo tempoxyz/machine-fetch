@@ -33,7 +33,7 @@ new export.
 
 - Every export belongs to a PascalCase module in `src/modules/`, re-exported by a subpath entry in
   `src/entries/`: `MachineFetch`, `Payment`, `Policy`, `Funder`, `Errors`, `MppxFetch`,
-  `X402Fetch`, `TempoDexFunder`, `EvmFunder`, `EvmRoute`, `Evm`, `CrossChainFunder`, `CrossChain`,
+  `X402Fetch`, `EvmFunder`, `EvmRoute`, `Evm`, `CrossChainFunder`, `CrossChain`,
   `RelayProtocolRoute`, `PrivyRoute`, `MemoryStore`, `LocalStorageStore`, `FileStore`.
   Subpaths are flat: `machine-fetch/mppx`, not `machine-fetch/adapters/mppx`.
 - A module's main type shares its name: `Funder.Funder`, `MachineFetch.MachineFetch`.

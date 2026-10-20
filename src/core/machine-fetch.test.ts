@@ -57,6 +57,26 @@ function thrown(run: () => unknown): unknown {
 }
 
 describe('machineFetch', () => {
+  test.each([
+    { name: 'tries client funders after configured ones', configured: true, used: 'configured' },
+    { name: 'uses client funders alone', configured: false, used: 'client' },
+  ])('$name', async ({ configured, used }) => {
+    const prepared: string[] = []
+    const funder = (name: string): Funder => ({
+      name,
+      prepare: () => {
+        prepared.push(name)
+        return undefined
+      },
+    })
+    const { client } = paymentClient()
+    await machineFetch({
+      client: { ...client, funders: [funder('client')] },
+      ...(configured ? { funders: [funder('configured')] } : {}),
+    })(url)
+    expect(prepared).toEqual([used])
+  })
+
   test('prepares a supported payment before fetching', async () => {
     const order: string[] = []
     const { client, raw } = paymentClient()
