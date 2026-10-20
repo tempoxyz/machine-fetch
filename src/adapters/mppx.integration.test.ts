@@ -8,11 +8,11 @@ import { base, tempo } from 'viem/chains'
 import { usdc } from 'viem/tokens'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { tempoOusdToBaseUsdc } from '../../examples/tempo-base-relay.js'
+import { tempoOusdAccount } from '../../test/fixtures/accounts.js'
 import { fundingState } from '../../test/fixtures/cross-chain.js'
 import { observe } from '../../test/observe.js'
 import { LimitExceededError } from '../core/errors.js'
 import type { CrossChainRequest } from '../interfaces/evm.js'
-import { tempoOusdAccount } from '../presets.js'
 import { mppxFetch } from './mppx.js'
 
 const servers: Server[] = []
@@ -78,14 +78,14 @@ describe('Mppx live HTTP integration', () => {
     const events: [string, string][] = []
     const fetch = mppxFetch({
       methods: [clientMethod('test')],
-      policy: { maxPayment: [{ network: 'mpp:test', asset: 'OUSD', amount: 100n }] },
+      maxPayment: [{ network: 'mpp:test', asset: 'OUSD', amount: 100n }],
       funders: [{ name: 'tempo-ousd', prepare }],
       ...observe((event) => {
         events.push([event.type, event.operationId])
       }),
     })
 
-    const response = await fetch.withOperation('live-attempt')(`${origin}/weather`)
+    const response = await fetch(`${origin}/weather`, { operationId: 'live-attempt' })
 
     expect(await response.text()).toBe('paid with OUSD')
     expect(requests).toBe(2)
@@ -116,7 +116,7 @@ describe('Mppx live HTTP integration', () => {
     })
     const fetch = mppxFetch({
       methods: [clientMethod('test')],
-      policy: { maxPayment: [{ network: 'mpp:test', asset: 'OUSD', amount: 100n }] },
+      maxPayment: [{ network: 'mpp:test', asset: 'OUSD', amount: 100n }],
     })
 
     await expect(fetch(`${origin}/weather`)).rejects.toStrictEqual(
@@ -209,7 +209,7 @@ describe('Mppx live HTTP integration', () => {
     })
     const fetch = mppxFetch({
       methods: [clientMethod(X402.paymentMethod, () => steps.push('credential'))],
-      policy: { maxPayment: [{ network: `eip155:${base.id}`, asset: baseUsdcc, amount: 100n }] },
+      maxPayment: [{ network: `eip155:${base.id}`, asset: baseUsdcc, amount: 100n }],
       funders: [source],
       ...observe((event) => {
         if (event.type === 'payment.challenge')
@@ -217,7 +217,7 @@ describe('Mppx live HTTP integration', () => {
       }),
     })
 
-    const response = await fetch.withOperation('live-attempt')(`${origin}/tempo-ousd`)
+    const response = await fetch(`${origin}/tempo-ousd`, { operationId: 'live-attempt' })
 
     expect(await response.text()).toBe('paid over x402')
     expect(requests).toBe(2)

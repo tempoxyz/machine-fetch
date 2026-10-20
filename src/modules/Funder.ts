@@ -4,7 +4,6 @@
  * @module
  */
 export type {
-  FundingErrorCode as ErrorCode,
   FundingErrorType,
   FundingRecoveryErrorType,
   InsufficientFundsErrorType,

@@ -1,9 +1,9 @@
 import fc from 'fast-check'
 import type { Address } from 'viem'
 import { afterEach, describe, expect, test, vi } from 'vitest'
+import { baseUsdcAccount, tempoOusdAccount } from '../../test/fixtures/accounts.js'
 import { FundingError, InvalidConfigurationError } from '../core/errors.js'
 import type { BoundedCrossChainQuote, CrossChainRequest } from '../interfaces/cross-chain.js'
-import { baseUsdcAccount, tempoOusdAccount } from '../presets.js'
 import {
   type RelayApiQuote,
   type RelayProtocolLimits,

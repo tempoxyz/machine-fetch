@@ -28,7 +28,7 @@ export type {
  *
  * @example
  * ```ts
- * const plan = await Payment.plan(requirement, { policy, funders })
+ * const plan = await Payment.plan(requirement, { maxPayment, funders })
  * if (plan.funder) console.log(plan.funder.name)
  * ```
  */
@@ -38,13 +38,12 @@ export const plan: <context = never>(
 ) => Promise<PaymentPlan<context>> = planPayment
 
 export declare namespace plan {
-  /** Options for {@link plan}. */
+  /** Options for {@link plan}: funders plus local policy, whose omitted fields take their defaults. */
   type Options<context = never> = Readonly<{
-    /** Partial policy; omitted fields receive the standard funding defaults. */
-    policy?: PaymentPolicy | undefined
     /** Ordered funders; only the first match prepares funds. @default [] */
     funders?: readonly Funder.Funder<context>[] | undefined
-  }>
+  }> &
+    PaymentPolicy
   /** Errors {@link plan} can throw. A funder's `resolve` may also throw its own errors. */
   type ErrorType =
     | Errors.InvalidConfigurationErrorType

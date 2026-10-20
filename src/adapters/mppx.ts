@@ -7,7 +7,6 @@ import { machineFetch } from '../core/machine-fetch.js'
 import { createBeforePayment } from '../core/prepare.js'
 import { neverAborted } from '../core/time.js'
 import { assertOperationId, assertPayer, isPayer, isRecord } from '../core/validate.js'
-import type { MaybePromise } from '../interfaces/common.js'
 import type { FundingReceipt } from '../interfaces/funder.js'
 import type {
   MachineFetch,
@@ -41,7 +40,7 @@ export type MppxExtension = Readonly<{
        */
       payer?: string | undefined
     }>,
-  ): MaybePromise<MppxPreparation | undefined>
+  ): MppxPreparation | undefined | Promise<MppxPreparation | undefined>
 }>
 
 /** Credential context for Mppx and, when a funder reported it, the funding evidence. */
@@ -93,30 +92,38 @@ export type MppxFetchOptions<
     Omit<MachineFetchOptions<unknown>, 'client'>
 >
 
-/** Creates a paid Fetch function from Mppx methods and machine-fetch policy. */
+/** Creates a paid Fetch function from Mppx methods plus machine-fetch funders and policy. */
 export function mppxFetch<
   const methods extends Mppx.Methods,
   const transport extends Transport.AnyTransport = Transport.Transport,
 >(options: MppxFetchOptions<methods, transport>): MachineFetch {
   const {
+    deadlineSeconds,
     funders,
+    maxFundingSpend,
+    maxPayment,
+    maxSlippageBps,
     onFundingComplete,
     onPaymentFailed,
     onPaymentReady,
     onPaymentRequired,
     payer,
-    policy,
+    sameCurrencyOnly,
     ...mppx
   } = options
   return machineFetch({
     client: createMppxPayment(mppx),
+    deadlineSeconds,
     funders,
+    maxFundingSpend,
+    maxPayment,
+    maxSlippageBps,
     onFundingComplete,
     onPaymentFailed,
     onPaymentReady,
     onPaymentRequired,
     payer,
-    policy,
+    sameCurrencyOnly,
   })
 }
 

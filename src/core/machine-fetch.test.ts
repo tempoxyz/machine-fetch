@@ -76,7 +76,7 @@ describe('machineFetch', () => {
           },
         },
       ],
-      policy: { maxPayment: { amount: '0.10', currency: 'USD' } },
+      maxPayment: { amount: '0.10', currency: 'USD' },
     })
 
     expect(await (await fetcher(url)).text()).toBe('paid')
@@ -94,7 +94,7 @@ describe('machineFetch', () => {
           prepare: () => undefined,
         },
       ],
-      policy: { maxPayment: { amount: '0.099999', currency: 'USD' } },
+      maxPayment: { amount: '0.099999', currency: 'USD' },
     })
 
     await expect(fetcher(url)).rejects.toStrictEqual(
@@ -107,7 +107,7 @@ describe('machineFetch', () => {
     const { client } = paymentClient()
     const bind = vi.spyOn(client, 'bind')
 
-    expect(thrown(() => machineFetch({ client, policy: { deadlineSeconds: 0 } }))).toStrictEqual(
+    expect(thrown(() => machineFetch({ client, deadlineSeconds: 0 }))).toStrictEqual(
       new InvalidConfigurationError('deadlineSeconds must be an integer from 1 to 86400'),
     )
     expect(bind).not.toHaveBeenCalled()
@@ -156,7 +156,7 @@ describe('machineFetch', () => {
     const fetcher = machineFetch({ client, payer })
 
     await fetcher(url)
-    await fetcher.withOperation('operation-1')(url)
+    await fetcher(url, { operationId: 'operation-1' })
 
     expect(contexts).toStrictEqual([
       { operationId: expect.stringMatching(uuid), signal: neverAborted, payer },
@@ -192,33 +192,55 @@ describe('machineFetch', () => {
   })
 
   test.each(['attempt-1', 'a', ' padded '])(
-    'withOperation uses %j unchanged for every call',
+    'operationId %j is used unchanged and never forwarded upstream',
     async (operationId) => {
-      const { client, contexts } = paymentClient()
+      const { client, contexts, raw } = paymentClient()
       const fetcher = machineFetch({ client })
-      const attempt = fetcher.withOperation(operationId)
+      const headers = { accept: 'application/json' }
 
-      await attempt(url)
-      await attempt(url)
+      await fetcher(url, { operationId })
+      await fetcher(url, { headers, operationId })
 
       expect(contexts.map((context) => context.operationId)).toEqual([operationId, operationId])
       expect(contexts[0]).not.toBe(contexts[1])
+      expect(raw.mock.calls).toEqual([
+        [url, {}],
+        [url, { headers }],
+      ])
     },
   )
+
+  test.each<{ name: string; init: RequestInit | undefined }>([
+    { name: 'no init', init: undefined },
+    { name: 'an init without operationId', init: { method: 'POST' } },
+    {
+      name: 'an undefined operationId',
+      init: { method: 'POST', operationId: undefined } as RequestInit,
+    },
+  ])('generates an operation ID for $name', async ({ init }) => {
+    const { client, contexts, raw } = paymentClient()
+    const fetcher = machineFetch({ client })
+
+    await fetcher(url, init)
+
+    expect(contexts[0]?.operationId).toMatch(uuid)
+    expect(raw).toHaveBeenCalledWith(url, init === undefined ? undefined : { method: 'POST' })
+  })
 
   test.each<{ name: string; operationId: unknown }>([
     { name: 'an empty string', operationId: '' },
     { name: 'spaces', operationId: '   ' },
     { name: 'a newline', operationId: '\n' },
     { name: 'a number', operationId: 1 },
-    { name: 'undefined', operationId: undefined },
     { name: 'null', operationId: null },
     { name: 'an object', operationId: { toString: () => 'attempt' } },
-  ])('withOperation rejects $name before any request', ({ operationId }) => {
+  ])('rejects $name as the operationId before any request', async ({ operationId }) => {
     const { client, fetch } = paymentClient()
     const fetcher = machineFetch({ client })
 
-    expect(thrown(() => fetcher.withOperation(operationId as string))).toStrictEqual(invalidAttempt)
+    await expect(fetcher(url, { operationId: operationId as string })).rejects.toStrictEqual(
+      invalidAttempt,
+    )
     expect(fetch).not.toHaveBeenCalled()
   })
 
@@ -237,20 +259,20 @@ describe('machineFetch', () => {
   test('exposes a frozen wrapper', () => {
     const fetcher = machineFetch({ client: paymentClient().client })
 
-    expect(Object.keys(fetcher)).toEqual(['withOperation', 'raw', 'dispose'])
+    expect(Object.keys(fetcher)).toEqual(['raw', 'dispose'])
     expect(Object.isFrozen(fetcher)).toBe(true)
   })
 
   test('dispose releases the binding and rejects later calls without touching it', async () => {
     const { client, dispose, fetch, raw } = paymentClient()
     const fetcher = machineFetch({ client })
-    const attempt = fetcher.withOperation('attempt-1')
 
     expect(fetcher.dispose()).toBeUndefined()
     expect(dispose).toHaveBeenCalledOnce()
     await expect(fetcher(url)).rejects.toStrictEqual(disposed)
-    await expect(attempt(url)).rejects.toStrictEqual(disposed)
-    await expect(fetcher.withOperation('attempt-2')(url)).rejects.toStrictEqual(disposed)
+    await expect(fetcher(url, { operationId: 'attempt-1' })).rejects.toStrictEqual(disposed)
+    // A disposed wrapper rejects before validating the request.
+    await expect(fetcher(url, { operationId: '' })).rejects.toStrictEqual(disposed)
     expect(fetch).not.toHaveBeenCalled()
     expect(raw).not.toHaveBeenCalled()
     expect(dispose).toHaveBeenCalledOnce()
@@ -312,7 +334,7 @@ describe('machineFetch', () => {
       }),
     })
 
-    await expect(fetcher.withOperation('attempt-1')(url)).rejects.toBe(failure)
+    await expect(fetcher(url, { operationId: 'attempt-1' })).rejects.toBe(failure)
     await flush()
     expect(events).toMatchObject([
       { type: 'payment.challenge', operationId: 'attempt-1' },

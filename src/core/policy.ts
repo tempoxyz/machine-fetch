@@ -21,14 +21,19 @@ const maxDeadlineSeconds = 86_400
 /** Bounds human-readable policy input before decimal expansion. */
 const maxDecimalAmountLength = 1_024
 
-/** Resolves defaults and validates a policy once at construction time. */
-export function resolvePolicy(policy: PaymentPolicy = {}): ResolvedPaymentPolicy {
+/**
+ * Resolves defaults and validates the policy fields of flat options once at construction time.
+ * Only policy fields are read, so options may carry funders, observers, or adapter settings.
+ */
+export function resolvePolicy(options: PaymentPolicy = {}): ResolvedPaymentPolicy {
   // Not a spread over defaults: an explicit `undefined` keeps the default, while `null` from an
   // untyped caller still fails validation below.
   const pick = <key extends keyof typeof defaults>(key: key) =>
-    policy[key] === undefined ? defaults[key] : (policy[key] as (typeof defaults)[key])
+    options[key] === undefined ? defaults[key] : (options[key] as (typeof defaults)[key])
+  const { maxPayment, maxFundingSpend } = options
   const resolved = immutableSnapshot({
-    ...policy,
+    ...(maxPayment === undefined ? {} : { maxPayment }),
+    ...(maxFundingSpend === undefined ? {} : { maxFundingSpend }),
     sameCurrencyOnly: pick('sameCurrencyOnly'),
     maxSlippageBps: pick('maxSlippageBps'),
     deadlineSeconds: pick('deadlineSeconds'),
@@ -49,10 +54,9 @@ export function resolvePolicy(policy: PaymentPolicy = {}): ResolvedPaymentPolicy
     )
   if (typeof resolved.sameCurrencyOnly !== 'boolean')
     throw new InvalidConfigurationError('sameCurrencyOnly must be a boolean')
-  const { maxPayment } = resolved
-  if (maxPayment !== undefined)
-    if (isAssetLimits(maxPayment)) assertAssetLimits(maxPayment, 'maxPayment')
-    else assertMoney(maxPayment)
+  if (resolved.maxPayment !== undefined)
+    if (isAssetLimits(resolved.maxPayment)) assertAssetLimits(resolved.maxPayment, 'maxPayment')
+    else assertMoney(resolved.maxPayment)
   if (resolved.maxFundingSpend) assertAssetLimits(resolved.maxFundingSpend, 'maxFundingSpend')
   return resolved
 }

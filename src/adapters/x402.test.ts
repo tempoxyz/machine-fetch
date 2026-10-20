@@ -284,11 +284,12 @@ describe('fromX402', () => {
     const healthy = new Request('https://api.example.com/?amount=2')
 
     const results = await Promise.allSettled([
-      fetch.withOperation('cancelled')('https://api.example.com/?amount=1', {
+      fetch('https://api.example.com/?amount=1', {
+        operationId: 'cancelled',
         signal: controller.signal,
       }),
-      fetch.withOperation('healthy')(healthy),
-      fetch.withOperation('other')('https://api.example.com/?amount=3'),
+      fetch(healthy, { operationId: 'healthy' }),
+      fetch('https://api.example.com/?amount=3', { operationId: 'other' }),
     ])
 
     expect(results.map((result) => result.status)).toEqual(['rejected', 'fulfilled', 'fulfilled'])

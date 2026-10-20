@@ -1,7 +1,9 @@
 import type { Funder } from 'machine-fetch'
 import { type CrossChain, CrossChainFunder } from 'machine-fetch/cross-chain'
-import { Presets } from 'machine-fetch/presets'
+import { Evm } from 'machine-fetch/evm'
 import type { Address } from 'viem'
+import { base, tempo } from 'viem/chains'
+import { ousd, usdc } from 'viem/tokens'
 
 /** Explicit provider and account configuration for Tempo-to-Base funding. */
 export type TempoBaseRelaySourceOptions = Readonly<{
@@ -20,8 +22,8 @@ export type TempoBaseRelaySourceOptions = Readonly<{
 export function tempoOusdToBaseUsdc(options: TempoBaseRelaySourceOptions): Funder.Funder {
   return CrossChainFunder.create({
     operations: options.operations,
-    from: Presets.tempoOusdAccount(options.sourceAccount),
-    to: Presets.baseUsdcAccount(options.destinationAccount),
+    from: Evm.tokenAccount({ token: ousd, chainId: tempo.id, owner: options.sourceAccount }),
+    to: Evm.tokenAccount({ token: usdc, chainId: base.id, owner: options.destinationAccount }),
     routes: [options.relay],
     balance: ({ owner }) => options.readBaseUsdcBalance(owner),
   })

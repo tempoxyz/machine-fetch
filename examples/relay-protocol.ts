@@ -1,7 +1,9 @@
 import { CrossChainFunder } from 'machine-fetch/cross-chain'
-import { Presets } from 'machine-fetch/presets'
+import { Evm } from 'machine-fetch/evm'
 import { RelayProtocolRoute } from 'machine-fetch/relay'
 import { type Address, getAddress } from 'viem'
+import { base, tempo } from 'viem/chains'
+import { ousd, usdc } from 'viem/tokens'
 
 /** Creates a Relay Protocol funder with application-owned signing and balance reads. */
 export function relayProtocolFunder(
@@ -15,8 +17,8 @@ export function relayProtocolFunder(
   const account = getAddress(options.account)
   return CrossChainFunder.create({
     operations: options.operations,
-    from: Presets.tempoOusdAccount(account),
-    to: Presets.baseUsdcAccount(account),
+    from: Evm.tokenAccount({ token: ousd, chainId: tempo.id, owner: account }),
+    to: Evm.tokenAccount({ token: usdc, chainId: base.id, owner: account }),
     routes: [RelayProtocolRoute.create(options.route)],
     balance: options.readBaseUsdcBalance,
   })

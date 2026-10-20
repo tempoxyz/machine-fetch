@@ -1,6 +1,7 @@
 import fc from 'fast-check'
 import type { Address } from 'viem'
 import { expect, test } from 'vitest'
+import { baseUsdcAccount, tempoOusdAccount } from '../../test/fixtures/accounts.js'
 import { FundingError, FundingRecoveryError } from '../core/errors.js'
 import { resolvePolicy } from '../core/policy.js'
 import type {
@@ -8,7 +9,6 @@ import type {
   CrossChainOperationStore,
   CrossChainRequest,
 } from '../interfaces/cross-chain.js'
-import { baseUsdcAccount, tempoOusdAccount } from '../presets.js'
 import { memoryStore } from '../stores/memory.js'
 import { crossChainFunder } from './cross-chain.js'
 
@@ -133,7 +133,6 @@ test('concurrent workers under arbitrary interleavings, faults, and cancellation
           // Only an error that demands reconciliation may follow this worker's own submission.
           else if (outcome.reason instanceof FundingRecoveryError)
             expect(outcome.reason).toMatchObject({
-              code: 'RECOVERY_REQUIRED',
               operationId: 'operation',
               reference: expect.toBeOneOf([undefined, 'transfer']),
             })

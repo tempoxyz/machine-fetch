@@ -1,6 +1,5 @@
 import type { Account, Address, Chain, Client, Transport } from 'viem'
 import type { Token } from 'viem/tokens'
-import type { MaybePromise } from './common.js'
 
 /** Viem client shape accepted by EVM funders and routes. */
 export type EvmClient = Client<Transport, Chain | undefined, Account | undefined>
@@ -56,13 +55,16 @@ export type EvmRoute = Readonly<{
   name: string
   /** Omission requires execution to enforce maxAmountIn; provider-managed is estimate-only. */
   executionMode?: 'bounded' | 'provider-managed' | undefined
-  quote(request: EvmQuoteRequest): MaybePromise<EvmQuote | undefined>
+  quote(request: EvmQuoteRequest): EvmQuote | undefined | Promise<EvmQuote | undefined>
   /** Report `amountIn` when actual spend is known; receipts otherwise carry only the quote. */
   execute(
     request: EvmExecuteRequest,
-  ): MaybePromise<
-    Readonly<{ amountIn?: bigint | undefined; reference?: string | undefined }> | undefined
-  >
+  ):
+    | Readonly<{ amountIn?: bigint | undefined; reference?: string | undefined }>
+    | undefined
+    | Promise<
+        Readonly<{ amountIn?: bigint | undefined; reference?: string | undefined }> | undefined
+      >
 }>
 
 /** Options for the Viem-backed EVM funder. */
@@ -74,7 +76,7 @@ export type EvmFunderOptions = Readonly<{
   /** Caller-trusted exact-output integrations; never populate from server metadata. */
   routes: readonly EvmRoute[]
   /** Resolve a client for the requested chain; undefined means unavailable. */
-  client(chainId: number): MaybePromise<EvmClient | undefined>
+  client(chainId: number): EvmClient | undefined | Promise<EvmClient | undefined>
   /** Payer address override. @default the resolved client's account */
   account?: Address | undefined
   /** Maximum simultaneous route quote calls. @default 4 */
@@ -89,7 +91,7 @@ export type EvmFunderOptions = Readonly<{
           account: Address
           token: EvmToken
         }>,
-      ) => MaybePromise<bigint>)
+      ) => bigint | Promise<bigint>)
     | undefined
 }>
 

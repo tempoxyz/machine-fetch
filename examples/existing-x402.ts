@@ -10,11 +10,7 @@ const x402 = new x402Client().register(`eip155:${base.id}`, new ExactEvmScheme(a
 
 // $0.10 of Base USDC; payments in any other asset are rejected.
 const fetchPaid = X402Fetch.from(x402, {
-  policy: {
-    maxPayment: [
-      { network: `eip155:${base.id}`, asset: usdc.addresses[base.id], amount: 100_000n },
-    ],
-  },
+  maxPayment: [{ network: `eip155:${base.id}`, asset: usdc.addresses[base.id], amount: 100_000n }],
 })
 
 const response = await fetchPaid('https://api.example.com/weather')

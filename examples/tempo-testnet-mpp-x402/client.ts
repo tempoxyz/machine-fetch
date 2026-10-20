@@ -50,14 +50,12 @@ export async function run(options: ClientOptions): Promise<void> {
     onFundingComplete: () => void events.push('funding.complete'),
     onPaymentReady: () => void events.push('payment.ready'),
     onPaymentFailed: () => void events.push('payment.failed'),
-    policy: {
-      deadlineSeconds: 90,
-      maxPayment: { amount: '0.001', currency: 'USD' },
-      maxSlippageBps: 0,
-    },
+    deadlineSeconds: 90,
+    maxPayment: { amount: '0.001', currency: 'USD' },
+    maxSlippageBps: 0,
   })
 
-  const response = await fetchPaid.withOperation('demo-payment')(options.url)
+  const response = await fetchPaid(options.url, { operationId: 'demo-payment' })
   if (!response.ok) throw new Error(`Payment failed: ${response.status} ${await response.text()}`)
   assert.ok(response.headers.get('payment-receipt'), 'Expected an MPP payment receipt')
   assert.deepEqual(events, ['payment.challenge', 'funding.complete', 'payment.ready'])

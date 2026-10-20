@@ -1,6 +1,5 @@
-import type { MaybePromise } from './common.js'
 import type { PaymentContext, PaymentRequirement } from './payment.js'
-import type { ResolvedPaymentPolicy } from './policy.js'
+import type { PaymentPolicy } from './policy.js'
 
 /** Evidence that the payment asset was already held. */
 export type AvailableReceipt = Readonly<{
@@ -48,8 +47,12 @@ export type PaymentPreparation<context = never> = Readonly<{
 /** Context available while a funder prepares funds. */
 export type FundContext = PaymentContext &
   Readonly<{
-    /** Validated funding controls that custom funders are responsible for enforcing. */
-    policy: ResolvedPaymentPolicy
+    /**
+     * Validated policy, with the funding defaults applied, that custom funders are responsible for
+     * enforcing.
+     */
+    policy: PaymentPolicy &
+      Readonly<{ sameCurrencyOnly: boolean; maxSlippageBps: number; deadlineSeconds: number }>
   }>
 
 /**
@@ -66,7 +69,9 @@ export type Funder<context = never> = Readonly<{
    * Funders are tried in order; omitting resolve makes this funder a catch-all.
    */
   resolve?:
-    | ((requirement: PaymentRequirement) => MaybePromise<PaymentRequirement | undefined>)
+    | ((
+        requirement: PaymentRequirement,
+      ) => PaymentRequirement | undefined | Promise<PaymentRequirement | undefined>)
     | undefined
   /**
    * Called only for the first matching funder, after policy validation.
@@ -75,7 +80,7 @@ export type Funder<context = never> = Readonly<{
   prepare(
     requirement: PaymentRequirement,
     context: FundContext,
-  ): MaybePromise<PaymentPreparation<context> | undefined>
+  ): PaymentPreparation<context> | undefined | Promise<PaymentPreparation<context> | undefined>
 }>
 
 /**
@@ -84,7 +89,7 @@ export type Funder<context = never> = Readonly<{
  */
 export type PaymentPlan<context = never> = Readonly<{
   requirement: PaymentRequirement
-  policy: ResolvedPaymentPolicy
+  policy: FundContext['policy']
   /** The first matching funder; absent when the payment proceeds directly. */
   funder?: Funder<context> | undefined
 }>

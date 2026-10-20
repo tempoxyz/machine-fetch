@@ -10,10 +10,8 @@ export function createCrossChainMppxFetch(
   return MachineFetch.create({
     methods: [method],
     funders: [tempoOusdToBaseUsdc(funding)],
-    policy: {
-      maxPayment: { amount: '0.25', currency: 'USD' },
-      maxSlippageBps: 50,
-      deadlineSeconds: 20,
-    },
+    maxPayment: { amount: '0.25', currency: 'USD' },
+    maxSlippageBps: 50,
+    deadlineSeconds: 20,
   })
 }

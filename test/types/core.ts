@@ -55,24 +55,15 @@ export const cappedTopUp: CrossChainFunder.EnsureBalanceOptions = {
   target: 2n,
   operationId: 'top-up',
   // @ts-expect-error maxPayment does not apply to replenishment
-  policy: { maxPayment: { amount: '1', currency: 'USD' } },
+  maxPayment: { amount: '1', currency: 'USD' },
 }
 
-// Error codes are a closed set, narrowed by class.
+// Errors carry no codes: narrow by class or namespaced name.
+// @ts-expect-error errors have no code field
 export const policyCode: Policy.PaymentPolicyError['code'] = 'LIMIT_EXCEEDED'
-// @ts-expect-error policy errors never report routing failures
-export const wrongPolicyCode: Policy.PaymentPolicyError['code'] = 'NO_ROUTE'
-export const recoveryCode: Funder.FundingRecoveryError['code'] = 'RECOVERY_REQUIRED'
-// @ts-expect-error codes are not free-form strings
-export const unknownCode: Errors.Code = 'TIMEOUT'
-export const limitCode: Policy.LimitExceededError['code'] = 'LIMIT_EXCEEDED'
-// @ts-expect-error each failure has its own class and code
-export const wrongLimitCode: Policy.LimitExceededError['code'] = 'INVALID_PAYMENT'
 // @ts-expect-error a policy error is abstract; throw LimitExceededError or InvalidPaymentError
 export const uncoded = new Policy.PaymentPolicyError('rejected')
-export const funding = new Funder.FundingError('failed')
-// @ts-expect-error invalid options raise InvalidConfigurationError, not a funding error
-export const misconfigured = new Funder.FundingError('failed', { code: 'INVALID_CONFIGURATION' })
+export const funding = new Funder.FundingError('failed', { hint: 'Top up the wallet.' })
 
 // Errors.ErrorType narrows by namespaced name to each class's own fields.
 export function reconcile(error: Errors.ErrorType): string | undefined {
@@ -86,7 +77,7 @@ export function reconcile(error: Errors.ErrorType): string | undefined {
 
 // Each function's ErrorType lists only what it can raise, plus GlobalErrorType.
 export function planFailure(error: Payment.plan.ErrorType): string {
-  if (error.name === 'Policy.LimitExceededError') return error.code
+  if (error.name === 'Policy.LimitExceededError') return error.shortMessage
   // @ts-expect-error planning never funds, so it never raises a recovery error
   if (error.name === 'Funder.FundingRecoveryError') return error.operationId
   return error.message
@@ -95,7 +86,8 @@ export function planFailure(error: Payment.plan.ErrorType): string {
 // Optional fields accept an explicit undefined.
 MachineFetch.from(noContextClient, {
   funders: undefined,
-  policy: { maxPayment: undefined, maxSlippageBps: undefined },
+  maxPayment: undefined,
+  maxSlippageBps: undefined,
   payer: undefined,
   onPaymentReady: undefined,
 })
@@ -121,6 +113,11 @@ export function send(client: Payment.BoundClient): Promise<Response> {
   return client.fetch('https://example.com', undefined)
 }
 
-// Operation-scoped fetches are plain Fetch functions.
+// A paid fetch takes its operation ID per request and still fits where plain Fetch is expected.
 declare const fetcher: ReturnType<typeof MachineFetch.create>
-export const scoped: typeof globalThis.fetch = fetcher.withOperation('order-1')
+export const scoped: Promise<Response> = fetcher('https://example.com', { operationId: 'order-1' })
+export const plain: typeof globalThis.fetch = fetcher
+// @ts-expect-error operation IDs are strings
+fetcher('https://example.com', { operationId: 1 })
+// @ts-expect-error operation IDs are passed per request
+fetcher.withOperation('order-1')

@@ -76,11 +76,11 @@ type CrossChainOperation<quote extends CrossChainQuote = CrossChainQuote> = Read
 
 // @public
 type CrossChainOperationStore = Readonly<{
-    get(id: string): MaybePromise<CrossChainOperation | undefined>;
-    list(): MaybePromise<readonly CrossChainOperation[]>;
-    claim(operation: CrossChainOperation): MaybePromise<boolean>;
-    setReference(id: string, reference: string): MaybePromise<void>;
-    release?: ((id: string) => MaybePromise<void>) | undefined;
+    get(id: string): CrossChainOperation | undefined | Promise<CrossChainOperation | undefined>;
+    list(): readonly CrossChainOperation[] | Promise<readonly CrossChainOperation[]>;
+    claim(operation: CrossChainOperation): boolean | Promise<boolean>;
+    setReference(id: string, reference: string): void | Promise<void>;
+    release?: ((id: string) => void | Promise<void>) | undefined;
 }>;
 
 // @public
@@ -109,16 +109,18 @@ type CrossChainRequest = Readonly<{
 type CrossChainRoute<quote extends CrossChainQuote = CrossChainQuote> = Readonly<{
     name: string;
     executionMode?: 'bounded' | 'provider-managed' | undefined;
-    quote(request: CrossChainRequest): MaybePromise<quote>;
+    quote(request: CrossChainRequest): quote | Promise<quote>;
     submit(input: Readonly<{
         quote: quote;
         request: CrossChainRequest;
-    }>): MaybePromise<{
+    }>): {
+        reference: string;
+    } | Promise<{
         reference: string;
     }>;
     status(operation: CrossChainOperation<quote>, context: Readonly<{
         signal: AbortSignal;
-    }>): MaybePromise<CrossChainStatus>;
+    }>): CrossChainStatus | Promise<CrossChainStatus>;
 }>;
 
 // @public
@@ -133,9 +135,8 @@ type EnsureBalanceOptions = Readonly<{
     minimum: bigint;
     target: bigint;
     operationId: string;
-    policy?: FundingPolicy | undefined;
     signal?: AbortSignal | undefined;
-}>;
+}> & FundingPolicy;
 
 // @public
 type EstimatedCrossChainQuote = CrossChainQuoteBase & Readonly<{

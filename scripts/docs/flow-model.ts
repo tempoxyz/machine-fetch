@@ -11,7 +11,7 @@ export const NODES: readonly FlowNode[] = [
   { id: 'fund', title: 'funder', sub: 'swap · bridge' },
   { id: 'sign', title: 'sign', sub: 'credential' },
   { id: 'ok', title: '200', sub: 'response', kind: 'success' },
-  { id: 'limit', title: 'LIMIT_EXCEEDED', sub: 'nothing signed', kind: 'error' },
+  { id: 'limit', title: 'LimitExceededError', sub: 'nothing signed', kind: 'error' },
 ]
 
 export type Edge = {
@@ -127,7 +127,7 @@ export const SCENARIOS: readonly Scenario[] = [
         node: 'limit',
         title: 'Rejected',
         body: 'The payment exceeds maxPayment. machine-fetch throws a typed error before any funds move or anything is signed.',
-        log: '  LIMIT_EXCEEDED  0.40 > 0.25 USD',
+        log: '  LimitExceededError  0.40 > 0.25 USD',
         tone: 'err',
       },
     ],
@@ -162,7 +162,7 @@ export function horizontal(): Layout {
     boxes[id] = { x: i * (w + gap), y: top, w, h }
   })
   const policy = boxes.policy
-  boxes.limit = { x: policy.x + policy.w / 2 - 75, y: top + h + 62, w: 150, h }
+  boxes.limit = { x: policy.x + policy.w / 2 - 85, y: top + h + 62, w: 170, h }
   const width = MAIN.length * w + (MAIN.length - 1) * gap
 
   const paths: Layout['paths'] = {}

@@ -177,10 +177,8 @@ export async function verifyTempo() {
         funders: [
           TempoDexFunder.create({ preferredInputs: [token], outputs: [token, pathUsd, usdc] }),
         ],
-        policy: {
-          maxPayment: { amount: formatUnits(paymentAmount, 6), currency: 'USD' },
-          maxSlippageBps: 50,
-        },
+        maxPayment: { amount: formatUnits(paymentAmount, 6), currency: 'USD' },
+        maxSlippageBps: 50,
         maxPaymentRetries: 1,
         onPaymentRequired: () => void events.push('payment.challenge'),
         onFundingComplete: () => void events.push('funding.complete'),

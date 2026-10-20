@@ -137,9 +137,9 @@ export function crossChainFunder(options: CrossChainFunderOptions): CrossChainFu
         throw new InvalidConfigurationError('Invalid balance replenishment settings')
       assertOperationId(operationId)
       // Replenishment is not a payment, so a payment ceiling here would be silently meaningless.
-      if (Object.hasOwn(topUp.policy ?? {}, 'maxPayment'))
-        throw new InvalidConfigurationError('ensureBalance policy cannot include maxPayment')
-      const policy = resolvePolicy(topUp.policy)
+      if (Object.hasOwn(topUp, 'maxPayment'))
+        throw new InvalidConfigurationError('ensureBalance cannot include maxPayment')
+      const policy = resolvePolicy(topUp)
       const signal = topUp.signal ?? neverAborted
       signal.throwIfAborted()
       // An existing operation must be reconciled even if an unrelated deposit raised the balance.
