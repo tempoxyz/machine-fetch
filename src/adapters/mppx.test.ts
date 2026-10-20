@@ -2,6 +2,7 @@ import { Challenge, Credential, Method, z } from 'mppx'
 import { Mppx } from 'mppx/client'
 import { Types as X402 } from 'mppx/x402'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
+import { observe } from '../../test/observe.js'
 import {
   FundingRecoveryError,
   InvalidConfigurationError,
@@ -199,7 +200,7 @@ describe('fromMppx', () => {
         methods: [paymentMethod],
         fetch: raw,
         funders: [],
-        onEvent: () => undefined,
+        ...observe(() => undefined),
       }).raw,
     ).toBe(raw)
   })
@@ -228,9 +229,9 @@ describe('fromMppx', () => {
     const fetch = mppxFetch({
       methods: [{ ...paymentMethod, createCredential }],
       fetch: raw,
-      onEvent: (event) => {
+      ...observe((event) => {
         if (event.type === 'payment.ready') controller.abort(reason)
-      },
+      }),
     })
 
     await expect(
@@ -387,9 +388,9 @@ describe('mppxExtension', () => {
     const cliExtension = mppxExtension({
       funders: [{ name: 'tempo-base-relay', prepare }],
       policy: { maxPayment: [limit] },
-      onEvent(event) {
+      ...observe((event) => {
         events.push([event.type, event.operationId])
-      },
+      }),
     })
 
     await expect(cliExtension.preparePayment({ challenge: paymentChallenge })).resolves.toEqual({
@@ -436,9 +437,9 @@ describe('mppxExtension', () => {
     const prepare = vi.fn((..._args: unknown[]) => undefined)
     const cliExtension = mppxExtension({
       funders: [{ name: 'source', prepare }],
-      onEvent(event) {
+      ...observe((event) => {
         events.push(event.operationId)
-      },
+      }),
     })
 
     await cliExtension.preparePayment({ challenge: paymentChallenge, operationId: 'attempt-1' })

@@ -1,12 +1,8 @@
 import { describe, expect, test, vi } from 'vitest'
+import { type ObservedEvent as MachineFetchEvent, observe } from '../../test/observe.js'
 import { machineFetch } from '../index.js'
 import type { Funder } from '../interfaces/funder.js'
-import type {
-  MachineFetchEvent,
-  PaymentClient,
-  PaymentContext,
-  PaymentRequirement,
-} from '../interfaces/payment.js'
+import type { PaymentClient, PaymentContext, PaymentRequirement } from '../interfaces/payment.js'
 import { DisposedError, InvalidConfigurationError, LimitExceededError } from './errors.js'
 import { requestSignal } from './machine-fetch.js'
 import { neverAborted } from './time.js'
@@ -127,9 +123,9 @@ describe('machineFetch', () => {
     const fetcher = machineFetch({
       client,
       funders: [{ name: 'source', prepare }],
-      onEvent: (event) => {
+      ...observe((event) => {
         events.push(event)
-      },
+      }),
     })
     const controller = new AbortController()
 
@@ -282,10 +278,10 @@ describe('machineFetch', () => {
     const fetcher = machineFetch({
       client: paymentClient().client,
       funders: [{ name: 'source', prepare: () => ({ funding: receipt }) }],
-      onEvent(event) {
+      ...observe((event) => {
         events.push(event)
         if (event.type === 'payment.challenge') throw new Error('observer failure')
-      },
+      }),
     })
 
     await fetcher(url)
@@ -312,9 +308,9 @@ describe('machineFetch', () => {
           },
         },
       ],
-      onEvent: (event) => {
+      ...observe((event) => {
         events.push(event)
-      },
+      }),
     })
 
     await expect(fetcher.withOperation('attempt-1')(url)).rejects.toBe(failure)

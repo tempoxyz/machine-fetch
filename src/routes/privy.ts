@@ -25,10 +25,10 @@ export type PrivyClient = Readonly<{
 
 /** Privy request authorization material passed directly to the SDK. */
 export type PrivyAuthorizationContext = Readonly<{
-  authorization_private_keys?: string[]
-  user_jwts?: string[]
-  signatures?: string[]
-  sign_fns?: ((payload: Uint8Array) => Promise<string>)[]
+  authorization_private_keys?: string[] | undefined
+  user_jwts?: string[] | undefined
+  signatures?: string[] | undefined
+  sign_fns?: ((payload: Uint8Array) => Promise<string>)[] | undefined
 }>
 
 /** Exact-output parameters shared by Privy quote and execution calls. */
@@ -39,11 +39,11 @@ export type PrivySwapParameters = Readonly<{
   destination: Readonly<{
     asset_address: string
     caip2: string
-    destination_address?: string
+    destination_address?: string | undefined
   }>
   slippage_bps: number
-  authorization_context?: PrivyAuthorizationContext
-  idempotency_key?: string
+  authorization_context?: PrivyAuthorizationContext | undefined
+  idempotency_key?: string | undefined
 }>
 
 /** Privy quote fields validated by machine-fetch. */
@@ -55,7 +55,7 @@ export type PrivyQuoteResponse = Readonly<{
   input_amount: string
   est_output_amount: string
   minimum_output_amount: string
-  expires_at?: number
+  expires_at?: number | undefined
 }>
 
 /** Privy wallet-action fields used for reconciliation and actual-spend reporting. */
@@ -83,9 +83,9 @@ export type PrivyRouteOptions = Readonly<{
   client: PrivyClient
   wallet: PrivyWallet
   /** Privy signer authorization; retained privately and never copied into quotes or receipts. */
-  authorizationContext?: PrivyAuthorizationContext
+  authorizationContext?: PrivyAuthorizationContext | undefined
   /** Status polling interval for same-chain swaps. @default 1000 */
-  pollIntervalMs?: number
+  pollIntervalMs?: number | undefined
 }>
 
 /**
@@ -258,7 +258,7 @@ function assertSubmittable(request: Readonly<{ deadline: number; signal: AbortSi
 function withAuthorization<const value extends object>(
   authorizationContext: PrivyAuthorizationContext | undefined,
   value: value,
-): value & Readonly<{ authorization_context?: PrivyAuthorizationContext }> {
+): value & Readonly<{ authorization_context?: PrivyAuthorizationContext | undefined }> {
   return authorizationContext
     ? Object.freeze({ ...value, authorization_context: authorizationContext })
     : Object.freeze(value)

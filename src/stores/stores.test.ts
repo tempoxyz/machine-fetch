@@ -265,7 +265,7 @@ test('browser storage failures stop claims and preserve existing state on refere
     throw new Error('Quota exceeded')
   })
   await expect(store.claim(operation)).rejects.toMatchObject({
-    name: 'OperationStoreError',
+    name: 'Errors.OperationStoreError',
     cause: new Error('Quota exceeded'),
   })
   expect(await store.get(operation.id)).toBeUndefined()

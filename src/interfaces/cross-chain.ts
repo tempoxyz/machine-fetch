@@ -40,7 +40,7 @@ export type CrossChainQuoteBase = Readonly<{
   /** Opaque provider-owned quote data; execution must independently validate it. */
   data?: unknown
   /** Unix timestamp in seconds; an expired quote cannot execute. */
-  expiresAt?: number
+  expiresAt?: number | undefined
   reference: string
 }>
 
@@ -80,7 +80,7 @@ export type CrossChainOperation<quote extends CrossChainQuote = CrossChainQuote>
   requirementKey: string
   request: Omit<CrossChainRequest, 'signal'>
   quote: quote
-  reference?: string
+  reference?: string | undefined
 }>
 
 /** Application-owned durable storage; claim must atomically insert only when absent. */
@@ -98,16 +98,16 @@ export type CrossChainOperationStore = Readonly<{
    * Remove a claimed operation that was never submitted, so its ID can be retried with a fresh
    * quote. Must reject when a reference is attached. Without it, such operations stay claimed.
    */
-  release?(id: string): MaybePromise<void>
+  release?: ((id: string) => MaybePromise<void>) | undefined
 }>
 
 /** Provider state; only completed permits payment credential creation. */
 export type CrossChainStatus = Readonly<{
   status: 'pending' | 'completed' | 'refunded' | 'actionRequired'
   /** Actual source spend when the provider reports it after completion. */
-  amountIn?: bigint
+  amountIn?: bigint | undefined
   /** Actual destination delivery when the provider reports it after completion. */
-  amountOut?: bigint
+  amountOut?: bigint | undefined
 }>
 
 /**
@@ -117,7 +117,7 @@ export type CrossChainStatus = Readonly<{
  */
 export type CrossChainRoute<quote extends CrossChainQuote = CrossChainQuote> = Readonly<{
   name: string
-  executionMode?: 'bounded' | 'provider-managed'
+  executionMode?: 'bounded' | 'provider-managed' | undefined
   quote(request: CrossChainRequest): MaybePromise<quote>
   /** Use request.id for provider idempotency and recovery, before broadcasting. */
   submit(input: Readonly<{ quote: quote; request: CrossChainRequest }>): MaybePromise<{
@@ -138,13 +138,13 @@ export type CrossChainFunderOptions = Readonly<{
   routes: readonly CrossChainRoute[]
   to: EvmTokenAccount
   /** Maximum simultaneous route quote calls. @default 4 */
-  concurrency?: number
+  concurrency?: number | undefined
   /** Maximum time allowed for one route quote. @default 10000 */
-  timeoutMs?: number
+  timeoutMs?: number | undefined
   /** Durable storage; atomic claims must survive process restarts. */
   operations: CrossChainOperationStore
   /** Status polling interval. @default 1000 */
-  pollIntervalMs?: number
+  pollIntervalMs?: number | undefined
 }>
 
 /** Explicit replenishment settings for the funder's configured destination account. */
@@ -153,8 +153,8 @@ export type EnsureBalanceOptions = Readonly<{
   target: bigint
   /** Identity shared by quoting and execution; persist it to reconcile ambiguous submission. */
   operationId: string
-  policy?: FundingPolicy
-  signal?: AbortSignal
+  policy?: FundingPolicy | undefined
+  signal?: AbortSignal | undefined
 }>
 
 /** Payment funding plus explicit, independently budgeted balance replenishment. */
@@ -164,6 +164,8 @@ export type CrossChainFunder = Funder &
     /** Reconciles an existing operation without quoting or submitting again. */
     recover(
       operationId: string,
-      options?: Readonly<{ signal?: AbortSignal; deadlineSeconds?: number }>,
+      options?:
+        | Readonly<{ signal?: AbortSignal | undefined; deadlineSeconds?: number | undefined }>
+        | undefined,
     ): Promise<FundingReceipt>
   }>

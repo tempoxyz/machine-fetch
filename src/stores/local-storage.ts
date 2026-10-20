@@ -11,11 +11,11 @@ import {
 /** Browser storage and same-origin locks; use the same prefix in every tab sharing operations. */
 export type LocalStorageStoreOptions = Readonly<{
   /** Namespace within localStorage. @default machine-fetch:operations */
-  prefix?: string
+  prefix?: string | undefined
   /** Defaults to globalThis.localStorage; `key` and `length` enumerate operations for `list`. */
-  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'>
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'> | undefined
   /** Defaults to navigator.locks; required for atomic cross-tab claims. */
-  locks?: Pick<LockManager, 'request'>
+  locks?: Pick<LockManager, 'request'> | undefined
 }>
 
 /** Persists browser operations across reloads using localStorage and exclusive Web Locks. */

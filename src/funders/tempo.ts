@@ -33,7 +33,7 @@ export type TempoDexContext = Readonly<{
 /** Options for Mppx's canonical Tempo stablecoin DEX route. */
 export type TempoDexFunderOptions = Readonly<{
   /** Tempo chain ID; set explicitly for testnet or local Tempo nodes. Defaults to mainnet. */
-  chainId?: number
+  chainId?: number | undefined
   /**
    * Funding tokens to try first, in order; defaults to canonical pathUSD then USDC. Mppx appends
    * pathUSD and USDC to every swap list, so this sets priority and is not an allowlist.
@@ -41,12 +41,12 @@ export type TempoDexFunderOptions = Readonly<{
    * skipped; when none remains, auto-swap is disabled for that payment. A bare address is a USD
    * token; pass `{ address, currency }` for any other currency.
    */
-  preferredInputs?: readonly (Address | TempoToken)[]
+  preferredInputs?: readonly (Address | TempoToken)[] | undefined
   /**
    * Requested tokens eligible for automatic acquisition, in the same form as `preferredInputs`;
    * defaults to canonical pathUSD and USDC.
    */
-  outputs?: readonly (Address | TempoToken)[]
+  outputs?: readonly (Address | TempoToken)[] | undefined
 }>
 
 /**

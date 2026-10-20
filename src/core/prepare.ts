@@ -1,9 +1,9 @@
 import type { Funder, PaymentPlan, PaymentPreparation } from '../interfaces/funder.js'
 import type {
   BeforePayment,
-  MachineFetchEvent,
   MachineFetchOptions,
   PaymentContext,
+  PaymentObservers,
   PaymentRequirement,
 } from '../interfaces/payment.js'
 import type { PaymentPolicy, ResolvedPaymentPolicy } from '../interfaces/policy.js'
@@ -13,7 +13,8 @@ import { assertRequirement, resolvePolicy } from './policy.js'
 import { neverAborted } from './time.js'
 import { assertOperationId, assertPayer, canonicalIdentifier } from './validate.js'
 
-type PrepareOptions<context> = Pick<MachineFetchOptions<context>, 'funders' | 'onEvent' | 'policy'>
+type PrepareOptions<context> = Pick<MachineFetchOptions<context>, 'funders' | 'policy'> &
+  PaymentObservers
 
 /** Plans issued by this module; only these may be funded. */
 const plans = new WeakSet<object>()
@@ -23,8 +24,8 @@ export async function planPayment<context = never>(
   initial: PaymentRequirement,
   options: Readonly<{
     /** Partial policy; omitted fields receive the standard funding defaults. */
-    policy?: PaymentPolicy
-    funders?: readonly Funder<context>[]
+    policy?: PaymentPolicy | undefined
+    funders?: readonly Funder<context>[] | undefined
   }> = {},
 ): Promise<PaymentPlan<context>> {
   return planSnapshot(
@@ -131,39 +132,37 @@ export function createBeforePayment<context>(
 ): BeforePayment<context> {
   const policy = resolvePolicy(options.policy)
   const funders = funderSnapshots(options.funders)
-  const onEvent = options.onEvent
   // Observers run beside the payment, never in front of it, and cannot alter its control flow.
-  const emit = (event: MachineFetchEvent) => {
+  const notify = <event>(observer: ((event: event) => unknown) | undefined, event: event) => {
     // Stryker disable next-line ConditionalExpression: then(undefined) passes the event through unobserved; the guard only skips allocating promises
-    if (onEvent)
+    if (observer)
       void Promise.resolve(Object.freeze(event))
-        .then(onEvent)
+        .then(observer)
         .catch(() => undefined)
   }
 
   return async (initial, context) => {
     const { operationId, signal } = context
     let requirement = immutableSnapshot(initial)
-    emit({ type: 'payment.challenge', operationId, requirement })
+    notify(options.onPaymentRequired, { operationId, requirement })
     try {
       signal.throwIfAborted()
       const paymentPlan = await planSnapshot(requirement, policy, funders)
       requirement = paymentPlan.requirement
       const prepared = await fund(paymentPlan, context)
       if (prepared?.funding && paymentPlan.funder)
-        emit({
-          type: 'funding.complete',
+        notify(options.onFundingComplete, {
           operationId,
           funder: paymentPlan.funder.name,
           requirement,
           receipt: immutableSnapshot(prepared.funding),
         })
-      emit({ type: 'payment.ready', operationId, requirement })
+      notify(options.onPaymentReady, { operationId, requirement })
       signal.throwIfAborted()
       return prepared
     } catch (cause) {
       const error = cause instanceof Error ? cause : new Error('Payment preparation failed')
-      emit({ type: 'payment.failed', operationId, requirement, error })
+      notify(options.onPaymentFailed, { operationId, requirement, error })
       throw error
     }
   }
