@@ -1,5 +1,22 @@
 # machine-fetch
 
+## 0.3.1
+
+### Patch Changes
+
+- 4c6bc47: Reject the removed nested `policy` option with `Errors.InvalidConfigurationError` instead of silently dropping its limits, and keep every `RequestInit` field, including those of a `Request` or class-instance init, when removing `operationId`.
+- bafeca5: Harden the Viem-backed Relay route: non-Tempo quotes last until the request or order deadline so a deposit always follows its approval; fetch is called without a receiver for browsers and Workers; a missing gas figure is estimated as Tempo's single transaction or bounded for a dependent call; transient status, body, and receipt failures keep polling; balance reads wait for, and retry at, the delivery block; steps that name a request must share one ID; one caller's cancellation no longer fails a shared chain-registry load; and status checks at most eight destination transactions.
+- c9478bc: `RelayProtocolRoute.create` takes Viem `clients` and verifies, signs, and tracks Relay steps itself; `guarantees`, `submit`, and `status` become optional overrides. `CrossChainFunder.create` reads the destination balance through a route's `balance` reader when `balance` is omitted.
+- a92e851: Shrink the public API toward viem, ox, and Mppx conventions. Breaking:
+  
+  - Errors have no `code`. Narrow with `instanceof` or on `name`; `Errors.Code`, `Policy.ErrorCode`, and `Funder.ErrorCode` are removed. `Funder.FundingError` takes an optional `hint`.
+  - `fetchPaid.withOperation(id)(url, init)` is now `fetchPaid(url, { ...init, operationId: id })`. `operationId` is never sent upstream.
+  - Policy fields are flat options: `MachineFetch.create({ methods, maxPayment, maxSlippageBps })` instead of `policy: { ... }`. The same applies to `MachineFetch.from`, `X402Fetch.from`, `MppxFetch.extension`, `Payment.plan`, and `CrossChainFunder.create(...).ensureBalance`.
+  - `Presets` and `machine-fetch/presets` are removed. Use `Evm.tokenAccount({ token: usdc, chainId: base.id, owner })` with tokens from `viem/tokens`.
+  - No longer exported: root `MaybePromise`, `Policy.Resolved` (use `Funder.Context['policy']`), `RelayProtocolRoute.Tx`, `Step`, `Item`, and `CurrencyAmount`, and Privy SDK mirror types other than `PrivyRoute.Client` and `PrivyRoute.Options`.
+- 1c38c28: Reject Tempo auto-swap and Mppx machine-token payments under `maxFundingSpend` instead of silently allowing unbounded debits, and keep the built-in Tempo context out of a CLI extension's `compose`.
+- cec3535: Swap on Tempo with no funder: every Mppx entry point now auto-swaps Tempo stablecoins under machine-fetch policy, configured with `autoSwap`. Removes `TempoDexFunder` and the `machine-fetch/tempo` subpath.
+
 ## 0.3.0
 
 ### Minor Changes
