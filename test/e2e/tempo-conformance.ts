@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { closeSync, openSync, writeFileSync } from 'node:fs'
 import { MachineFetch } from 'machine-fetch'
-import { TempoDexFunder } from 'machine-fetch/tempo'
 import { Receipt } from 'mppx'
 import { tempo } from 'mppx/client'
 import { type Address, createClient, type Hex, http, parseEventLogs } from 'viem'
 import { getTransactionReceipt } from 'viem/actions'
 import { Abis, Actions, Addresses } from 'viem/tempo'
+import { defineToken } from 'viem/tokens'
 import { failed, withServer } from './servers/runtime.js'
 import { tempoServer } from './servers/tempo-server.js'
 import { runLocal } from './setup.js'
@@ -69,13 +69,12 @@ await runLocal(async (local) => {
           getClient: () => payerClient,
         }),
       ],
-      funders: [
-        TempoDexFunder.create({
-          chainId: 31337,
-          preferredInputs: inputs,
-          outputs: [local.tempoUsdc],
-        }),
-      ],
+      // The local chain has no canonical tokens, so declare the payment token and every input.
+      autoSwap: {
+        tokens: [...inputs, local.tempoUsdc].map((address) =>
+          defineToken({ addresses: { 31337: address }, currency: 'USD', decimals: 6 }),
+        ),
+      },
       maxPayment: [{ network: 'eip155:31337', asset: local.tempoUsdc, amount: 10_000n }],
       maxSlippageBps: 50,
     })

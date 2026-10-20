@@ -1,8 +1,8 @@
 import { MachineFetch } from 'machine-fetch'
-import { TempoDexFunder } from 'machine-fetch/tempo'
 import { tempo } from 'mppx/client'
 import type { Address, Chain, Client, PrivateKeyAccount, Transport } from 'viem'
 import { Addresses } from 'viem/tempo'
+import { defineToken } from 'viem/tokens'
 
 /** Pays up to $0.25 by atomically swapping pathUSD on Tempo; pricier challenges are rejected. */
 export async function run(
@@ -10,6 +10,8 @@ export async function run(
   usdc: Address,
   url: string,
 ) {
+  const localUsd = (address: Address) =>
+    defineToken({ addresses: { [wallet.chain.id]: address }, currency: 'USD', decimals: 6 })
   const fetchPaid = MachineFetch.create({
     methods: [
       tempo.charge({
@@ -18,13 +20,8 @@ export async function run(
         getClient: () => wallet,
       }),
     ],
-    funders: [
-      TempoDexFunder.create({
-        chainId: wallet.chain.id,
-        preferredInputs: [Addresses.pathUsd],
-        outputs: [usdc],
-      }),
-    ],
+    // A local chain has no canonical tokens: declare pathUSD to spend and USDC to pay in.
+    autoSwap: { tokens: [localUsd(Addresses.pathUsd), localUsd(usdc)] },
     maxPayment: { amount: '0.25', currency: 'USD' },
     maxSlippageBps: 50,
   })

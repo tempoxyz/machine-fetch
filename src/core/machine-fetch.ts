@@ -21,7 +21,10 @@ export function machineFetchFrom<context = never>(
 export function machineFetch<context = never>(options: MachineFetchOptions<context>): MachineFetch {
   const { payer } = options
   if (payer !== undefined) assertPayer(payer)
-  const bound = options.client.bind({ beforePayment: createBeforePayment(options) })
+  const funders = [...(options.funders ?? []), ...(options.client.funders ?? [])]
+  const bound = options.client.bind({
+    beforePayment: createBeforePayment({ ...options, funders }),
+  })
   let disposed = false
   const fetcher = (async (input: RequestInfo | URL, init?: MachineFetchRequestInit) => {
     if (disposed) throw new DisposedError('machine-fetch wrapper was disposed')

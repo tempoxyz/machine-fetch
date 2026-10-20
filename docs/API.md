@@ -15,7 +15,6 @@ Behavior is specified in [SPEC.md](../SPEC.md); guides are in [INTEGRATIONS.md](
 | [`machine-fetch/stores/file`](#machine-fetchstoresfile) | [`FileStore`](#filestore) |
 | [`machine-fetch/stores/local-storage`](#machine-fetchstoreslocal-storage) | [`LocalStorageStore`](#localstoragestore) |
 | [`machine-fetch/stores/memory`](#machine-fetchstoresmemory) | [`MemoryStore`](#memorystore) |
-| [`machine-fetch/tempo`](#machine-fetchtempo) | [`TempoDexFunder`](#tempodexfunder) |
 | [`machine-fetch/x402`](#machine-fetchx402) | [`X402Fetch`](#x402fetch) |
 
 ## `machine-fetch`
@@ -316,7 +315,7 @@ The paid Fetch function. `create` pays MPP and x402 challenges through Mppx; `fr
 
 #### `MachineFetch.create`
 
-Creates a paid Fetch function from Mppx methods plus machine-fetch funders and policy. Mppx pays both MPP and x402 challenges: add the `evm` method for x402 offers on EVM chains.
+Creates a paid Fetch function from Mppx methods plus machine-fetch funders and policy. Mppx pays both MPP and x402 challenges: add the `evm` method for x402 offers on EVM chains. Tempo payments in pathUSD or USDC swap from the other atomically when the wallet lacks the requested token; see `autoSwap`.
 
 ```ts
 import { MachineFetch } from 'machine-fetch'
@@ -346,7 +345,7 @@ type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
 Options for `create`: Mppx's own options, minus `onChallenge` and `polyfill`, plus machine-fetch's.
 
 ```ts
-type Options<methods extends Mppx.Methods = Mppx.Methods, transport extends Transport.AnyTransport = Transport.Transport> = Readonly<Omit<Mppx.create.Config<methods, transport>, 'onChallenge' | 'polyfill'> & Omit<MachineFetchOptions<unknown>, 'client'>>;
+type Options<methods extends Mppx.Methods = Mppx.Methods, transport extends Transport.AnyTransport = Transport.Transport> = Readonly<Omit<Mppx.create.Config<methods, transport>, 'onChallenge' | 'polyfill'> & Omit<MachineFetchOptions<unknown>, 'client'> & MppxAutoSwapOptions>;
 ```
 
 #### `MachineFetch.from`
@@ -385,6 +384,23 @@ A disposed payment wrapper or x402 binding was called.
 class DisposedError extends Errors.BaseError {
   constructor(shortMessage: string, options?: Errors.Options);
 }
+```
+
+#### `MachineFetch.AutoSwap`
+
+Tempo auto-swap settings for Mppx payments. `false` never swaps; `true` swaps from pathUSD and USDC; `{ tokens }` also trusts and swaps from the given Viem tokens, first and in order.
+
+```ts
+type AutoSwap = boolean | Readonly<{
+    /**
+     * Viem tokens to swap from first, in order, on each chain in their `addresses`. They are also
+     * trusted payment tokens: a Tempo payment in one resolves the token's `currency` and
+     * `decimals`, which a currency `maxPayment` needs. Each must declare a `currency`. Mppx
+     * appends pathUSD and USDC to every swap list, so this sets priority and is not an allowlist.
+     * @default []
+     */
+    tokens?: readonly Token[] | undefined;
+}>;
 ```
 
 #### `MachineFetch.DisposedErrorType`
@@ -572,6 +588,12 @@ type Client<context = never> = Readonly<{
     bind: (options: Readonly<{
         beforePayment: Payment.BeforePayment<context>;
     }>) => Payment.BoundClient;
+    /**
+     * Funders the client supplies for payments it knows how to fund, tried after the configured
+     * ones. The Mppx client supplies Tempo auto-swap.
+     * @default []
+     */
+    funders?: readonly Funder.Funder<context>[] | undefined;
 }>;
 ```
 
@@ -1278,10 +1300,18 @@ Mppx integration beyond `MachineFetch.create`: adapt an existing Mppx client, ex
 
 #### `MppxFetch.client`
 
-Adapts an existing Mppx client into a payment client for `MachineFetch.from`, reusing its methods, transport, and raw fetch. Mppx does not expose its other create-time settings, so supply them again in `options`.
+Adapts an existing Mppx client into a payment client for `MachineFetch.from`, reusing its methods, transport, and raw fetch. Mppx does not expose its other create-time settings, so supply them again in `options`. The client supplies Tempo auto-swap as its own funder; see `autoSwap`.
 
 ```ts
 const client: <const methods extends Mppx.Methods, const transport extends Transport.AnyTransport>(client: MppxFetch.Client<methods, transport>, options?: client.Options<methods, transport>) => Payment.Client<unknown>
+```
+
+#### `MppxFetch.client.ErrorType`
+
+Errors `client` can throw while validating options.
+
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
 ```
 
 #### `MppxFetch.client.Options`
@@ -1289,7 +1319,7 @@ const client: <const methods extends Mppx.Methods, const transport extends Trans
 Mppx create-time settings the existing client does not expose.
 
 ```ts
-type Options<methods extends Mppx.Methods = Mppx.Methods, transport extends Transport.AnyTransport = Transport.Transport> = Readonly<Omit<Mppx.create.Config<methods, transport>, 'fetch' | 'methods' | 'onChallenge' | 'polyfill' | 'transport'>>;
+type Options<methods extends Mppx.Methods = Mppx.Methods, transport extends Transport.AnyTransport = Transport.Transport> = Readonly<Omit<Mppx.create.Config<methods, transport>, 'fetch' | 'methods' | 'onChallenge' | 'polyfill' | 'transport'> & MppxAutoSwapOptions>;
 ```
 
 #### `MppxFetch.extension`
@@ -1313,7 +1343,7 @@ type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
 Options for `extension`.
 
 ```ts
-type Options = Readonly<Omit<MachineFetchOptions<unknown>, 'client'> & {
+type Options = Readonly<Omit<MachineFetchOptions<unknown>, 'client'> & MppxAutoSwapOptions & {
     /** Combines existing method context with context returned by a funder. */
     compose?: ((current: unknown, prepared: unknown) => unknown) | undefined;
 }>;
@@ -1616,88 +1646,6 @@ Creates an empty in-memory operation store.
 
 ```ts
 const create: () => CrossChain.OperationStore
-```
-
-## `machine-fetch/tempo`
-
-### `TempoDexFunder`
-
-Funds Mppx Tempo payments through the canonical Stablecoin DEX, atomically with the payment.
-
-#### `TempoDexFunder.create`
-
-Creates a funder that swaps into the requested TIP-20 token atomically with the payment.
-
-```ts
-import { TempoDexFunder } from 'machine-fetch/tempo'
-
-MachineFetch.create({ methods, funders: [TempoDexFunder.create()] })
-```
-
-```ts
-const create: (options?: create.Options) => Funder.Funder<TempoDexFunder.Context>
-```
-
-#### `TempoDexFunder.create.ErrorType`
-
-Errors `create` can throw while validating options.
-
-```ts
-type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
-```
-
-#### `TempoDexFunder.create.Options`
-
-Options for `create`.
-
-```ts
-type Options = Readonly<{
-    /** Tempo chain ID; set explicitly for testnet or local Tempo nodes. @default 4217 (Tempo mainnet) */
-    chainId?: number | undefined;
-    /**
-     * Funding tokens to try first, in order. Mppx appends pathUSD and USDC to every swap list, so
-     * this sets priority and is not an allowlist. Inputs that are the requested token, or in another
-     * currency under `sameCurrencyOnly`, are skipped; when none remains, auto-swap is disabled for
-     * that payment. A bare address is a USD token; pass `{ address, currency }` for any other
-     * currency.
-     * @default [pathUSD, USDC]
-     */
-    preferredInputs?: readonly (Address | TempoDexFunder.Token)[] | undefined;
-    /**
-     * Requested tokens eligible for automatic acquisition, in the same form as `preferredInputs`.
-     * @default [pathUSD, USDC]
-     */
-    outputs?: readonly (Address | TempoDexFunder.Token)[] | undefined;
-}>;
-```
-
-#### `TempoDexFunder.Context`
-
-Mppx Tempo charge context that `tempoDexFunder` supplies for each payment.
-
-```ts
-type Context = Readonly<{
-    /**
-     * `false` disables auto-swap for the payment. Otherwise Mppx tries `tokenIn` in order, then its
-     * own pathUSD and USDC defaults, with `slippage` in percent.
-     */
-    autoSwap: false | Readonly<{
-        tokenIn: readonly Address[];
-        slippage: number;
-    }>;
-}>;
-```
-
-#### `TempoDexFunder.Token`
-
-A TIP-20 token and its reference currency.
-
-```ts
-type Token = Readonly<{
-    address: Address;
-    /** Reference currency reported by the token, such as USD or EUR. */
-    currency: string;
-}>;
 ```
 
 ## `machine-fetch/x402`

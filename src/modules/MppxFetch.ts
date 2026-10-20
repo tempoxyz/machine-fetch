@@ -26,7 +26,7 @@ export type {
 /**
  * Adapts an existing Mppx client into a payment client for `MachineFetch.from`, reusing its
  * methods, transport, and raw fetch. Mppx does not expose its other create-time settings, so supply
- * them again in `options`.
+ * them again in `options`. The client supplies Tempo auto-swap as its own funder; see `autoSwap`.
  */
 export const client: <
   const methods extends Mppx.Methods,
@@ -42,6 +42,8 @@ export declare namespace client {
     methods extends Mppx.Methods = Mppx.Methods,
     transport extends Transport.AnyTransport = Transport.Transport,
   > = FromMppxOptions<methods, transport>
+  /** Errors {@link client} can throw while validating options. */
+  type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType
 }
 
 /**

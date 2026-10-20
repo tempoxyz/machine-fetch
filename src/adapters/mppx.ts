@@ -7,6 +7,7 @@ import { machineFetch } from '../core/machine-fetch.js'
 import { createBeforePayment } from '../core/prepare.js'
 import { neverAborted } from '../core/time.js'
 import { assertOperationId, assertPayer, isPayer, isRecord } from '../core/validate.js'
+import { autoSwapDisabled, type TempoAutoSwap, tempoFunder } from '../funders/tempo.js'
 import type { FundingReceipt } from '../interfaces/funder.js'
 import type {
   MachineFetch,
@@ -51,12 +52,25 @@ export type MppxPreparation = Readonly<{
   funding?: FundingReceipt | undefined
 }>
 
+/** Tempo auto-swap setting shared by every Mppx entry point. */
+export type MppxAutoSwapOptions = Readonly<{
+  /**
+   * Swaps into the requested Tempo stablecoin atomically with payment, through Mppx and the Tempo
+   * Stablecoin DEX, under machine-fetch's `maxSlippageBps` and `sameCurrencyOnly`. `false` never
+   * swaps; `{ tokens }` adds Viem tokens to trust and swap from first. Machine-fetch supplies this
+   * per payment, so it overrides the Tempo method's own `autoSwap`.
+   * @default true
+   */
+  autoSwap?: TempoAutoSwap | undefined
+}>
+
 /** Machine-fetch options accepted by {@link mppxExtension}; funders may return any Mppx context. */
 export type MppxExtensionOptions = Readonly<
-  Omit<MachineFetchOptions<unknown>, 'client'> & {
-    /** Combines existing method context with context returned by a funder. */
-    compose?: ((current: unknown, prepared: unknown) => unknown) | undefined
-  }
+  Omit<MachineFetchOptions<unknown>, 'client'> &
+    MppxAutoSwapOptions & {
+      /** Combines existing method context with context returned by a funder. */
+      compose?: ((current: unknown, prepared: unknown) => unknown) | undefined
+    }
 >
 
 /** Public Mppx client accepted by {@link fromMppx}. */
@@ -80,7 +94,8 @@ export type FromMppxOptions<
   Omit<
     Mppx.create.Config<methods, transport>,
     'fetch' | 'methods' | 'onChallenge' | 'polyfill' | 'transport'
-  >
+  > &
+    MppxAutoSwapOptions
 >
 
 /** Mppx and machine-fetch options for the direct Fetch wrapper; funders may return Mppx context. */
@@ -89,7 +104,8 @@ export type MppxFetchOptions<
   transport extends Transport.AnyTransport = Transport.Transport,
 > = Readonly<
   Omit<Mppx.create.Config<methods, transport>, 'onChallenge' | 'polyfill'> &
-    Omit<MachineFetchOptions<unknown>, 'client'>
+    Omit<MachineFetchOptions<unknown>, 'client'> &
+    MppxAutoSwapOptions
 >
 
 /** Creates a paid Fetch function from Mppx methods plus machine-fetch funders and policy. */
@@ -154,9 +170,12 @@ export function fromMppx<
  * host's operation ID, or a random one, and the host's signal, when it supplies one.
  */
 export function mppxExtension(options: MppxExtensionOptions = {}): MppxExtension {
-  const { compose, payer: configuredPayer, ...machineFetchOptions } = options
+  const { autoSwap, compose, payer: configuredPayer, ...machineFetchOptions } = options
   if (configuredPayer !== undefined) assertPayer(configuredPayer)
-  const beforePayment = createBeforePayment(machineFetchOptions)
+  const beforePayment = createBeforePayment({
+    ...machineFetchOptions,
+    funders: [...(machineFetchOptions.funders ?? []), tempoFunder(autoSwap)],
+  })
   const combine = (current: unknown, prepared: unknown): unknown => {
     if (current === undefined) return prepared
     if (prepared === undefined) return current
@@ -190,10 +209,11 @@ export function mppxExtension(options: MppxExtensionOptions = {}): MppxExtension
         }),
       )
       const funding = prepared?.funding ? { funding: immutableSnapshot(prepared.funding) } : {}
-      if (!prepared || !Object.hasOwn(prepared, 'context'))
-        return prepared?.funding ? Object.freeze(funding) : undefined
+      const source =
+        prepared && Object.hasOwn(prepared, 'context') ? prepared : unprepared(challenge)
+      if (!source) return prepared?.funding ? Object.freeze(funding) : undefined
       return Object.freeze({
-        credentialContext: combine(credentialContext, prepared.context),
+        credentialContext: combine(credentialContext, source.context),
         ...funding,
       })
     },
@@ -203,10 +223,13 @@ export function mppxExtension(options: MppxExtensionOptions = {}): MppxExtension
 function createMppxPayment<
   const methods extends Mppx.Methods,
   const transport extends Transport.AnyTransport,
->(
-  config: Omit<Mppx.create.Config<methods, transport>, 'onChallenge' | 'polyfill'>,
-): PaymentClient<unknown> {
+>({
+  autoSwap,
+  ...config
+}: Omit<Mppx.create.Config<methods, transport>, 'onChallenge' | 'polyfill'> &
+  MppxAutoSwapOptions): PaymentClient<unknown> {
   return Object.freeze({
+    funders: Object.freeze([tempoFunder(autoSwap)]),
     bind({ beforePayment }) {
       const raw = Mppx.create({ ...config, polyfill: false }).rawFetch
       return Object.freeze({
@@ -223,7 +246,9 @@ function createMppxPayment<
               const prepared = await beforePayment(mppxRequirement(challenge), context)
               // Observers and other callbacks may cancel after the hook settles; never sign then.
               context.signal.throwIfAborted()
-              return createCredential(prepared?.context as never)
+              return createCredential(
+                (prepared?.context ?? unprepared(challenge)?.context) as never,
+              )
             },
           }).fetch(input, init)
         },
@@ -231,6 +256,14 @@ function createMppxPayment<
       })
     },
   })
+}
+
+/**
+ * Context for a payment no funder prepared. Mppx's Tempo auto-swap then stays off, so it never runs
+ * with the method's own settings outside machine-fetch policy, such as for an unknown token.
+ */
+function unprepared(challenge: Challenge.Challenge) {
+  return challenge.method === 'tempo' ? autoSwapDisabled : undefined
 }
 
 /** Converts an MPP or Mppx-translated x402 challenge to the common model. */

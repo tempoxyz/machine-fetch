@@ -4,14 +4,13 @@ import { evm as evmMethod, tempo as tempoMethod } from 'mppx/client'
 import { createWalletClient, decodeFunctionData, getAddress, http, parseAbi } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { simulateContract, waitForTransactionReceipt, writeContract } from 'viem/actions'
-import { base } from 'viem/chains'
-import { usdc } from 'viem/tokens'
+import { base, tempo as tempoChain } from 'viem/chains'
+import { defineToken, usdc, usdce } from 'viem/tokens'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { uniswap } from '../../../examples/swap-x402/uniswap.js'
 import { mppxFetch } from '../../../src/adapters/mppx.js'
 import { x402Fetch } from '../../../src/adapters/x402.js'
 import { LimitExceededError } from '../../../src/core/errors.js'
-import { tempoDexFunder } from '../../../src/funders/tempo.js'
 import type { EvmExecuteRequest } from '../../../src/interfaces/evm.js'
 import { withServer } from './runtime.js'
 import { tempoServer } from './tempo-server.js'
@@ -117,7 +116,11 @@ describe('runnable paid servers', () => {
     const createCredential = vi.fn().mockRejectedValue(beforeSigning)
     const fetchPaid = mppxFetch({
       methods: [{ ...tempoMethod.charge({ account }), createCredential }],
-      funders: [tempoDexFunder({ preferredInputs: [ousd] })],
+      autoSwap: {
+        tokens: [
+          defineToken({ addresses: { [tempoChain.id]: ousd }, currency: 'USD', decimals: 6 }),
+        ],
+      },
       maxPayment: { amount: '0.25', currency: 'USD' },
       maxSlippageBps: 50,
     })
@@ -131,7 +134,10 @@ describe('runnable paid servers', () => {
         expect(createCredential).toHaveBeenCalledWith(
           expect.objectContaining({
             context: expect.objectContaining({
-              autoSwap: { tokenIn: [getAddress(ousd)], slippage: 0.5 },
+              autoSwap: {
+                tokenIn: [getAddress(ousd), getAddress(usdce.addresses[tempoChain.id])],
+                slippage: 0.5,
+              },
             }),
           }),
         )

@@ -41,14 +41,12 @@ the x402 client can be wrapped again. While wrapped, create x402 payments only t
 
 ```ts
 import { MachineFetch } from 'machine-fetch'
-import { TempoDexFunder } from 'machine-fetch/tempo'
 import { tempo } from 'mppx/client'
-import { tempo as tempoChain } from 'viem/chains'
 import { ousd } from 'viem/tokens'
 
 const fetchPaid = MachineFetch.create({
   methods: [tempo.charge({ account })],
-  funders: [TempoDexFunder.create({ preferredInputs: [ousd.addresses[tempoChain.id]] })],
+  autoSwap: { tokens: [ousd] },
   maxPayment: { amount: '0.25', currency: 'USD' },
   maxSlippageBps: 50,
 })
@@ -56,14 +54,16 @@ const fetchPaid = MachineFetch.create({
 const response = await fetchPaid('https://api.example.com/data')
 ```
 
-`preferredInputs` tries OUSD before Mppx's pathUSD and USDC fallbacks; it is a priority order, not
-an allowlist. The funder resolves trusted USD metadata for eligible Tempo tokens and supplies
-policy-derived swap context. Mppx handles the atomic swap and payment. The currency ceiling works
-because `TempoDexFunder.create` resolves trusted currency and decimals for its tokens; a payment it does not
-resolve is rejected rather than compared using challenge metadata.
+Tempo payments in pathUSD or USDC swap atomically with the payment, with no configuration. `tokens`
+tries OUSD before Mppx's pathUSD and USDC fallbacks. It sets priority and is not an allowlist. It
+also makes OUSD a trusted payment token. Machine-fetch supplies the slippage and inputs to Mppx
+immediately before signing, so set them here and not on the `tempo` method. The currency ceiling
+works because these tokens resolve trusted currency and decimals; a Tempo payment in another token
+is rejected rather than compared using challenge metadata. `autoSwap: false` never swaps.
 
-`TempoDexFunder.create` returns Mppx credential context, so TypeScript rejects it in an x402 wrapper. For an
-existing Mppx client, use `MachineFetch.from(MppxFetch.client(client, options), { funders, maxPayment })`.
+For a local or custom Tempo chain, declare its tokens with Viem's `defineToken`, giving each a
+`currency`. For an existing Mppx client, use
+`MachineFetch.from(MppxFetch.client(client, options), { funders, maxPayment })`, which keeps auto-swap.
 Re-supply create-time settings in `options`; original event listeners are not transferred.
 
 [Complete signer setup](https://github.com/tempoxyz/machine-fetch/blob/main/examples/tempo-autoswap.ts).
@@ -218,7 +218,7 @@ const treasury: Funder.Funder = {
 }
 ```
 
-A funder that returns credential context declares its type, such as `Funder.Funder<TempoDexFunder.Context>`, and
+A funder that returns credential context declares its type, such as `Funder.Funder<{ mode: 'push' }>`, and
 then works only with clients that accept that context. Use the operation ID as the idempotency key for
 external work, honor the signal before each submission, and throw `Funder.FundingRecoveryError` with the
 operation ID when funds may have moved. A funder that sets `enforcesFundingSpend: true` must enforce

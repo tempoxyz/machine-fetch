@@ -11,6 +11,7 @@ import type * as Errors from './Errors.js'
 
 export type { DisposedErrorType } from '../core/errors.js'
 export { DisposedError } from '../core/errors.js'
+export type { TempoAutoSwap as AutoSwap } from '../funders/tempo.js'
 export type {
   FundingCompleteEvent,
   MachineFetch,
@@ -22,7 +23,9 @@ export type {
 
 /**
  * Creates a paid Fetch function from Mppx methods plus machine-fetch funders and policy. Mppx pays
- * both MPP and x402 challenges: add the `evm` method for x402 offers on EVM chains.
+ * both MPP and x402 challenges: add the `evm` method for x402 offers on EVM chains. Tempo payments
+ * in pathUSD or USDC swap from the other atomically when the wallet lacks the requested token; see
+ * `autoSwap`.
  *
  * @example
  * ```ts

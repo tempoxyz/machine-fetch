@@ -402,7 +402,7 @@ const FUNDING: StaticSpec = {
   height: 288,
   boxes: [
     { id: 'funders', x: 24, y: 124, w: 120, title: 'funders' },
-    { id: 'tempo', x: 300, y: 24, w: 190, title: 'TempoDexFunder' },
+    { id: 'tempo', x: 300, y: 24, w: 190, title: 'Tempo auto-swap' },
     { id: 'evm', x: 300, y: 84, w: 190, title: 'EvmFunder' },
     { id: 'cross', x: 300, y: 184, w: 190, title: 'CrossChainFunder' },
     { id: 'relay', x: 620, y: 134, w: 222, title: 'RelayProtocolRoute' },
@@ -410,7 +410,7 @@ const FUNDING: StaticSpec = {
     { id: 'store', x: 620, y: 234, w: 222, title: 'operation store', dashed: true },
   ],
   edges: [
-    { from: 'funders', to: 'tempo', label: 'swap on Tempo' },
+    { from: 'funders', to: 'tempo', label: 'built in for Mppx' },
     { from: 'funders', to: 'evm', label: 'swap on EVM' },
     { from: 'funders', to: 'cross', label: 'bridge' },
     { from: 'cross', to: 'relay' },

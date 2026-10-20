@@ -121,3 +121,9 @@ export const plain: typeof globalThis.fetch = fetcher
 fetcher('https://example.com', { operationId: 1 })
 // @ts-expect-error operation IDs are passed per request
 fetcher.withOperation('order-1')
+
+// Tempo auto-swap is on by default; it takes a boolean or Viem tokens, never bare addresses.
+export const autoSwapOff: MachineFetch.AutoSwap = false
+export const autoSwapTokens: MachineFetch.AutoSwap = { tokens: [usdc] }
+// @ts-expect-error auto-swap tokens are Viem tokens carrying their chain addresses and currency
+export const autoSwapAddress: MachineFetch.AutoSwap = { tokens: [usdc.addresses[base.id]] }
