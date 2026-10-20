@@ -1,11 +1,11 @@
-import type { FundContext, Funder, PaymentRequirement } from 'machine-fetch/interfaces'
+import type { Funder, Payment } from 'machine-fetch'
 
 /** Creates a source whose treasury enforces funding policy and confirms the requested balance. */
 export function treasuryFunder(
   treasury: Readonly<{
-    ensureBalance(requirement: PaymentRequirement, context: FundContext): Promise<void>
+    ensureBalance(requirement: Payment.Requirement, context: Funder.Context): Promise<void>
   }>,
-): Funder {
+): Funder.Funder {
   return {
     name: 'treasury',
     resolve: (requirement) =>

@@ -58,6 +58,17 @@ describe('resolvePolicy', () => {
     expect(resolvePolicy({})).toStrictEqual(defaults)
   })
 
+  test('keeps each default when a field is explicitly undefined', () => {
+    const policy: PaymentPolicy = {
+      sameCurrencyOnly: undefined,
+      maxSlippageBps: undefined,
+      deadlineSeconds: undefined,
+      maxPayment: undefined,
+      maxFundingSpend: undefined,
+    }
+    expect(resolvePolicy(policy)).toEqual(defaults)
+  })
+
   test.each<{ name: string; policy: PaymentPolicy }>([
     { name: 'zero slippage', policy: { maxSlippageBps: 0 } },
     { name: 'full slippage', policy: { maxSlippageBps: 10_000 } },

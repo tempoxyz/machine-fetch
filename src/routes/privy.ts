@@ -23,7 +23,10 @@ export type PrivyClient = Readonly<{
   }>
 }>
 
-/** Privy request authorization material passed directly to the SDK. */
+/**
+ * Privy request authorization material passed directly to the SDK. Like the other request types
+ * here, it mirrors the SDK's shape exactly, so optional fields do not accept `undefined`.
+ */
 export type PrivyAuthorizationContext = Readonly<{
   authorization_private_keys?: string[]
   user_jwts?: string[]
@@ -55,7 +58,7 @@ export type PrivyQuoteResponse = Readonly<{
   input_amount: string
   est_output_amount: string
   minimum_output_amount: string
-  expires_at?: number
+  expires_at?: number | undefined
 }>
 
 /** Privy wallet-action fields used for reconciliation and actual-spend reporting. */
@@ -83,9 +86,9 @@ export type PrivyRouteOptions = Readonly<{
   client: PrivyClient
   wallet: PrivyWallet
   /** Privy signer authorization; retained privately and never copied into quotes or receipts. */
-  authorizationContext?: PrivyAuthorizationContext
+  authorizationContext?: PrivyAuthorizationContext | undefined
   /** Status polling interval for same-chain swaps. @default 1000 */
-  pollIntervalMs?: number
+  pollIntervalMs?: number | undefined
 }>
 
 /**

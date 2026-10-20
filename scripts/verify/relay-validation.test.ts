@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { getOrderId, type Order } from '@relay-protocol/settlement-sdk'
-import type { CrossChainRequest } from 'machine-fetch/interfaces/evm'
+import type { CrossChain } from 'machine-fetch/cross-chain'
 
 import { encodeFunctionData, erc20Abi, parseAbi } from 'viem'
 import { describe, expect, test } from 'vitest'
@@ -11,7 +11,7 @@ const token = '0x0000000000000000000000000000000000000002'
 const output = '0x0000000000000000000000000000000000000003'
 const depository = '0x0000000000000000000000000000000000000004'
 const address = '0x0000000000000000000000000000000000000005'
-const request: CrossChainRequest = {
+const request: CrossChain.Request = {
   operationId: 'test',
   amountOut: 100n,
   deadline: 2_000_000_000,
@@ -151,7 +151,7 @@ describe('live Relay executor validation', () => {
         functionName: 'depositErc20',
         args: [payer, token, 105n, orderId],
       })
-      const destinationRequest: CrossChainRequest = {
+      const destinationRequest: CrossChain.Request = {
         ...request,
         to: { ...request.to, owner: address },
       }

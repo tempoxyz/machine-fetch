@@ -11,12 +11,12 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { x402Client } from '@x402/core/client'
 import { ExactEvmScheme } from '@x402/evm/exact/client'
-import { mppxFetch } from 'machine-fetch/adapters/mppx'
-import { x402Fetch } from 'machine-fetch/adapters/x402'
+import { MachineFetch } from 'machine-fetch'
+import { type CrossChain, CrossChainFunder } from 'machine-fetch/cross-chain'
+import type { Evm } from 'machine-fetch/evm'
+import { RelayProtocolRoute } from 'machine-fetch/relay'
+import { X402Fetch } from 'machine-fetch/x402'
 
-import { crossChainFunder } from 'machine-fetch/funders/cross-chain'
-import type { CrossChainOperation, EvmTokenAccount } from 'machine-fetch/interfaces/evm'
-import { relayProtocolRoute } from 'machine-fetch/routes/relay-protocol'
 import { evm } from 'mppx/client'
 import {
   type Address,
@@ -170,7 +170,7 @@ export async function verify() {
       chainId: ChainId,
       token: Address = chains[chainId].ousd,
       address: Address = payer.address,
-    ): EvmTokenAccount => ({
+    ): Evm.TokenAccount => ({
       owner: address,
       asset: token,
       chainId,
@@ -179,9 +179,9 @@ export async function verify() {
       currency: token === zeroAddress ? 'ETH' : 'USD',
     })
     const settlementBlocks = new Map<string, bigint>()
-    const balanceKey = (account: EvmTokenAccount) =>
+    const balanceKey = (account: Evm.TokenAccount) =>
       `${account.chainId}:${account.asset.toLowerCase()}:${account.owner.toLowerCase()}`
-    async function balance(account: EvmTokenAccount) {
+    async function balance(account: Evm.TokenAccount) {
       const client = publicClient(account.chainId)
       const readBalance = (blockNumber?: bigint) =>
         account.asset === zeroAddress
@@ -307,7 +307,7 @@ export async function verify() {
       return hash
     }
     function makeRoute(useDepositAddress = false) {
-      return relayProtocolRoute({
+      return RelayProtocolRoute.create({
         useDepositAddress,
         async guarantees({ quote, request }) {
           phase = 'validate-quote'
@@ -448,14 +448,14 @@ export async function verify() {
     const operations = {
       get(id: string) {
         const file = operationFile(id)
-        return existsSync(file) ? read<CrossChainOperation>(file) : undefined
+        return existsSync(file) ? read<CrossChain.Operation>(file) : undefined
       },
       list() {
         return readdirSync(runDir)
           .filter((name) => name.endsWith('-operation.json'))
-          .map((name) => read<CrossChainOperation>(join(runDir, name)))
+          .map((name) => read<CrossChain.Operation>(join(runDir, name)))
       },
-      claim(operation: CrossChainOperation) {
+      claim(operation: CrossChain.Operation) {
         try {
           writeFileSync(operationFile(operation.id), stringify(operation), {
             flag: 'wx',
@@ -468,13 +468,13 @@ export async function verify() {
         }
       },
       setReference(id: string, reference: string) {
-        const operation = read<CrossChainOperation>(operationFile(id))
+        const operation = read<CrossChain.Operation>(operationFile(id))
         assert(!operation.reference || operation.reference === reference)
         save(operationFile(id), { ...operation, reference })
       },
     }
-    function funding(from: EvmTokenAccount, to: EvmTokenAccount, useDepositAddress = false) {
-      return crossChainFunder({
+    function funding(from: Evm.TokenAccount, to: Evm.TokenAccount, useDepositAddress = false) {
+      return CrossChainFunder.create({
         from,
         to,
         routes: [makeRoute(useDepositAddress)],
@@ -673,7 +673,7 @@ export async function verify() {
     }
     async function topup(
       name: string,
-      to: EvmTokenAccount,
+      to: Evm.TokenAccount,
       amount: bigint,
       from = asset(4217),
       depositAddress = false,
@@ -769,18 +769,19 @@ export async function verify() {
         const options = {
           funders: [funder],
           policy,
-          onEvent: (event: { type: string }) => {
-            events.push(event.type)
-          },
+          onPaymentRequired: () => void events.push('payment.challenge'),
+          onFundingComplete: () => void events.push('funding.complete'),
+          onPaymentReady: () => void events.push('payment.ready'),
+          onPaymentFailed: () => void events.push('payment.failed'),
         }
         const paid =
           adapter === 'mppx'
-            ? mppxFetch({
+            ? MachineFetch.create({
                 ...options,
                 methods: [evm({ account: guardedPayer, currencies: [evm.assets.base.USDC] })],
                 maxPaymentRetries: 1,
               })
-            : x402Fetch(
+            : X402Fetch.from(
                 new x402Client().register('eip155:8453', new ExactEvmScheme(guardedPayer)),
                 options,
               )
@@ -924,7 +925,7 @@ export async function verify() {
         handlers[entry.id] = async () => {
           phase = 'read-only-quote'
           let rejection: string | undefined
-          const route = relayProtocolRoute({
+          const route = RelayProtocolRoute.create({
             fetch: async (...args) => {
               const response = await fetch(...args)
               if (!response.ok) {

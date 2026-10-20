@@ -149,7 +149,7 @@ async function acquire(acquisition: Acquisition): Promise<PaymentPreparation> {
     }),
   )
   // The route has executed, so funds may have moved even if verification fails.
-  const recovery = (detail: Readonly<{ cause?: unknown; message?: string }>) =>
+  const recovery = (detail: Readonly<{ cause?: unknown; message?: string | undefined }>) =>
     new FundingRecoveryError(context.operationId, {
       ...detail,
       ...(result?.reference ? { reference: result.reference } : {}),

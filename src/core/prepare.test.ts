@@ -1,10 +1,7 @@
 import { describe, expect, test, vi } from 'vitest'
+import { type ObservedEvent as MachineFetchEvent, observe } from '../../test/observe.js'
 import type { Funder, PaymentPlan, PaymentPreparation } from '../interfaces/funder.js'
-import type {
-  MachineFetchEvent,
-  PaymentContext,
-  PaymentRequirement,
-} from '../interfaces/payment.js'
+import type { PaymentContext, PaymentRequirement } from '../interfaces/payment.js'
 import { InvalidConfigurationError, InvalidPaymentError, LimitExceededError } from './errors.js'
 import { resolvePolicy } from './policy.js'
 import { createBeforePayment, fundPayment, planPayment } from './prepare.js'
@@ -623,9 +620,9 @@ describe('createBeforePayment', () => {
     const beforePayment = createBeforePayment({
       funders,
       policy,
-      onEvent: (event) => {
+      ...observe((event) => {
         events.push(event)
-      },
+      }),
     })
     return { beforePayment, events }
   }
@@ -788,12 +785,12 @@ describe('createBeforePayment', () => {
   test('delivers events without waiting for or failing on observers', async () => {
     const observed = vi.fn()
     const beforePayment = createBeforePayment({
-      onEvent: (event) => {
+      ...observe((event) => {
         observed(event.type)
         return event.type === 'payment.challenge'
           ? new Promise<void>(() => undefined)
           : Promise.reject(new Error('observer failure'))
-      },
+      }),
     })
 
     await expect(beforePayment(requirement, context())).resolves.toBeUndefined()
@@ -816,5 +813,23 @@ describe('createBeforePayment', () => {
       policy: resolvePolicy({ maxSlippageBps: 50 }),
       signal: neverAborted,
     })
+  })
+
+  test('snapshots lifecycle callbacks when the pipeline is created', async () => {
+    const original = vi.fn()
+    const replacement = vi.fn()
+    const options: {
+      onPaymentRequired?: (() => void) | undefined
+      onPaymentReady?: (() => void) | undefined
+    } = { onPaymentRequired: original, onPaymentReady: original }
+    const beforePayment = createBeforePayment(options)
+
+    options.onPaymentRequired = replacement
+    options.onPaymentReady = undefined
+    await beforePayment(requirement, context())
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(original).toHaveBeenCalledTimes(2)
+    expect(replacement).not.toHaveBeenCalled()
   })
 })

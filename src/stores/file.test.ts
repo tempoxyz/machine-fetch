@@ -68,7 +68,7 @@ test('corruption and filesystem errors are not treated as absent state', async (
   if (!record) throw new Error('Missing record')
   fs.writeFileSync(join(path, record), '{broken')
   await expect(store.get(operation.id)).rejects.toMatchObject({
-    name: 'OperationStoreError',
+    name: 'Errors.OperationStoreError',
     shortMessage: 'Invalid operation record',
     cause: expect.any(SyntaxError),
   })
@@ -100,7 +100,7 @@ test.each(['write', 'sync', 'link'] as const)(
     if (stage === 'sync') failOnOpen(1, 'sync', error)
     if (stage === 'link') vi.mocked(promises.link).mockImplementationOnce(fail)
     await expect(store.claim(operation)).rejects.toMatchObject({
-      name: 'OperationStoreError',
+      name: 'Errors.OperationStoreError',
       shortMessage: 'Operation store failed',
       cause: error,
     })
@@ -126,7 +126,7 @@ test('an error after publication leaves the claim available for recovery and blo
   const store = fileStore(path)
   failOnOpen(2, 'sync', new Error('Directory sync failed'))
   await expect(store.claim(operation)).rejects.toMatchObject({
-    name: 'OperationStoreError',
+    name: 'Errors.OperationStoreError',
     cause: new Error('Directory sync failed'),
   })
   vi.mocked(promises.open).mockImplementation(actual.open)
@@ -317,7 +317,7 @@ test('a failed release reports a store error and keeps the claim', async () => {
   const error = new Error('Injected I/O failure')
   failOnOpen(1, 'sync', error)
   await expect(store.release?.(operation.id)).rejects.toMatchObject({
-    name: 'OperationStoreError',
+    name: 'Errors.OperationStoreError',
     cause: error,
   })
   vi.mocked(promises.open).mockImplementation(actual.open)

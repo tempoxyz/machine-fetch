@@ -11,7 +11,23 @@ import type { Client } from 'viem';
 import type { Transport } from 'viem';
 
 // @public
-export type PrivyAction = Readonly<{
+const crossChain: (options: PrivyRouteOptions) => CrossChainRoute<EstimatedCrossChainQuote>;
+
+// @public (undocumented)
+namespace crossChain {
+    type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+}
+
+// @public
+const evm: (options: PrivyRouteOptions) => EvmRoute;
+
+// @public (undocumented)
+namespace evm {
+    type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+}
+
+// @public
+type PrivyAction = Readonly<{
     id: string;
     type: string;
     status: 'pending' | 'succeeded' | 'rejected' | 'failed';
@@ -25,7 +41,7 @@ export type PrivyAction = Readonly<{
 }>;
 
 // @public
-export type PrivyAuthorizationContext = Readonly<{
+type PrivyAuthorizationContext = Readonly<{
     authorization_private_keys?: string[];
     user_jwts?: string[];
     signatures?: string[];
@@ -33,7 +49,7 @@ export type PrivyAuthorizationContext = Readonly<{
 }>;
 
 // @public
-export type PrivyClient = Readonly<{
+type PrivyClient = Readonly<{
     wallets(): Readonly<{
         swaps(): Readonly<{
             quote(walletId: string, parameters: PrivySwapParameters): Promise<PrivyQuoteResponse>;
@@ -48,13 +64,7 @@ export type PrivyClient = Readonly<{
 }>;
 
 // @public
-export function privyCrossChainRoute(options: PrivyRouteOptions): CrossChainRoute<EstimatedCrossChainQuote>;
-
-// @public
-export function privyEvmRoute(options: PrivyRouteOptions): EvmRoute;
-
-// @public
-export type PrivyQuoteResponse = Readonly<{
+type PrivyQuoteResponse = Readonly<{
     caip2: string;
     destination_caip2?: string;
     input_token: string;
@@ -62,19 +72,34 @@ export type PrivyQuoteResponse = Readonly<{
     input_amount: string;
     est_output_amount: string;
     minimum_output_amount: string;
-    expires_at?: number;
+    expires_at?: number | undefined;
 }>;
 
+declare namespace PrivyRoute {
+    export {
+        PrivyAction as Action,
+        PrivyAuthorizationContext as AuthorizationContext,
+        PrivyClient as Client,
+        PrivyQuoteResponse as QuoteResponse,
+        PrivyRouteOptions as Options,
+        PrivySwapParameters as SwapParameters,
+        PrivyWallet as Wallet,
+        evm,
+        crossChain
+    }
+}
+export { PrivyRoute }
+
 // @public
-export type PrivyRouteOptions = Readonly<{
+type PrivyRouteOptions = Readonly<{
     client: PrivyClient;
     wallet: PrivyWallet;
-    authorizationContext?: PrivyAuthorizationContext;
-    pollIntervalMs?: number;
+    authorizationContext?: PrivyAuthorizationContext | undefined;
+    pollIntervalMs?: number | undefined;
 }>;
 
 // @public
-export type PrivySwapParameters = Readonly<{
+type PrivySwapParameters = Readonly<{
     base_amount: string;
     amount_type: 'exact_output';
     source: Readonly<{
@@ -92,7 +117,7 @@ export type PrivySwapParameters = Readonly<{
 }>;
 
 // @public
-export type PrivyWallet = Readonly<{
+type PrivyWallet = Readonly<{
     id: string;
     address: Address;
 }>;

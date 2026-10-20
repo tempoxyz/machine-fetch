@@ -23,7 +23,16 @@ const maxDecimalAmountLength = 1_024
 
 /** Resolves defaults and validates a policy once at construction time. */
 export function resolvePolicy(policy: PaymentPolicy = {}): ResolvedPaymentPolicy {
-  const resolved = immutableSnapshot({ ...defaults, ...policy })
+  // Not a spread over defaults: an explicit `undefined` keeps the default, while `null` from an
+  // untyped caller still fails validation below.
+  const pick = <key extends keyof typeof defaults>(key: key) =>
+    policy[key] === undefined ? defaults[key] : (policy[key] as (typeof defaults)[key])
+  const resolved = immutableSnapshot({
+    ...policy,
+    sameCurrencyOnly: pick('sameCurrencyOnly'),
+    maxSlippageBps: pick('maxSlippageBps'),
+    deadlineSeconds: pick('deadlineSeconds'),
+  })
   if (
     !Number.isInteger(resolved.maxSlippageBps) ||
     resolved.maxSlippageBps < 0 ||

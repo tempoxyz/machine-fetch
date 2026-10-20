@@ -13,10 +13,10 @@
 <path d="M 490 204 H 514 V 254 H 616" fill="none" stroke="#e6edf3" stroke-width="0.75" stroke-dasharray="4 4" marker-end="url(#arrow)"/>
 <text class="l" x="567" y="246" text-anchor="middle" font-size="10.5" fill="#8b949e">progress</text>
 <rect x="24" y="124" width="120" height="40" rx="2" fill="#0d1117" stroke="#e6edf3"/><text class="t" x="84" y="148.5" text-anchor="middle" font-size="13" fill="#e6edf3">funders</text>
-<rect x="300" y="24" width="190" height="40" rx="2" fill="#0d1117" stroke="#e6edf3"/><text class="t" x="395" y="48.5" text-anchor="middle" font-size="13" fill="#e6edf3">tempoDexFunder</text>
-<rect x="300" y="84" width="190" height="40" rx="2" fill="#0d1117" stroke="#e6edf3"/><text class="t" x="395" y="108.5" text-anchor="middle" font-size="13" fill="#e6edf3">evmFunder</text>
-<rect x="300" y="184" width="190" height="40" rx="2" fill="#0d1117" stroke="#e6edf3"/><text class="t" x="395" y="208.5" text-anchor="middle" font-size="13" fill="#e6edf3">crossChainFunder</text>
-<rect x="620" y="134" width="222" height="40" rx="2" fill="#0d1117" stroke="#e6edf3"/><text class="t" x="731" y="158.5" text-anchor="middle" font-size="13" fill="#e6edf3">relayProtocolRoute</text>
-<rect x="620" y="184" width="222" height="40" rx="2" fill="#0d1117" stroke="#e6edf3"/><text class="t" x="731" y="208.5" text-anchor="middle" font-size="13" fill="#e6edf3">privyCrossChainRoute</text>
+<rect x="300" y="24" width="190" height="40" rx="2" fill="#0d1117" stroke="#e6edf3"/><text class="t" x="395" y="48.5" text-anchor="middle" font-size="13" fill="#e6edf3">TempoDexFunder</text>
+<rect x="300" y="84" width="190" height="40" rx="2" fill="#0d1117" stroke="#e6edf3"/><text class="t" x="395" y="108.5" text-anchor="middle" font-size="13" fill="#e6edf3">EvmFunder</text>
+<rect x="300" y="184" width="190" height="40" rx="2" fill="#0d1117" stroke="#e6edf3"/><text class="t" x="395" y="208.5" text-anchor="middle" font-size="13" fill="#e6edf3">CrossChainFunder</text>
+<rect x="620" y="134" width="222" height="40" rx="2" fill="#0d1117" stroke="#e6edf3"/><text class="t" x="731" y="158.5" text-anchor="middle" font-size="13" fill="#e6edf3">RelayProtocolRoute</text>
+<rect x="620" y="184" width="222" height="40" rx="2" fill="#0d1117" stroke="#e6edf3"/><text class="t" x="731" y="208.5" text-anchor="middle" font-size="13" fill="#e6edf3">PrivyRoute.crossChain</text>
 <rect x="620" y="234" width="222" height="40" rx="2" fill="#0d1117" stroke="#e6edf3" stroke-dasharray="4 4"/><text class="t" x="731" y="258.5" text-anchor="middle" font-size="13" fill="#e6edf3">operation store</text>
 </svg>

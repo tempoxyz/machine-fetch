@@ -1,5 +1,4 @@
-import { evmRoute } from 'machine-fetch/funders/evm'
-import type { EvmExecuteRequest, EvmQuoteRequest } from 'machine-fetch/interfaces/evm'
+import { EvmRoute } from 'machine-fetch/evm'
 import { type Address, encodeFunctionData, erc20Abi, getAddress, parseAbi } from 'viem'
 import { simulateContract, waitForTransactionReceipt, writeContract } from 'viem/actions'
 
@@ -23,13 +22,15 @@ export type UniswapDeployment = {
 /** Quotes one trusted Uniswap V3 pool, then approves and swaps only the required shortfall. */
 export function uniswap(fee: 100 | 500 | 3000, deployment: UniswapDeployment) {
   const { router, quoter } = deployment
-  const matches = (input: Pick<EvmQuoteRequest, 'chainId' | 'client' | 'tokenIn' | 'tokenOut'>) =>
+  const matches = (
+    input: Pick<EvmRoute.QuoteRequest, 'chainId' | 'client' | 'tokenIn' | 'tokenOut'>,
+  ) =>
     input.chainId === deployment.chainId &&
     input.client.chain?.id === deployment.chainId &&
     getAddress(input.tokenIn.address) === getAddress(deployment.tokenIn) &&
     getAddress(input.tokenOut.address) === getAddress(deployment.tokenOut)
 
-  return evmRoute({
+  return EvmRoute.from({
     name: `uniswap-v3-${fee}`,
     async quote(input) {
       input.signal.throwIfAborted()
@@ -98,12 +99,12 @@ export function uniswap(fee: 100 | 500 | 3000, deployment: UniswapDeployment) {
   })
 }
 
-function checkDeadline(input: EvmExecuteRequest) {
+function checkDeadline(input: EvmRoute.ExecuteRequest) {
   input.signal?.throwIfAborted()
   if (Math.floor(Date.now() / 1_000) >= input.deadline) throw new Error('Swap deadline expired')
 }
 
-async function confirmed(input: EvmExecuteRequest, hash: `0x${string}`) {
+async function confirmed(input: EvmRoute.ExecuteRequest, hash: `0x${string}`) {
   const receipt = await waitForTransactionReceipt(input.client, { hash })
   if (receipt.status !== 'success') throw new Error('Swap transaction reverted')
 }

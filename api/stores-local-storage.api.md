@@ -7,14 +7,20 @@
 import type { Address } from 'viem';
 
 // @public
-export function localStorageStore(options?: LocalStorageStoreOptions): CrossChainOperationStore;
+const create: (options?: create.Options) => CrossChainOperationStore;
 
-// @public
-export type LocalStorageStoreOptions = Readonly<{
-    prefix?: string;
-    storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'>;
-    locks?: Pick<LockManager, 'request'>;
-}>;
+// @public (undocumented)
+namespace create {
+    type ErrorType = Errors.InvalidConfigurationErrorType | Errors.OperationStoreErrorType | Errors.GlobalErrorType;
+    type Options = LocalStorageStoreOptions;
+}
+
+declare namespace LocalStorageStore {
+    export {
+        create
+    }
+}
+export { LocalStorageStore }
 
 // (No @packageDocumentation comment for this package)
 

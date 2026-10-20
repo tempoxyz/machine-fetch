@@ -8,16 +8,26 @@ import { Address } from 'viem';
 import { Token } from 'viem/tokens';
 
 // @public
-export function baseUsdcAccount(owner: Address): EvmTokenAccount;
+function baseUsdcAccount(owner: Address): EvmTokenAccount;
 
 // @public
-export function baseUsdcToken(): Token;
+function baseUsdcToken(): Token;
+
+declare namespace Presets {
+    export {
+        baseUsdcAccount,
+        baseUsdcToken,
+        tempoOusdAccount,
+        tempoOusdToken
+    }
+}
+export { Presets }
 
 // @public
-export function tempoOusdAccount(owner: Address): EvmTokenAccount;
+function tempoOusdAccount(owner: Address): EvmTokenAccount;
 
 // @public
-export function tempoOusdToken(): Token;
+function tempoOusdToken(): Token;
 
 // (No @packageDocumentation comment for this package)
 

@@ -1,7 +1,7 @@
 import { x402Client } from '@x402/core/client'
 import { ExactEvmScheme } from '@x402/evm/exact/client'
-import { x402Fetch } from 'machine-fetch/adapters/x402'
-import { evmFunder } from 'machine-fetch/funders/evm'
+import { EvmFunder } from 'machine-fetch/evm'
+import { X402Fetch } from 'machine-fetch/x402'
 import type { Chain, Client, PrivateKeyAccount, Transport } from 'viem'
 import { defineToken } from 'viem/tokens'
 import { type UniswapDeployment, uniswap } from './uniswap.js'
@@ -24,9 +24,9 @@ export async function run(
       currency: 'USD',
       decimals: 6,
     })
-  const fetchPaid = x402Fetch(client, {
+  const fetchPaid = X402Fetch.from(client, {
     funders: [
-      evmFunder({
+      EvmFunder.create({
         inputs: [token(deployment.tokenIn)],
         outputs: [token(deployment.tokenOut)],
         routes: [uniswap(500, deployment)],

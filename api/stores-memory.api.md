@@ -7,7 +7,14 @@
 import type { Address } from 'viem';
 
 // @public
-export function memoryStore(): CrossChainOperationStore;
+const create: () => CrossChainOperationStore;
+
+declare namespace MemoryStore {
+    export {
+        create
+    }
+}
+export { MemoryStore }
 
 // (No @packageDocumentation comment for this package)
 

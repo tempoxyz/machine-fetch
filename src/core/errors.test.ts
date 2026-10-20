@@ -1,5 +1,4 @@
 import { describe, expect, test } from 'vitest'
-import * as root from '../index.js'
 import {
   DisposedError,
   FundingError,
@@ -46,7 +45,7 @@ const cases: readonly {
   hint: string
 }[] = [
   {
-    name: 'DisposedError',
+    name: 'MachineFetch.DisposedError',
     create: (options) => new DisposedError('failed', options),
     ancestors: [MachineFetchError],
     code: 'DISPOSED',
@@ -54,7 +53,7 @@ const cases: readonly {
     hint: 'Create a new client.',
   },
   {
-    name: 'InvalidConfigurationError',
+    name: 'Errors.InvalidConfigurationError',
     create: (options) => new InvalidConfigurationError('failed', options),
     ancestors: [MachineFetchError],
     code: 'INVALID_CONFIGURATION',
@@ -62,7 +61,7 @@ const cases: readonly {
     hint: 'Fix the options or API usage.',
   },
   {
-    name: 'InvalidPaymentError',
+    name: 'Policy.InvalidPaymentError',
     create: (options) => new InvalidPaymentError('failed', options),
     ancestors: [PaymentPolicyError, MachineFetchError],
     code: 'INVALID_PAYMENT',
@@ -70,7 +69,7 @@ const cases: readonly {
     hint: 'The server sent a challenge that cannot be evaluated; do not pay it.',
   },
   {
-    name: 'LimitExceededError',
+    name: 'Policy.LimitExceededError',
     create: (options) => new LimitExceededError('failed', options),
     ancestors: [PaymentPolicyError, MachineFetchError],
     code: 'LIMIT_EXCEEDED',
@@ -78,7 +77,7 @@ const cases: readonly {
     hint: 'Raise `maxPayment`, or skip the request.',
   },
   {
-    name: 'FundingError',
+    name: 'Funder.FundingError',
     create: (options) => new FundingError('failed', options),
     ancestors: [MachineFetchError],
     code: 'FUNDING_FAILED',
@@ -86,7 +85,7 @@ const cases: readonly {
     hint: 'Retry under the same operation ID.',
   },
   {
-    name: 'NoRouteError',
+    name: 'Funder.NoRouteError',
     create: (options) => new NoRouteError('failed', options),
     ancestors: [FundingError, MachineFetchError],
     code: 'NO_ROUTE',
@@ -94,7 +93,7 @@ const cases: readonly {
     hint: 'Add a funder or route for the payment token.',
   },
   {
-    name: 'InsufficientFundsError',
+    name: 'Funder.InsufficientFundsError',
     create: (options) => new InsufficientFundsError('failed', options),
     ancestors: [FundingError, MachineFetchError],
     code: 'INSUFFICIENT_FUNDS',
@@ -102,7 +101,7 @@ const cases: readonly {
     hint: "Top up one of the funder's input tokens.",
   },
   {
-    name: 'FundingRecoveryError',
+    name: 'Funder.FundingRecoveryError',
     create: (options) => new FundingRecoveryError('op-1', options),
     ancestors: [FundingError, MachineFetchError],
     code: 'RECOVERY_REQUIRED',
@@ -110,7 +109,7 @@ const cases: readonly {
     hint: 'Reconcile `error.operationId` before retrying.',
   },
   {
-    name: 'OperationStoreError',
+    name: 'Errors.OperationStoreError',
     create: (options) => new OperationStoreError('failed', options),
     ancestors: [MachineFetchError],
     code: 'STORE_FAILED',
@@ -183,7 +182,7 @@ describe('errors', () => {
 
   test('a base error without a hint omits the hint line', () => {
     const error = new MachineFetchError('failed', { code: 'DISPOSED' })
-    expect(error.name).toBe('MachineFetchError')
+    expect(error.name).toBe('Errors.BaseError')
     expect(error.hint).toBeUndefined()
     expect(error.message).toBe(`failed\n\n${docs}`)
   })
@@ -270,9 +269,9 @@ describe('errors', () => {
   test('MachineFetchErrorType narrows by name', () => {
     const label = (error: MachineFetchErrorType) => {
       switch (error.name) {
-        case 'FundingRecoveryError':
+        case 'Funder.FundingRecoveryError':
           return error.operationId
-        case 'LimitExceededError':
+        case 'Policy.LimitExceededError':
           return error.code
         default:
           return error.name
@@ -280,26 +279,8 @@ describe('errors', () => {
     }
     expect(label(new FundingRecoveryError('op-1') as MachineFetchErrorType)).toBe('op-1')
     expect(label(new LimitExceededError('over') as MachineFetchErrorType)).toBe('LIMIT_EXCEEDED')
-    expect(label(new DisposedError('gone') as MachineFetchErrorType)).toBe('DisposedError')
-  })
-
-  test('the package root exports the core functions and every error class', () => {
-    expect(Object.keys(root).sort()).toEqual([
-      'DisposedError',
-      'FundingError',
-      'FundingRecoveryError',
-      'InsufficientFundsError',
-      'InvalidConfigurationError',
-      'InvalidPaymentError',
-      'LimitExceededError',
-      'MachineFetchError',
-      'NoRouteError',
-      'OperationStoreError',
-      'PaymentPolicyError',
-      'fundPayment',
-      'machineFetch',
-      'planPayment',
-    ])
-    expect(root.FundingRecoveryError).toBe(FundingRecoveryError)
+    expect(label(new DisposedError('gone') as MachineFetchErrorType)).toBe(
+      'MachineFetch.DisposedError',
+    )
   })
 })

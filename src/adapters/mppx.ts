@@ -28,17 +28,18 @@ export type MppxExtension = Readonly<{
     context: Readonly<{
       challenge: Challenge.Challenge
       credentialContext?: unknown
-      signal?: AbortSignal
+      signal?: AbortSignal | undefined
       /**
-       * Caller-chosen operation ID; defaults to a random UUID. Persist it before calling so funding
-       * interrupted by a crash can be recovered; use one ID per payment.
+       * Caller-chosen operation ID. Persist it before calling so funding interrupted by a crash
+       * can be recovered; use one ID per payment.
+       * @default crypto.randomUUID()
        */
-      operationId?: string
+      operationId?: string | undefined
       /**
        * Account that will sign the credential; funders reject delivering funds to another. Defaults
        * to the extension's configured `payer` and must match it when both are set.
        */
-      payer?: string
+      payer?: string | undefined
     }>,
   ): MaybePromise<MppxPreparation | undefined>
 }>
@@ -48,14 +49,14 @@ export type MppxPreparation = Readonly<{
   /** Replaces the method-specific context supplied to credential creation. */
   credentialContext?: unknown
   /** Funding evidence from the funder; not proof of payment settlement. */
-  funding?: FundingReceipt
+  funding?: FundingReceipt | undefined
 }>
 
 /** Machine-fetch options accepted by {@link mppxExtension}; funders may return any Mppx context. */
 export type MppxExtensionOptions = Readonly<
   Omit<MachineFetchOptions<unknown>, 'client'> & {
     /** Combines existing method context with context returned by a funder. */
-    compose?(current: unknown, prepared: unknown): unknown
+    compose?: ((current: unknown, prepared: unknown) => unknown) | undefined
   }
 >
 
@@ -97,11 +98,23 @@ export function mppxFetch<
   const methods extends Mppx.Methods,
   const transport extends Transport.AnyTransport = Transport.Transport,
 >(options: MppxFetchOptions<methods, transport>): MachineFetch {
-  const { funders, onEvent, payer, policy, ...mppx } = options
+  const {
+    funders,
+    onFundingComplete,
+    onPaymentFailed,
+    onPaymentReady,
+    onPaymentRequired,
+    payer,
+    policy,
+    ...mppx
+  } = options
   return machineFetch({
     client: createMppxPayment(mppx),
     funders,
-    onEvent,
+    onFundingComplete,
+    onPaymentFailed,
+    onPaymentReady,
+    onPaymentRequired,
     payer,
     policy,
   })

@@ -30,9 +30,9 @@ export type MachineFetchErrorOptions = Readonly<{
   /** The underlying failure. Its message is not copied into this error's message. */
   cause?: unknown
   /** Bounded, safe diagnostic detail appended to the message. */
-  details?: string
+  details?: string | undefined
   /** Extra context lines rendered between the summary and the hint. */
-  metaMessages?: readonly string[]
+  metaMessages?: readonly string[] | undefined
 }>
 
 /**
@@ -41,7 +41,7 @@ export type MachineFetchErrorOptions = Readonly<{
  * to the error reference.
  */
 export class MachineFetchError extends Error {
-  override readonly name: string = 'MachineFetchError'
+  override readonly name: string = 'Errors.BaseError'
   /** Stable failure reason. */
   readonly code: MachineFetchErrorCode
   /** One-line summary, without context, hint, or docs link. */
@@ -57,7 +57,8 @@ export class MachineFetchError extends Error {
 
   constructor(
     shortMessage: string,
-    options: MachineFetchErrorOptions & Readonly<{ code: MachineFetchErrorCode; hint?: string }>,
+    options: MachineFetchErrorOptions &
+      Readonly<{ code: MachineFetchErrorCode; hint?: string | undefined }>,
   ) {
     super(
       [
@@ -94,7 +95,7 @@ export class MachineFetchError extends Error {
 
 /** A disposed payment wrapper or x402 binding was called. */
 export class DisposedError extends MachineFetchError {
-  override readonly name: string = 'DisposedError'
+  override readonly name: string = 'MachineFetch.DisposedError'
   declare readonly code: 'DISPOSED'
 
   constructor(shortMessage: string, options: MachineFetchErrorOptions = {}) {
@@ -104,7 +105,7 @@ export class DisposedError extends MachineFetchError {
 
 /** Options are invalid, or an API is misused. Raised before any funds move. */
 export class InvalidConfigurationError extends MachineFetchError {
-  override readonly name: string = 'InvalidConfigurationError'
+  override readonly name: string = 'Errors.InvalidConfigurationError'
   declare readonly code: 'INVALID_CONFIGURATION'
 
   constructor(shortMessage: string, options: MachineFetchErrorOptions = {}) {
@@ -122,13 +123,13 @@ export type PolicyErrorCode = 'INVALID_PAYMENT' | 'LIMIT_EXCEEDED'
 /** A payment was rejected by local safety policy before anything was signed or any funds moved. */
 export abstract class PaymentPolicyError extends MachineFetchError {
   // Stryker disable next-line StringLiteral: the class is abstract, so every instance overrides it.
-  override readonly name: string = 'PaymentPolicyError'
+  override readonly name: string = 'Policy.PaymentPolicyError'
   declare readonly code: PolicyErrorCode
 }
 
 /** The payment challenge is malformed, or a `Money` limit has no token metadata to compare. */
 export class InvalidPaymentError extends PaymentPolicyError {
-  override readonly name: string = 'InvalidPaymentError'
+  override readonly name: string = 'Policy.InvalidPaymentError'
   declare readonly code: 'INVALID_PAYMENT'
 
   constructor(shortMessage: string, options: MachineFetchErrorOptions = {}) {
@@ -142,7 +143,7 @@ export class InvalidPaymentError extends PaymentPolicyError {
 
 /** The payment exceeds `maxPayment`, or its asset has no `maxPayment` entry. */
 export class LimitExceededError extends PaymentPolicyError {
-  override readonly name: string = 'LimitExceededError'
+  override readonly name: string = 'Policy.LimitExceededError'
   declare readonly code: 'LIMIT_EXCEEDED'
 
   constructor(shortMessage: string, options: MachineFetchErrorOptions = {}) {
@@ -173,12 +174,12 @@ const FUNDING_HINTS = {
  * directly; `code` is FUNDING_FAILED unless a subclass sets it.
  */
 export class FundingError extends MachineFetchError {
-  override readonly name: string = 'FundingError'
+  override readonly name: string = 'Funder.FundingError'
   declare readonly code: FundingErrorCode
 
   constructor(
     shortMessage: string,
-    options: MachineFetchErrorOptions & Readonly<{ code?: FundingErrorCode }> = {},
+    options: MachineFetchErrorOptions & Readonly<{ code?: FundingErrorCode | undefined }> = {},
   ) {
     const code = options.code ?? 'FUNDING_FAILED'
     super(shortMessage, { ...options, code, hint: FUNDING_HINTS[code] })
@@ -187,7 +188,7 @@ export class FundingError extends MachineFetchError {
 
 /** No trusted route could acquire the required asset; `cause` preserves quote failures. */
 export class NoRouteError extends FundingError {
-  override readonly name: string = 'NoRouteError'
+  override readonly name: string = 'Funder.NoRouteError'
   declare readonly code: 'NO_ROUTE'
 
   constructor(shortMessage: string, options: MachineFetchErrorOptions = {}) {
@@ -197,7 +198,7 @@ export class NoRouteError extends FundingError {
 
 /** The configured account does not have enough spendable balance. */
 export class InsufficientFundsError extends FundingError {
-  override readonly name: string = 'InsufficientFundsError'
+  override readonly name: string = 'Funder.InsufficientFundsError'
   declare readonly code: 'INSUFFICIENT_FUNDS'
 
   constructor(shortMessage: string, options: MachineFetchErrorOptions = {}) {
@@ -207,7 +208,7 @@ export class InsufficientFundsError extends FundingError {
 
 /** Funding may have moved assets; reconcile `operationId` before retrying under a new one. */
 export class FundingRecoveryError extends FundingError {
-  override readonly name: string = 'FundingRecoveryError'
+  override readonly name: string = 'Funder.FundingRecoveryError'
   declare readonly code: 'RECOVERY_REQUIRED'
   /** Identity of the ambiguous funding operation. */
   readonly operationId: string
@@ -216,7 +217,8 @@ export class FundingRecoveryError extends FundingError {
 
   constructor(
     operationId: string,
-    options: MachineFetchErrorOptions & Readonly<{ message?: string; reference?: string }> = {},
+    options: MachineFetchErrorOptions &
+      Readonly<{ message?: string | undefined; reference?: string | undefined }> = {},
   ) {
     super(
       options.message ??
@@ -230,7 +232,7 @@ export class FundingRecoveryError extends FundingError {
 
 /** An operation store rejected a read or write; never treat this as an absent operation. */
 export class OperationStoreError extends MachineFetchError {
-  override readonly name: string = 'OperationStoreError'
+  override readonly name: string = 'Errors.OperationStoreError'
   declare readonly code: 'STORE_FAILED'
 
   constructor(shortMessage: string, options: MachineFetchErrorOptions = {}) {
@@ -242,28 +244,35 @@ export class OperationStoreError extends MachineFetchError {
   }
 }
 
+/** {@link MachineFetchError} narrowed by `name`; machine-fetch throws only its subclasses. */
+export type BaseErrorType = MachineFetchError & { name: 'Errors.BaseError' }
 /** {@link DisposedError} narrowed by `name`. */
-export type DisposedErrorType = DisposedError & { name: 'DisposedError' }
+export type DisposedErrorType = DisposedError & { name: 'MachineFetch.DisposedError' }
 /** {@link InvalidConfigurationError} narrowed by `name`. */
 export type InvalidConfigurationErrorType = InvalidConfigurationError & {
-  name: 'InvalidConfigurationError'
+  name: 'Errors.InvalidConfigurationError'
 }
 /** {@link InvalidPaymentError} narrowed by `name`. */
-export type InvalidPaymentErrorType = InvalidPaymentError & { name: 'InvalidPaymentError' }
+export type InvalidPaymentErrorType = InvalidPaymentError & { name: 'Policy.InvalidPaymentError' }
 /** {@link LimitExceededError} narrowed by `name`. */
-export type LimitExceededErrorType = LimitExceededError & { name: 'LimitExceededError' }
+export type LimitExceededErrorType = LimitExceededError & { name: 'Policy.LimitExceededError' }
 /** {@link FundingError} narrowed by `name`; `code` is FUNDING_FAILED. */
-export type FundingErrorType = FundingError & { name: 'FundingError'; code: 'FUNDING_FAILED' }
+export type FundingErrorType = FundingError & {
+  name: 'Funder.FundingError'
+  code: 'FUNDING_FAILED'
+}
 /** {@link NoRouteError} narrowed by `name`. */
-export type NoRouteErrorType = NoRouteError & { name: 'NoRouteError' }
+export type NoRouteErrorType = NoRouteError & { name: 'Funder.NoRouteError' }
 /** {@link InsufficientFundsError} narrowed by `name`. */
 export type InsufficientFundsErrorType = InsufficientFundsError & {
-  name: 'InsufficientFundsError'
+  name: 'Funder.InsufficientFundsError'
 }
 /** {@link FundingRecoveryError} narrowed by `name`. */
-export type FundingRecoveryErrorType = FundingRecoveryError & { name: 'FundingRecoveryError' }
+export type FundingRecoveryErrorType = FundingRecoveryError & {
+  name: 'Funder.FundingRecoveryError'
+}
 /** {@link OperationStoreError} narrowed by `name`. */
-export type OperationStoreErrorType = OperationStoreError & { name: 'OperationStoreError' }
+export type OperationStoreErrorType = OperationStoreError & { name: 'Errors.OperationStoreError' }
 
 /**
  * Every error machine-fetch raises, discriminated by `name` (or `code`). A paid request can also
@@ -279,3 +288,9 @@ export type MachineFetchErrorType =
   | InsufficientFundsErrorType
   | FundingRecoveryErrorType
   | OperationStoreErrorType
+
+/**
+ * Any other error a call can reject with, such as a Fetch `TypeError` or an upstream protocol
+ * error. Narrow known machine-fetch errors first.
+ */
+export type GlobalErrorType<name extends string = 'Error'> = Error & { name: name }

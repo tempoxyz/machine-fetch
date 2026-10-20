@@ -24,12 +24,12 @@ export type AcquiredReceipt = Readonly<{
     /** Quoted input that selected the route, in atomic units. */
     quotedAmount: bigint
     /** Actual input reported by the route or provider; absent when only the quote is known. */
-    amount?: bigint
+    amount?: bigint | undefined
   }>
   /** Payment asset acquired; `amount` is the acquired shortfall in atomic units. */
   output: Readonly<{ network: string; asset: string; amount: bigint }>
   /** Source-specific transaction or completion reference. */
-  reference?: string
+  reference?: string | undefined
 }>
 
 /** Evidence that a payment asset was already available or acquired. */
@@ -40,9 +40,9 @@ export type FundingReceipt = AvailableReceipt | AcquiredReceipt
  * the protocol adapter; its type is fixed by the adapter's {@link PaymentClient} parameter.
  */
 export type PaymentPreparation<context = never> = Readonly<{
-  context?: context
+  context?: context | undefined
   /** Optional funding evidence; does not establish final payment settlement. */
-  funding?: FundingReceipt
+  funding?: FundingReceipt | undefined
 }>
 
 /** Context available while a funder prepares funds. */
@@ -60,12 +60,14 @@ export type Funder<context = never> = Readonly<{
   /** Stable funder name used for identification and observability. */
   name: string
   /** Declares that preparation enforces every configured `maxFundingSpend` ceiling. */
-  enforcesFundingSpend?: boolean
+  enforcesFundingSpend?: boolean | undefined
   /**
    * Return undefined to decline, or enrich missing metadata while preserving the selected payment.
    * Funders are tried in order; omitting resolve makes this funder a catch-all.
    */
-  resolve?(requirement: PaymentRequirement): MaybePromise<PaymentRequirement | undefined>
+  resolve?:
+    | ((requirement: PaymentRequirement) => MaybePromise<PaymentRequirement | undefined>)
+    | undefined
   /**
    * Called only for the first matching funder, after policy validation.
    * Ensure the requested balance or return adapter context; rejection aborts credential creation.
@@ -84,5 +86,5 @@ export type PaymentPlan<context = never> = Readonly<{
   requirement: PaymentRequirement
   policy: ResolvedPaymentPolicy
   /** The first matching funder; absent when the payment proceeds directly. */
-  funder?: Funder<context>
+  funder?: Funder<context> | undefined
 }>

@@ -1,7 +1,6 @@
 import { HTTPFacilitatorClient } from '@x402/core/server'
 import type { PaymentPayload, PaymentRequirements } from '@x402/core/types'
-import { crossChainFunder } from 'machine-fetch/funders/cross-chain'
-import type { CrossChainFunderOptions, CrossChainRoute } from 'machine-fetch/interfaces/evm'
+import { type CrossChain, CrossChainFunder } from 'machine-fetch/cross-chain'
 import { evm, Mppx } from 'mppx/client'
 import { Types as X402, Header as X402Header } from 'mppx/x402'
 import { createClient, createPublicClient, erc20Abi, type Hex, http } from 'viem'
@@ -15,7 +14,7 @@ export const baseUsdc = usdc(84532).address
 
 /** Test accounts used by the inventory relay. */
 export type RelayOptions = Readonly<{
-  operations: CrossChainFunderOptions['operations']
+  operations: CrossChainFunder.create.Options['operations']
   facilitator?: string | undefined
   payerPrivateKey: Hex
   relayPrivateKey: Hex
@@ -52,7 +51,7 @@ export function relay(options: RelayOptions) {
   >()
   let confirmedMinimumBalance: bigint | undefined
 
-  const route: CrossChainRoute = Object.freeze({
+  const route: CrossChain.Route = Object.freeze({
     name: 'tempo-testnet-inventory-relay',
     status: (operation) => ({
       status: completed.has(operation.id) ? 'completed' : 'actionRequired',
@@ -140,7 +139,7 @@ export function relay(options: RelayOptions) {
     },
   })
 
-  return crossChainFunder({
+  return CrossChainFunder.create({
     operations: options.operations,
     from: Object.freeze({
       owner: payer.address,

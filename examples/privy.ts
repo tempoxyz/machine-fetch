@@ -2,11 +2,10 @@ import type { PrivyClient } from '@privy-io/node'
 import { createViemAccount } from '@privy-io/node/viem'
 import { x402Client } from '@x402/core/client'
 import { ExactEvmScheme } from '@x402/evm/exact/client'
-import { x402Fetch } from 'machine-fetch/adapters/x402'
-import { evmFunder } from 'machine-fetch/funders/evm'
-import type { EvmClient } from 'machine-fetch/interfaces/evm'
-import { baseUsdcToken } from 'machine-fetch/presets'
-import { privyEvmRoute } from 'machine-fetch/routes/privy'
+import { type Evm, EvmFunder } from 'machine-fetch/evm'
+import { Presets } from 'machine-fetch/presets'
+import { PrivyRoute } from 'machine-fetch/privy'
+import { X402Fetch } from 'machine-fetch/x402'
 import type { Address } from 'viem'
 import { base } from 'viem/chains'
 import type { Token } from 'viem/tokens'
@@ -16,17 +15,17 @@ export function createPrivyFetch(
   privy: PrivyClient,
   wallet: Readonly<{ id: string; address: Address }>,
   input: Token,
-  client: EvmClient,
+  client: Evm.Client,
 ) {
   const account = createViemAccount(privy, { walletId: wallet.id, address: wallet.address })
   const x402 = new x402Client().register(`eip155:${base.id}`, new ExactEvmScheme(account))
-  return x402Fetch(x402, {
+  return X402Fetch.from(x402, {
     payer: account.address,
     funders: [
-      evmFunder({
-        outputs: [baseUsdcToken()],
+      EvmFunder.create({
+        outputs: [Presets.baseUsdcToken()],
         inputs: [input],
-        routes: [privyEvmRoute({ client: privy, wallet })],
+        routes: [PrivyRoute.evm({ client: privy, wallet })],
         client: () => client,
         account: account.address,
       }),

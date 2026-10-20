@@ -1,14 +1,9 @@
 import { describe, expect, test, vi } from 'vitest'
-import { machineFetch } from '../index.js'
+import { type ObservedEvent as MachineFetchEvent, observe } from '../../test/observe.js'
 import type { Funder } from '../interfaces/funder.js'
-import type {
-  MachineFetchEvent,
-  PaymentClient,
-  PaymentContext,
-  PaymentRequirement,
-} from '../interfaces/payment.js'
+import type { PaymentClient, PaymentContext, PaymentRequirement } from '../interfaces/payment.js'
 import { DisposedError, InvalidConfigurationError, LimitExceededError } from './errors.js'
-import { requestSignal } from './machine-fetch.js'
+import { machineFetch, machineFetchFrom, requestSignal } from './machine-fetch.js'
 import { neverAborted } from './time.js'
 
 const url = 'https://api.example.com/data'
@@ -127,9 +122,9 @@ describe('machineFetch', () => {
     const fetcher = machineFetch({
       client,
       funders: [{ name: 'source', prepare }],
-      onEvent: (event) => {
+      ...observe((event) => {
         events.push(event)
-      },
+      }),
     })
     const controller = new AbortController()
 
@@ -282,10 +277,10 @@ describe('machineFetch', () => {
     const fetcher = machineFetch({
       client: paymentClient().client,
       funders: [{ name: 'source', prepare: () => ({ funding: receipt }) }],
-      onEvent(event) {
+      ...observe((event) => {
         events.push(event)
         if (event.type === 'payment.challenge') throw new Error('observer failure')
-      },
+      }),
     })
 
     await fetcher(url)
@@ -312,9 +307,9 @@ describe('machineFetch', () => {
           },
         },
       ],
-      onEvent: (event) => {
+      ...observe((event) => {
         events.push(event)
-      },
+      }),
     })
 
     await expect(fetcher.withOperation('attempt-1')(url)).rejects.toBe(failure)
@@ -394,5 +389,35 @@ describe('requestSignal', () => {
     },
   ])('uses $name', ({ input, init, expected }) => {
     expect(requestSignal(input, init)).toBe(expected)
+  })
+})
+
+describe('machineFetchFrom', () => {
+  test('wraps a client with the given funders and payer', async () => {
+    const { client, contexts } = paymentClient()
+    const prepare = vi.fn(() => undefined)
+    const payer = '0x1111111111111111111111111111111111111111'
+    const fetcher = machineFetchFrom(client, { funders: [{ name: 'wallet', prepare }], payer })
+
+    const response = await fetcher(url)
+
+    expect(await response.text()).toBe('ok')
+    expect(prepare).toHaveBeenCalledOnce()
+    expect(contexts[0]?.payer).toBe(payer)
+  })
+
+  test('accepts a client alone', async () => {
+    const { client, raw } = paymentClient()
+    await machineFetchFrom(client)(url)
+    expect(raw).toHaveBeenCalledOnce()
+  })
+
+  test('the client argument wins over a client smuggled into options', async () => {
+    const used = paymentClient()
+    const ignored = paymentClient()
+    const options = { client: ignored.client } as never
+    await machineFetchFrom(used.client, options)(url)
+    expect(used.raw).toHaveBeenCalledOnce()
+    expect(ignored.raw).not.toHaveBeenCalled()
   })
 })
