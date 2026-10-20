@@ -28,11 +28,11 @@ export function machineFetch<context = never>(options: MachineFetchOptions<conte
   let disposed = false
   const fetcher = (async (input: RequestInfo | URL, init?: MachineFetchRequestInit) => {
     if (disposed) throw new DisposedError('machine-fetch wrapper was disposed')
-    const { operationId = crypto.randomUUID(), ...requestInit } = init ?? {}
+    const operationId = init?.operationId === undefined ? crypto.randomUUID() : init.operationId
     assertOperationId(operationId)
     return bound.fetch(
       input,
-      init === undefined ? undefined : requestInit,
+      init?.operationId === undefined ? init : withoutOperationId(init),
       Object.freeze({
         operationId,
         signal: requestSignal(input, init),
@@ -51,6 +51,40 @@ export function machineFetch<context = never>(options: MachineFetchOptions<conte
     },
   })
   return Object.freeze(fetcher)
+}
+
+/** Standard `RequestInit` members, which Fetch reads by property access. */
+const requestInitKeys = [
+  'body',
+  'cache',
+  'credentials',
+  'duplex',
+  'headers',
+  'integrity',
+  'keepalive',
+  'method',
+  'mode',
+  'priority',
+  'redirect',
+  'referrer',
+  'referrerPolicy',
+  'signal',
+  'window',
+] as const
+
+/**
+ * A plain copy of `init` without `operationId`. Standard members are read by property access, as
+ * Fetch reads them, so a `Request` or class-instance init keeps its inherited and accessor fields;
+ * other own fields, such as Mppx's `context`, are kept too.
+ */
+function withoutOperationId(init: MachineFetchRequestInit): RequestInit {
+  const copy: Record<string, unknown> = {}
+  for (const key of requestInitKeys) {
+    const value = (init as Readonly<Record<string, unknown>>)[key]
+    if (value !== undefined) copy[key] = value
+  }
+  for (const [key, value] of Object.entries(init)) if (key !== 'operationId') copy[key] = value
+  return copy
 }
 
 /** The abort signal governing a Fetch call; an explicit `init.signal: null` opts out. */

@@ -237,14 +237,111 @@ describe('machineFetch', () => {
       name: 'an undefined operationId',
       init: { method: 'POST', operationId: undefined } as RequestInit,
     },
-  ])('generates an operation ID for $name', async ({ init }) => {
+    { name: 'a Request init', init: new Request(url, { method: 'POST', body: 'data' }) },
+  ])('generates an operation ID and forwards $name unchanged', async ({ init }) => {
     const { client, contexts, raw } = paymentClient()
     const fetcher = machineFetch({ client })
 
     await fetcher(url, init)
 
     expect(contexts[0]?.operationId).toMatch(uuid)
-    expect(raw).toHaveBeenCalledWith(url, init === undefined ? undefined : { method: 'POST' })
+    expect(raw.mock.calls[0]?.[1]).toBe(init)
+  })
+
+  test('reads every standard RequestInit member by property access when removing operationId', async () => {
+    const { client, contexts, raw } = paymentClient()
+    const fetcher = machineFetch({ client })
+    const controller = new AbortController()
+    const members = {
+      body: 'data',
+      cache: 'no-store',
+      credentials: 'include',
+      duplex: 'half',
+      headers: { accept: 'application/json' },
+      integrity: 'sha256-x',
+      keepalive: true,
+      method: 'POST',
+      mode: 'cors',
+      priority: 'high',
+      redirect: 'manual',
+      referrer: 'about:client',
+      referrerPolicy: 'no-referrer',
+      signal: controller.signal,
+      window: null,
+    }
+    // Inherited members, as on a class instance or an Object.create init, are read like Fetch does.
+    const init = Object.assign(Object.create(members), { operationId: 'attempt-1' })
+
+    await fetcher(url, init)
+
+    expect(contexts[0]).toMatchObject({ operationId: 'attempt-1', signal: controller.signal })
+    expect(raw.mock.calls[0]?.[1]).toStrictEqual(members)
+  })
+
+  test.each<{ name: string; init: () => RequestInit; expected: Record<string, unknown> }>([
+    {
+      name: 'a Request',
+      init: () => new Request(url, { method: 'POST', body: 'data', headers: { a: '1' } }),
+      expected: { method: 'POST', headers: expect.any(Headers), body: expect.any(ReadableStream) },
+    },
+    {
+      name: 'a class instance with accessors',
+      init: () =>
+        new (class {
+          get method() {
+            return 'PUT'
+          }
+          get headers() {
+            return { b: '2' }
+          }
+        })() as RequestInit,
+      expected: { method: 'PUT', headers: { b: '2' } },
+    },
+    {
+      name: 'a plain init with extension fields',
+      init: () => ({ method: 'POST', context: { autoSwap: false } }) as RequestInit,
+      expected: { method: 'POST', context: { autoSwap: false } },
+    },
+    {
+      name: 'an explicit null signal',
+      init: () => ({ signal: null }),
+      expected: { signal: null },
+    },
+  ])('keeps the fields of $name when removing operationId', async ({ init, expected }) => {
+    const { client, contexts, raw } = paymentClient()
+    const fetcher = machineFetch({ client })
+    const request = Object.assign(init(), { operationId: 'attempt-1' })
+
+    await fetcher(url, request)
+
+    const forwarded = raw.mock.calls[0]?.[1] as Record<string, unknown>
+    expect(contexts[0]?.operationId).toBe('attempt-1')
+    expect(forwarded).toMatchObject(expected)
+    expect(forwarded).not.toHaveProperty('operationId')
+    expect(forwarded).not.toBe(request)
+  })
+
+  test('copies only the members an init sets when removing operationId', async () => {
+    const { client, raw } = paymentClient()
+    const fetcher = machineFetch({ client })
+
+    await fetcher(url, { method: 'POST', operationId: 'attempt-1' })
+
+    expect(raw.mock.calls[0]?.[1]).toStrictEqual({ method: 'POST' })
+  })
+
+  test('a removed operationId leaves a Request init sendable with its method and body', async () => {
+    const { client, raw } = paymentClient()
+    const fetcher = machineFetch({ client })
+    const request = Object.assign(new Request(url, { method: 'POST', body: 'data' }), {
+      operationId: 'attempt-1',
+    })
+
+    await fetcher(url, request)
+
+    const sent = new Request(url, raw.mock.calls[0]?.[1])
+    expect(sent.method).toBe('POST')
+    expect(await sent.text()).toBe('data')
   })
 
   test.each<{ name: string; operationId: unknown }>([
