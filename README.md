@@ -84,7 +84,7 @@ node pay.js
 # → 200 OK
 ```
 
-Tempo payments in pathUSD or USDC swap from the other, atomically with the payment, when the wallet lacks the requested token. Machine-fetch's `maxSlippageBps` and `sameCurrencyOnly` govern the swap. Pass `autoSwap: { tokens: [ousd] }` to also spend other Viem tokens first, or `autoSwap: false` to never swap.
+Tempo payments in pathUSD or USDC swap from the other, atomically with the payment, when the wallet lacks the requested token. Machine-fetch's `maxSlippageBps` and `sameCurrencyOnly` govern the swap. Pass `autoSwap: { tokens: [ousd] }` to also spend other Viem tokens first, or `autoSwap: false` to never swap. Mppx cannot cap a swap's input, so a policy with `maxFundingSpend` needs `autoSwap: false`.
 
 ### Paying x402 endpoints
 

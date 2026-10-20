@@ -5,7 +5,13 @@ import { InvalidConfigurationError } from '../core/errors.js'
 import type { FundContext, Funder, PaymentPreparation } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
 import type { ResolvedPaymentPolicy } from '../interfaces/policy.js'
-import { autoSwapDisabled, type TempoAutoSwap, type TempoContext, tempoFunder } from './tempo.js'
+import {
+  autoSwapDisabled,
+  isTempoContext,
+  type TempoAutoSwap,
+  type TempoContext,
+  tempoFunder,
+} from './tempo.js'
 
 const signal = new AbortController().signal
 const operationId = 'attempt-1'
@@ -180,9 +186,37 @@ describe('tempoFunder', () => {
     ).toBe(autoSwapDisabled)
   })
 
-  test('disables auto-swap while maxFundingSpend is set, since Mppx cannot cap the input', () => {
-    const maxFundingSpend = [{ network: 'eip155:4217', asset: tempoUsdc, amount: 1_000_000n }]
-    expect(tempoFunder().prepare(requirement, context({ maxFundingSpend }))).toBe(autoSwapDisabled)
+  const usdcCeiling = [{ network: 'eip155:4217', asset: tempoUsdc, amount: 1_000_000n }]
+
+  test.each([true, undefined, { tokens: [] }])(
+    'rejects maxFundingSpend with autoSwap %o, since Mppx cannot cap the input',
+    (autoSwap) => {
+      expect(() =>
+        tempoFunder(autoSwap).prepare(requirement, context({ maxFundingSpend: usdcCeiling })),
+      ).toThrow(
+        new InvalidConfigurationError(
+          'Tempo auto-swap cannot enforce maxFundingSpend; set autoSwap: false or remove maxFundingSpend',
+        ),
+      )
+    },
+  )
+
+  test('pays from balance under maxFundingSpend when autoSwap is false', () => {
+    expect(tempoFunder(false).prepare(requirement, context({ maxFundingSpend: usdcCeiling }))).toBe(
+      autoSwapDisabled,
+    )
+  })
+
+  test('marks only its own contexts as built-in', () => {
+    const swapped = tempoFunder().prepare(
+      requirement,
+      context(),
+    ) as PaymentPreparation<TempoContext>
+    expect(isTempoContext(swapped.context)).toBe(true)
+    expect(isTempoContext(autoSwapDisabled.context)).toBe(true)
+    expect(isTempoContext({ autoSwap: false })).toBe(false)
+    expect(isTempoContext(undefined)).toBe(false)
+    expect(isTempoContext('autoSwap')).toBe(false)
   })
 
   test('turned off, still resolves trusted metadata but never swaps', () => {
