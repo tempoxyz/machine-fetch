@@ -23,12 +23,15 @@ export type PrivyClient = Readonly<{
   }>
 }>
 
-/** Privy request authorization material passed directly to the SDK. */
+/**
+ * Privy request authorization material passed directly to the SDK. Like the other request types
+ * here, it mirrors the SDK's shape exactly, so optional fields do not accept `undefined`.
+ */
 export type PrivyAuthorizationContext = Readonly<{
-  authorization_private_keys?: string[] | undefined
-  user_jwts?: string[] | undefined
-  signatures?: string[] | undefined
-  sign_fns?: ((payload: Uint8Array) => Promise<string>)[] | undefined
+  authorization_private_keys?: string[]
+  user_jwts?: string[]
+  signatures?: string[]
+  sign_fns?: ((payload: Uint8Array) => Promise<string>)[]
 }>
 
 /** Exact-output parameters shared by Privy quote and execution calls. */
@@ -39,11 +42,11 @@ export type PrivySwapParameters = Readonly<{
   destination: Readonly<{
     asset_address: string
     caip2: string
-    destination_address?: string | undefined
+    destination_address?: string
   }>
   slippage_bps: number
-  authorization_context?: PrivyAuthorizationContext | undefined
-  idempotency_key?: string | undefined
+  authorization_context?: PrivyAuthorizationContext
+  idempotency_key?: string
 }>
 
 /** Privy quote fields validated by machine-fetch. */
@@ -258,7 +261,7 @@ function assertSubmittable(request: Readonly<{ deadline: number; signal: AbortSi
 function withAuthorization<const value extends object>(
   authorizationContext: PrivyAuthorizationContext | undefined,
   value: value,
-): value & Readonly<{ authorization_context?: PrivyAuthorizationContext | undefined }> {
+): value & Readonly<{ authorization_context?: PrivyAuthorizationContext }> {
   return authorizationContext
     ? Object.freeze({ ...value, authorization_context: authorizationContext })
     : Object.freeze(value)

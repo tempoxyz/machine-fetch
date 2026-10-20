@@ -21,9 +21,9 @@ function tag<event extends object, type extends ObservedEvent['type']>(type: typ
 /** Routes all four lifecycle callbacks into one handler, so tests can assert their order. */
 export function observe(handler: (event: ObservedEvent) => unknown): PaymentObservers {
   return {
-    onPaymentRequired: (event) => handler(tag('payment.challenge', event)) as void,
-    onFundingComplete: (event) => handler(tag('funding.complete', event)) as void,
-    onPaymentReady: (event) => handler(tag('payment.ready', event)) as void,
-    onPaymentFailed: (event) => handler(tag('payment.failed', event)) as void,
+    onPaymentRequired: (event) => handler(tag('payment.challenge', event)) as Promise<void>,
+    onFundingComplete: (event) => handler(tag('funding.complete', event)) as Promise<void>,
+    onPaymentReady: (event) => handler(tag('payment.ready', event)) as Promise<void>,
+    onPaymentFailed: (event) => handler(tag('payment.failed', event)) as Promise<void>,
   }
 }

@@ -1,0 +1,139 @@
+import { getAddress } from 'viem'
+import { base, tempo } from 'viem/chains'
+import { defineToken, ousd, type Token, usdc } from 'viem/tokens'
+import { describe, expect, test } from 'vitest'
+import { InvalidConfigurationError } from '../core/errors.js'
+import { evmAmount, evmTokenAccount } from './tokens.js'
+
+const owner = '0x1111111111111111111111111111111111111111'
+const baseUsdc = getAddress(usdc.addresses[base.id])
+
+/** A token whose metadata a test can break one field at a time. */
+function token(overrides: Partial<Parameters<typeof defineToken>[0]> = {}): Token {
+  return defineToken({
+    addresses: { [base.id]: baseUsdc },
+    currency: 'USD',
+    decimals: 6,
+    symbol: 'USDC',
+    ...overrides,
+  } as Parameters<typeof defineToken>[0])
+}
+
+describe('evmAmount', () => {
+  test.each<{ amount: string; atomic: bigint }>([
+    { amount: '0.10', atomic: 100_000n },
+    { amount: '1', atomic: 1_000_000n },
+    { amount: '0.000001', atomic: 1n },
+    { amount: '0', atomic: 0n },
+  ])('converts $amount to atomic units', ({ amount, atomic }) => {
+    const limit = evmAmount({ token: usdc, chainId: base.id, amount })
+    expect(limit).toStrictEqual({ network: `eip155:${base.id}`, asset: baseUsdc, amount: atomic })
+    expect(Object.isFrozen(limit)).toBe(true)
+  })
+
+  test('checksums the token address', () => {
+    const lower = token({ addresses: { [base.id]: baseUsdc.toLowerCase() as `0x${string}` } })
+    expect(evmAmount({ token: lower, chainId: base.id, amount: '1' }).asset).toBe(baseUsdc)
+  })
+
+  test.each<{ name: string; parameters: Parameters<typeof evmAmount>[0]; message: string }>([
+    {
+      name: 'a chain the token is not on',
+      parameters: { token: usdc, chainId: 999_999, amount: '1' },
+      message: 'Token has no address on chain 999999',
+    },
+    {
+      name: 'a malformed token address',
+      parameters: {
+        token: token({ addresses: { [base.id]: '0x1234' as `0x${string}` } }),
+        chainId: base.id,
+        amount: '1',
+      },
+      message: `Token has no address on chain ${base.id}`,
+    },
+    {
+      name: 'a non-integer chain ID',
+      parameters: { token: usdc, chainId: 1.5, amount: '1' },
+      message: 'chainId must be a positive safe integer',
+    },
+    {
+      name: 'a zero chain ID',
+      parameters: { token: usdc, chainId: 0, amount: '1' },
+      message: 'chainId must be a positive safe integer',
+    },
+    {
+      name: 'invalid token decimals',
+      parameters: { token: token({ decimals: 256 }), chainId: base.id, amount: '1' },
+      message: 'Token decimals must be an integer from 0 to 255',
+    },
+    {
+      name: 'a negative amount',
+      parameters: { token: usdc, chainId: base.id, amount: '-1' },
+      message: 'amount must be a non-negative decimal string',
+    },
+    {
+      name: 'a non-decimal amount',
+      parameters: { token: usdc, chainId: base.id, amount: '1e6' },
+      message: 'amount must be a non-negative decimal string',
+    },
+    {
+      name: 'an unbounded amount',
+      parameters: { token: usdc, chainId: base.id, amount: '1'.repeat(1_025) },
+      message: 'amount must be a non-negative decimal string',
+    },
+    {
+      name: 'more decimals than the token',
+      parameters: { token: usdc, chainId: base.id, amount: '0.0000001' },
+      message: 'amount has more decimal places than the token',
+    },
+  ])('rejects $name', ({ parameters, message }) => {
+    expect(() => evmAmount(parameters)).toThrow(new InvalidConfigurationError(message))
+  })
+
+  test('accepts the longest bounded amount', () => {
+    const amount = '1'.repeat(1_024)
+    expect(evmAmount({ token: usdc, chainId: base.id, amount }).amount).toBe(
+      BigInt(`${amount}000000`),
+    )
+  })
+})
+
+describe('evmTokenAccount', () => {
+  test('builds a frozen, checksummed account from a Viem token', () => {
+    const account = evmTokenAccount({ token: ousd, chainId: tempo.id, owner })
+    expect(account).toStrictEqual({
+      owner: getAddress(owner),
+      asset: getAddress(ousd.addresses[tempo.id]),
+      chainId: tempo.id,
+      currency: 'USD',
+      decimals: 6,
+      network: `eip155:${tempo.id}`,
+    })
+    expect(Object.isFrozen(account)).toBe(true)
+  })
+
+  test.each<{ name: string; parameters: Parameters<typeof evmTokenAccount>[0]; message: string }>([
+    {
+      name: 'a non-EVM owner',
+      parameters: { token: usdc, chainId: base.id, owner: '0x1234' as `0x${string}` },
+      message: 'Owner must be an EVM address',
+    },
+    {
+      name: 'a token without a currency',
+      parameters: { token: token({ currency: undefined }), chainId: base.id, owner },
+      message: 'Token currency is required',
+    },
+    {
+      name: 'a blank currency',
+      parameters: { token: token({ currency: ' ' }), chainId: base.id, owner },
+      message: 'Token currency is required',
+    },
+    {
+      name: 'a chain the token is not on',
+      parameters: { token: usdc, chainId: 999_999, owner },
+      message: 'Token has no address on chain 999999',
+    },
+  ])('rejects $name', ({ parameters, message }) => {
+    expect(() => evmTokenAccount(parameters)).toThrow(new InvalidConfigurationError(message))
+  })
+})

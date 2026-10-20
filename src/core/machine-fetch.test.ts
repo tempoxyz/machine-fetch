@@ -1,10 +1,9 @@
 import { describe, expect, test, vi } from 'vitest'
 import { type ObservedEvent as MachineFetchEvent, observe } from '../../test/observe.js'
-import { machineFetch } from '../index.js'
 import type { Funder } from '../interfaces/funder.js'
 import type { PaymentClient, PaymentContext, PaymentRequirement } from '../interfaces/payment.js'
 import { DisposedError, InvalidConfigurationError, LimitExceededError } from './errors.js'
-import { requestSignal } from './machine-fetch.js'
+import { machineFetch, requestSignal } from './machine-fetch.js'
 import { neverAborted } from './time.js'
 
 const url = 'https://api.example.com/data'

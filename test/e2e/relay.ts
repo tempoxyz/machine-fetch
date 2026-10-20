@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
-import type { CrossChainRequest, CrossChainRoute } from 'machine-fetch/interfaces/evm'
+import type { CrossChain } from 'machine-fetch/cross-chain'
 
 import { erc20Abi } from 'viem'
 import { Actions, Addresses } from 'viem/tempo'
 import type { Localnet } from './setup.js'
 
 /** Local inventory relay: real source deposit and destination transfer, with an explicit 1:1 test rate. */
-export function inventoryRelay(local: Localnet): CrossChainRoute {
-  const validate = (request: CrossChainRequest) => {
+export function inventoryRelay(local: Localnet): CrossChain.Route {
+  const validate = (request: CrossChain.Request) => {
     request.signal.throwIfAborted()
     assert.equal(request.from.chainId, local.tempoChain.id)
     assert.equal(request.to.chainId, local.evmChain.id)

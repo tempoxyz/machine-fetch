@@ -40,57 +40,49 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
-    "./interfaces": {
-      "types": "./dist/interfaces/index.d.ts",
-      "default": "./dist/interfaces/index.js"
+    "./mppx": {
+      "types": "./dist/entries/mppx.d.ts",
+      "default": "./dist/entries/mppx.js"
+    },
+    "./x402": {
+      "types": "./dist/entries/x402.d.ts",
+      "default": "./dist/entries/x402.js"
+    },
+    "./tempo": {
+      "types": "./dist/entries/tempo.d.ts",
+      "default": "./dist/entries/tempo.js"
+    },
+    "./evm": {
+      "types": "./dist/entries/evm.d.ts",
+      "default": "./dist/entries/evm.js"
+    },
+    "./cross-chain": {
+      "types": "./dist/entries/cross-chain.d.ts",
+      "default": "./dist/entries/cross-chain.js"
+    },
+    "./relay": {
+      "types": "./dist/entries/relay.d.ts",
+      "default": "./dist/entries/relay.js"
+    },
+    "./privy": {
+      "types": "./dist/entries/privy.d.ts",
+      "default": "./dist/entries/privy.js"
     },
     "./presets": {
-      "types": "./dist/presets.d.ts",
-      "default": "./dist/presets.js"
-    },
-    "./adapters/mppx": {
-      "types": "./dist/adapters/mppx.d.ts",
-      "default": "./dist/adapters/mppx.js"
-    },
-    "./adapters/x402": {
-      "types": "./dist/adapters/x402.d.ts",
-      "default": "./dist/adapters/x402.js"
-    },
-    "./funders/evm": {
-      "types": "./dist/funders/evm.d.ts",
-      "default": "./dist/funders/evm.js"
-    },
-    "./funders/cross-chain": {
-      "types": "./dist/funders/cross-chain.d.ts",
-      "default": "./dist/funders/cross-chain.js"
-    },
-    "./funders/tempo": {
-      "types": "./dist/funders/tempo.d.ts",
-      "default": "./dist/funders/tempo.js"
-    },
-    "./routes/privy": {
-      "types": "./dist/routes/privy.d.ts",
-      "default": "./dist/routes/privy.js"
-    },
-    "./routes/relay-protocol": {
-      "types": "./dist/routes/relay-protocol.d.ts",
-      "default": "./dist/routes/relay-protocol.js"
-    },
-    "./interfaces/evm": {
-      "types": "./dist/interfaces/evm.d.ts",
-      "default": "./dist/interfaces/evm.js"
+      "types": "./dist/entries/presets.d.ts",
+      "default": "./dist/entries/presets.js"
     },
     "./stores/memory": {
-      "types": "./dist/stores/memory.d.ts",
-      "default": "./dist/stores/memory.js"
+      "types": "./dist/entries/stores/memory.d.ts",
+      "default": "./dist/entries/stores/memory.js"
     },
     "./stores/local-storage": {
-      "types": "./dist/stores/local-storage.d.ts",
-      "default": "./dist/stores/local-storage.js"
+      "types": "./dist/entries/stores/local-storage.d.ts",
+      "default": "./dist/entries/stores/local-storage.js"
     },
     "./stores/file": {
-      "types": "./dist/stores/file.d.ts",
-      "default": "./dist/stores/file.js"
+      "types": "./dist/entries/stores/file.d.ts",
+      "default": "./dist/entries/stores/file.js"
     }
   },
   "scripts": {

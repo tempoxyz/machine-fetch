@@ -1,5 +1,4 @@
 import { describe, expect, test } from 'vitest'
-import * as root from '../index.js'
 import {
   DisposedError,
   FundingError,
@@ -283,25 +282,5 @@ describe('errors', () => {
     expect(label(new DisposedError('gone') as MachineFetchErrorType)).toBe(
       'MachineFetch.DisposedError',
     )
-  })
-
-  test('the package root exports the core functions and every error class', () => {
-    expect(Object.keys(root).sort()).toEqual([
-      'DisposedError',
-      'FundingError',
-      'FundingRecoveryError',
-      'InsufficientFundsError',
-      'InvalidConfigurationError',
-      'InvalidPaymentError',
-      'LimitExceededError',
-      'MachineFetchError',
-      'NoRouteError',
-      'OperationStoreError',
-      'PaymentPolicyError',
-      'fundPayment',
-      'machineFetch',
-      'planPayment',
-    ])
-    expect(root.FundingRecoveryError).toBe(FundingRecoveryError)
   })
 })

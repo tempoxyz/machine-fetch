@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { LimitExceededError } from 'machine-fetch'
+import { Policy } from 'machine-fetch'
 import type { Address } from 'viem'
 import { Actions, Addresses } from 'viem/tempo'
 import { run as crossChain } from '../../examples/cross-chain-swap/client.js'
@@ -103,7 +103,7 @@ await runLocal(async (local) => {
           ]
           await assert.rejects(
             run(local.tempoPayer, local.tempoUsdc, `${origin}/api/expensive`),
-            LimitExceededError,
+            Policy.LimitExceededError,
           )
           assert.deepEqual(
             [await tempoBalance(), await tempoBalance(local.tempoUsdc, local.recipient.address)],

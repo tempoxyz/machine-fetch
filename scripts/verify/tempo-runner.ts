@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { PaymentPolicyError } from 'machine-fetch'
-import { mppxFetch } from 'machine-fetch/adapters/mppx'
-import { tempoDexFunder } from 'machine-fetch/funders/tempo'
+import { Policy } from 'machine-fetch'
+import { MppxFetch } from 'machine-fetch/mppx'
+import { TempoDexFunder } from 'machine-fetch/tempo'
 import { Receipt } from 'mppx'
 import { tempo } from 'mppx/client'
 import {
@@ -166,7 +166,7 @@ export async function verifyTempo() {
         }
       }
       const events: string[] = []
-      const fetchPaid = mppxFetch({
+      const fetchPaid = MppxFetch.create({
         methods: [
           tempo.charge({
             account,
@@ -175,15 +175,18 @@ export async function verifyTempo() {
             getClient: () => client,
           }),
         ],
-        funders: [tempoDexFunder({ preferredInputs: [token], outputs: [token, pathUsd, usdc] })],
+        funders: [
+          TempoDexFunder.create({ preferredInputs: [token], outputs: [token, pathUsd, usdc] }),
+        ],
         policy: {
           maxPayment: { amount: formatUnits(paymentAmount, 6), currency: 'USD' },
           maxSlippageBps: 50,
         },
         maxPaymentRetries: 1,
-        onEvent(event) {
-          events.push(event.type)
-        },
+        onPaymentRequired: () => void events.push('payment.challenge'),
+        onFundingComplete: () => void events.push('funding.complete'),
+        onPaymentReady: () => void events.push('payment.ready'),
+        onPaymentFailed: () => void events.push('payment.failed'),
       })
       const app = tempoServer({
         recipient: merchantAddress,
@@ -209,7 +212,7 @@ export async function verifyTempo() {
             async () => {
               const before = await snapshot()
               const start = signed
-              await assert.rejects(fetchPaid(`${origin}/api/expensive`), PaymentPolicyError)
+              await assert.rejects(fetchPaid(`${origin}/api/expensive`), Policy.PaymentPolicyError)
               assert.equal(signed, start)
               const after = await snapshot()
               assert.equal(before.payer, after.payer)

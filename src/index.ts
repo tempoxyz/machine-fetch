@@ -1,3 +1,8 @@
-export * from './core/errors.js'
-export { machineFetch } from './core/machine-fetch.js'
-export { fundPayment, planPayment } from './core/prepare.js'
+import * as Errors from './modules/Errors.js'
+import * as Funder from './modules/Funder.js'
+import * as MachineFetch from './modules/MachineFetch.js'
+import * as Payment from './modules/Payment.js'
+import * as Policy from './modules/Policy.js'
+
+export type { MaybePromise } from './interfaces/common.js'
+export { Errors, Funder, MachineFetch, Payment, Policy }

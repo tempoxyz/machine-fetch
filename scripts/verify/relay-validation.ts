@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { getOrderId } from '@relay-protocol/settlement-sdk'
-import type { CrossChainRequest } from 'machine-fetch/interfaces/evm'
+import type { CrossChain } from 'machine-fetch/cross-chain'
+import type { RelayProtocolRoute } from 'machine-fetch/relay'
 
-import type { RelayApiQuote } from 'machine-fetch/routes/relay-protocol'
 import {
   type Address,
   decodeFunctionData,
@@ -26,8 +26,8 @@ const chainName = (chainId: number) => (isChainId(chainId) ? chains[chainId].nam
 
 /** Verifies a Relay order and returns only locally reconstructed calls, never opaque provider calldata. */
 export function relayCalls(
-  quote: RelayApiQuote,
-  request: CrossChainRequest,
+  quote: RelayProtocolRoute.ApiQuote,
+  request: CrossChain.Request,
   depository: Address,
   depositAddress = false,
 ) {
