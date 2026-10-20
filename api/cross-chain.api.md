@@ -121,6 +121,7 @@ type CrossChainRoute<quote extends CrossChainQuote = CrossChainQuote> = Readonly
     status(operation: CrossChainOperation<quote>, context: Readonly<{
         signal: AbortSignal;
     }>): CrossChainStatus | Promise<CrossChainStatus>;
+    balance?: ((account: EvmTokenAccount) => bigint | Promise<bigint>) | undefined;
 }>;
 
 // @public

@@ -105,9 +105,13 @@ function route(
   body: unknown = providerQuote(),
   overrides: Partial<RelayProtocolRouteOptions> = {},
 ) {
-  const guarantees = vi.fn<RelayProtocolRouteOptions['guarantees']>(() => limits)
-  const submit = vi.fn<RelayProtocolRouteOptions['submit']>(() => ({ reference: 'transfer' }))
-  const status = vi.fn<RelayProtocolRouteOptions['status']>(() => ({ status: 'completed' }))
+  const guarantees = vi.fn<NonNullable<RelayProtocolRouteOptions['guarantees']>>(() => limits)
+  const submit = vi.fn<NonNullable<RelayProtocolRouteOptions['submit']>>(() => ({
+    reference: 'transfer',
+  }))
+  const status = vi.fn<NonNullable<RelayProtocolRouteOptions['status']>>(() => ({
+    status: 'completed',
+  }))
   const relay = relayProtocolRoute({
     guarantees,
     submit,
@@ -146,16 +150,88 @@ const invalidLimits = error('Relay Protocol spending limits are invalid')
 afterEach(() => vi.unstubAllGlobals())
 
 describe('relayProtocolRoute', () => {
-  test.each(['guarantees', 'submit', 'status'] as const)('requires the %s callback', (callback) => {
-    const options = {
+  test.each(['guarantees', 'submit'] as const)(
+    'requires the %s callback without Viem clients',
+    (callback) => {
+      const options = {
+        guarantees: () => limits,
+        submit: () => ({ reference: 'transfer' }),
+        [callback]: undefined,
+      } as unknown as RelayProtocolRouteOptions
+      expect(() => relayProtocolRoute(options)).toThrow(
+        new InvalidConfigurationError(
+          'Relay Protocol needs Viem clients, or guarantees and submit callbacks',
+        ),
+      )
+    },
+  )
+
+  test.each(['guarantees', 'submit', 'status'] as const)(
+    'rejects a non-function %s',
+    (callback) => {
+      const options = {
+        guarantees: () => limits,
+        submit: () => ({ reference: 'transfer' }),
+        [callback]: 'callback',
+      } as unknown as RelayProtocolRouteOptions
+      expect(() => relayProtocolRoute(options)).toThrow(
+        new InvalidConfigurationError('Relay Protocol callbacks must be functions'),
+      )
+    },
+  )
+
+  test('defaults status to Relay intent status without Viem clients', async () => {
+    const fetch = vi.fn(() => Promise.resolve(response({ status: 'waiting' })))
+    const relay = relayProtocolRoute({
       guarantees: () => limits,
       submit: () => ({ reference: 'transfer' }),
-      status: () => ({ status: 'completed' as const }),
-      [callback]: undefined,
-    } as unknown as RelayProtocolRouteOptions
-    expect(() => relayProtocolRoute(options)).toThrow(
+      fetch,
+    })
+    const { signal: _signal, ...saved } = request
+    await expect(
+      relay.status(
+        {
+          id: 'operation',
+          route: relay.name,
+          requirementKey: 'key',
+          request: saved,
+          quote: savedQuote(),
+        },
+        { signal: request.signal },
+      ),
+    ).resolves.toEqual({ status: 'pending' })
+    expect(fetch).toHaveBeenCalledWith(
+      'https://api.relay.link/intents/status/v3?requestId=relay-request',
+      { signal: request.signal },
+    )
+    expect('balance' in relay).toBe(false)
+  })
+
+  test('keeps supplied callbacks over the Viem defaults', async () => {
+    const { relay, guarantees, submit, status } = route(providerQuote(), { clients: {} })
+    await relay.quote(request)
+    await relay.submit({ quote: savedQuote(), request })
+    const { signal: _signal, ...saved } = request
+    await relay.status(
+      {
+        id: 'operation',
+        route: relay.name,
+        requirementKey: 'key',
+        request: saved,
+        quote: savedQuote(),
+      },
+      { signal: request.signal },
+    )
+    expect([guarantees, submit, status].map((callback) => callback.mock.calls.length)).toEqual([
+      1, 1, 1,
+    ])
+    expect(typeof relay.balance).toBe('function')
+  })
+
+  test('rejects invalid Viem clients', () => {
+    expect(() => route(providerQuote(), { clients: { 1: {} } as never })).toThrow(
       new InvalidConfigurationError(
-        'Relay Protocol guarantees, submit, and status callbacks are required',
+        'Relay Protocol client for chain 1 must be a Viem client on that chain',
       ),
     )
   })

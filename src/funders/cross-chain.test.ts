@@ -185,6 +185,54 @@ async function rejectsExactly(work: unknown, expected: unknown): Promise<void> {
 
 afterEach(() => vi.useRealTimers())
 
+describe('balance reader', () => {
+  /** A route reading balances through `this`, like a class-based route. */
+  function reading(name: string, amount: bigint | string) {
+    return {
+      ...quoting(name, quote),
+      amount,
+      balance(this: { amount: bigint }) {
+        return this.amount
+      },
+    }
+  }
+  const prepare = (funder: ReturnType<typeof crossChainFunder>) =>
+    funder.prepare(requirement, context())
+
+  test('defaults to the first route that reads balances, bound to that route', async () => {
+    const funder = crossChainFunder({
+      ...fundingState(),
+      from,
+      to,
+      routes: [
+        quoting('first', quote, { balance: 'reader' } as never),
+        reading('second', 100n),
+        reading('third', 0n),
+      ],
+    })
+    await expect(prepare(funder)).resolves.toMatchObject({ funding: { status: 'available' } })
+  })
+
+  test('prefers an explicit balance reader', async () => {
+    const balance = vi.fn(() => 100n)
+    const funder = crossChainFunder({
+      ...fundingState(),
+      from,
+      to,
+      routes: [reading('relay', 'unread')],
+      balance,
+    })
+    await expect(prepare(funder)).resolves.toMatchObject({ funding: { status: 'available' } })
+    expect(balance).toHaveBeenCalledWith(to)
+  })
+
+  test('requires a reader when no route has one', () => {
+    expect(() =>
+      crossChainFunder({ ...fundingState(), from, to, routes: [quoting('relay', quote)] }),
+    ).toThrow(configuration('A destination balance reader is required'))
+  })
+})
+
 describe('configuration', () => {
   const valid: CrossChainFunderOptions = {
     ...fundingState(),

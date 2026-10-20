@@ -5,7 +5,18 @@ import type {
   BoundedCrossChainQuote,
   CrossChainRequest,
   CrossChainRoute,
+  EvmTokenAccount,
 } from '../interfaces/cross-chain.js'
+import type { EvmClient } from '../interfaces/evm.js'
+import {
+  clientsOf,
+  type RelayViem,
+  relayChains,
+  viemBalance,
+  viemGuarantees,
+  viemStatus,
+  viemSubmit,
+} from './relay-viem.js'
 
 /** Transaction fields returned in a Relay Protocol step. Execution must validate them before use. */
 export type RelayTx = Readonly<Record<string, unknown>> &
@@ -13,6 +24,8 @@ export type RelayTx = Readonly<Record<string, unknown>> &
     chainId?: number | undefined
     data?: string | undefined
     from?: string | undefined
+    /** Provider gas estimate; used only as an upper bound, never as the signed gas limit. */
+    gas?: string | undefined
     to?: string | undefined
     value?: string | undefined
   }>
@@ -62,11 +75,20 @@ export type RelayApiQuote = Readonly<Record<string, unknown>> &
     steps: readonly RelayStep[]
   }>
 
-/** Executable spending bounds; `submit` must enforce them against the signed wallet actions. */
+/** Executable spending bounds; `submit` enforces them against the signed wallet actions. */
 export type RelayProtocolLimits = Pick<BoundedCrossChainQuote, 'maxAmountIn' | 'fees' | 'expiresAt'>
 
-/** Wallet-owned spending bounds and recoverable execution for Relay Protocol. */
+/**
+ * Relay Protocol route settings. With `clients`, the route signs, bounds, and tracks Relay steps
+ * itself; each callback replaces one default, for custom signers or provider checks.
+ */
 export type RelayProtocolRouteOptions = Readonly<{
+  /**
+   * Viem clients by chain ID. The source chain's client signs as the `from` owner; the destination
+   * chain's client confirms delivery receipts and reads balances. Required unless both
+   * `guarantees` and `submit` are supplied.
+   */
+  clients?: Readonly<Record<number, EvmClient>> | undefined
   /** Route name; set distinct names to configure several Relay endpoints. @default relay-protocol */
   name?: string | undefined
   /** Relay API base URL. @default https://api.relay.link */
@@ -75,27 +97,41 @@ export type RelayProtocolRouteOptions = Readonly<{
   fetch?: typeof globalThis.fetch | undefined
   /** Request a strict single-use deposit address; unsupported origins reject the quote. */
   useDepositAddress?: boolean | undefined
-  /** Validate executable source debits, gas maxima, and quote validity before submission. */
-  guarantees(
-    input: Readonly<{ quote: RelayApiQuote; request: CrossChainRequest }>,
-  ): RelayProtocolLimits | Promise<RelayProtocolLimits>
-  /** Sign and submit the revalidated quote within the saved `limits`. */
-  submit(
-    input: Readonly<{
-      quote: RelayApiQuote
-      limits: RelayProtocolLimits
-      request: CrossChainRequest
-    }>,
-  ): { reference: string } | Promise<{ reference: string }>
-  /** Recover via operation.quote.reference even when no submission reference was saved. */
-  status: CrossChainRoute<BoundedCrossChainQuote>['status']
+  /**
+   * Validate executable source debits, gas maxima, and quote validity before submission.
+   * @default verifies the steps against a recomputed Relay order and bounds gas with the source client
+   */
+  guarantees?:
+    | ((
+        input: Readonly<{ quote: RelayApiQuote; request: CrossChainRequest }>,
+      ) => RelayProtocolLimits | Promise<RelayProtocolLimits>)
+    | undefined
+  /**
+   * Sign and submit the revalidated quote within the saved `limits`.
+   * @default signs the verified steps with the source client, refusing any transaction whose gas could exceed `limits`
+   */
+  submit?:
+    | ((
+        input: Readonly<{
+          quote: RelayApiQuote
+          limits: RelayProtocolLimits
+          request: CrossChainRequest
+        }>,
+      ) => { reference: string } | Promise<{ reference: string }>)
+    | undefined
+  /**
+   * Recover via operation.quote.reference even when no submission reference was saved.
+   * @default polls Relay's intent status and checks destination receipts with the destination client
+   */
+  status?: CrossChainRoute<BoundedCrossChainQuote>['status'] | undefined
 }>
 
 /** Provider endpoint and quote settings. */
-type RelayQuoteOptions = Pick<
-  RelayProtocolRouteOptions,
-  'name' | 'url' | 'fetch' | 'useDepositAddress'
->
+type RelayQuoteOptions = Readonly<{
+  url: string
+  fetch: typeof globalThis.fetch
+  useDepositAddress?: boolean | undefined
+}>
 
 type Parsed = Readonly<{ quote: RelayApiQuote; amountIn: bigint; reference: string }>
 
@@ -111,26 +147,45 @@ const stepShape: Shape = {
     {
       status: 'string',
       check: { endpoint: 'string', method: 'string' },
-      data: { chainId: 'number', data: 'string', from: 'string', to: 'string', value: 'string' },
+      data: {
+        chainId: 'number',
+        data: 'string',
+        from: 'string',
+        gas: 'string',
+        to: 'string',
+        value: 'string',
+      },
     },
   ],
 }
 
-/** Creates a resumable Relay route with application-supplied signing and status lookup. */
+/**
+ * Creates a resumable Relay route. Callbacks default to Viem implementations over `clients`; a
+ * route with clients also reads balances for `CrossChainFunder.create`.
+ */
 export function relayProtocolRoute(
   options: RelayProtocolRouteOptions,
 ): CrossChainRoute<BoundedCrossChainQuote> {
-  if (
-    typeof options.guarantees !== 'function' ||
-    typeof options.submit !== 'function' ||
-    typeof options.status !== 'function'
-  )
+  for (const callback of [options.guarantees, options.submit, options.status])
+    if (callback !== undefined && typeof callback !== 'function')
+      throw new InvalidConfigurationError('Relay Protocol callbacks must be functions')
+  if (options.clients === undefined && (!options.guarantees || !options.submit))
     throw new InvalidConfigurationError(
-      'Relay Protocol guarantees, submit, and status callbacks are required',
+      'Relay Protocol needs Viem clients, or guarantees and submit callbacks',
     )
-  const guarantees = options.guarantees.bind(options)
-  const submit = options.submit.bind(options)
-  const quoteOptions: RelayQuoteOptions = Object.freeze({ ...options })
+  const clients = clientsOf(options.clients ?? {})
+  const fetch = options.fetch ?? globalThis.fetch
+  const url = (options.url ?? 'https://api.relay.link').replace(/\/$/, '')
+  const viem: RelayViem = Object.freeze({
+    clients,
+    chains: relayChains(fetch, url),
+    fetch,
+    url,
+    useDepositAddress: options.useDepositAddress === true,
+  })
+  const guarantees = options.guarantees?.bind(options) ?? viemGuarantees.bind(undefined, viem)
+  const submit = options.submit?.bind(options) ?? viemSubmit.bind(undefined, viem)
+  const quoteOptions: RelayQuoteOptions = Object.freeze({ ...options, fetch, url })
   return Object.freeze({
     name: options.name ?? 'relay-protocol',
     executionMode: 'bounded',
@@ -155,7 +210,10 @@ export function relayProtocolRoute(
         throw new FundingError('Relay Protocol quote exceeds its maximum input')
       return submit({ quote: parsed.quote, limits, request })
     },
-    status: options.status.bind(options),
+    status: options.status?.bind(options) ?? viemStatus.bind(undefined, viem),
+    ...(options.clients === undefined
+      ? {}
+      : { balance: (account: EvmTokenAccount) => viemBalance(clients, account) }),
   })
 }
 
@@ -163,9 +221,7 @@ async function fetchRelayQuote(
   options: RelayQuoteOptions,
   request: CrossChainRequest,
 ): Promise<Parsed> {
-  const fetchQuote = options.fetch ?? globalThis.fetch
-  const url = (options.url ?? 'https://api.relay.link').replace(/\/$/, '')
-  const response = await fetchQuote(`${url}/quote/v2`, {
+  const response = await options.fetch(`${options.url}/quote/v2`, {
     body: JSON.stringify({
       amount: request.amountOut.toString(),
       destinationChainId: request.to.chainId,

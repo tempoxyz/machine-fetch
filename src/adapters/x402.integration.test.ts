@@ -8,11 +8,11 @@ import { zeroAddress } from 'viem'
 import { base, tempo } from 'viem/chains'
 import { usdc } from 'viem/tokens'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { tempoOusdToBaseUsdc } from '../../examples/tempo-base-relay.js'
-import { tempoOusdAccount } from '../../test/fixtures/accounts.js'
+import { baseUsdcAccount, tempoOusdAccount } from '../../test/fixtures/accounts.js'
 import { fundingState } from '../../test/fixtures/cross-chain.js'
 import { observe } from '../../test/observe.js'
 import { FundingRecoveryError } from '../core/errors.js'
+import { crossChainFunder } from '../funders/cross-chain.js'
 import type { CrossChainRequest } from '../interfaces/evm.js'
 import { x402Fetch } from './x402.js'
 
@@ -126,29 +126,31 @@ describe('official x402 live HTTP integration', () => {
       const result = (await response.json()) as { amountIn: string; reference: string }
       return { amountIn: BigInt(result.amountIn), reference: result.reference }
     })
-    const source = tempoOusdToBaseUsdc({
+    const source = crossChainFunder({
       ...fundingState(),
-      relay: {
-        name: 'tempo-base-relay',
-        status: () => ({ status: 'completed' }),
-        quote: (_request) => ({
-          maxAmountIn: 101n,
-          amountOut: _request.amountOut,
-          minAmountOut: _request.amountOut,
-          fees: [],
-          expiresAt: _request.deadline,
-          amountIn: 101n,
+      from: tempoOusdAccount(payer),
+      to: baseUsdcAccount(payer),
+      routes: [
+        {
+          name: 'tempo-base-relay',
+          status: () => ({ status: 'completed' }),
+          quote: (_request) => ({
+            maxAmountIn: 101n,
+            amountOut: _request.amountOut,
+            minAmountOut: _request.amountOut,
+            fees: [],
+            expiresAt: _request.deadline,
+            amountIn: 101n,
 
-          reference: 'quote-1',
-        }),
-        submit: async ({ request }) => ({
-          reference: (await fundExactOutput(request)).reference,
-          status: 'confirmed',
-        }),
-      },
-      sourceAccount: payer,
-      destinationAccount: payer,
-      readBaseUsdcBalance: async () => {
+            reference: 'quote-1',
+          }),
+          submit: async ({ request }) => ({
+            reference: (await fundExactOutput(request)).reference,
+            status: 'confirmed',
+          }),
+        },
+      ],
+      balance: async () => {
         steps.push(`balance:${baseUsdccBalance}`)
         return baseUsdccBalance
       },
@@ -260,29 +262,31 @@ describe('official x402 live HTTP integration', () => {
       balance = fundedBalance
       return result
     })
-    const source = tempoOusdToBaseUsdc({
+    const source = crossChainFunder({
       ...fundingState(),
-      relay: {
-        name: 'tempo-base-relay',
-        status: () => ({ status: 'completed' }),
-        quote: (_request) => ({
-          maxAmountIn: 101n,
-          amountOut: _request.amountOut,
-          minAmountOut: _request.amountOut,
-          fees: [],
-          expiresAt: _request.deadline,
-          amountIn: 101n,
+      from: tempoOusdAccount(payer),
+      to: baseUsdcAccount(payer),
+      routes: [
+        {
+          name: 'tempo-base-relay',
+          status: () => ({ status: 'completed' }),
+          quote: (_request) => ({
+            maxAmountIn: 101n,
+            amountOut: _request.amountOut,
+            minAmountOut: _request.amountOut,
+            fees: [],
+            expiresAt: _request.deadline,
+            amountIn: 101n,
 
-          reference: 'quote-1',
-        }),
-        submit: async ({ request }) => ({
-          reference: (await fundExactOutput(request)).reference,
-          status: 'confirmed',
-        }),
-      },
-      sourceAccount: payer,
-      destinationAccount: payer,
-      readBaseUsdcBalance: async () => balance,
+            reference: 'quote-1',
+          }),
+          submit: async ({ request }) => ({
+            reference: (await fundExactOutput(request)).reference,
+            status: 'confirmed',
+          }),
+        },
+      ],
+      balance: async () => balance,
     })
     const fetch = x402Fetch(client, {
       maxPayment: [{ network: `eip155:${base.id}`, asset: baseUsdcc, amount: 100n }],

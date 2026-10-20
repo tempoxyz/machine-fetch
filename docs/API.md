@@ -913,6 +913,12 @@ type Route<quote extends CrossChain.Quote = CrossChain.Quote> = Readonly<{
     status(operation: CrossChain.Operation<quote>, context: Readonly<{
         signal: AbortSignal;
     }>): CrossChain.Status | Promise<CrossChain.Status>;
+    /**
+     * Reads an account's balance on chain, in atomic units, through the application's own client,
+     * never the provider. `CrossChainFunder.create` uses the first route that has one when no
+     * `balance` option is set.
+     */
+    balance?: ((account: Evm.TokenAccount) => bigint | Promise<bigint>) | undefined;
 }>;
 ```
 
@@ -956,8 +962,11 @@ Options for `create`.
 
 ```ts
 type Options = Readonly<{
-    /** Read the destination balance independently of the relay; return atomic units. */
-    balance(account: Evm.TokenAccount): bigint | Promise<bigint>;
+    /**
+     * Read the destination balance independently of the relay; return atomic units.
+     * @default the first route's `balance`, such as a `RelayProtocolRoute` created with `clients`
+     */
+    balance?: ((account: Evm.TokenAccount) => bigint | Promise<bigint>) | undefined;
     from: Evm.TokenAccount;
     routes: readonly CrossChain.Route[];
     to: Evm.TokenAccount;
@@ -1469,6 +1478,12 @@ Options for `create`.
 
 ```ts
 type Options = Readonly<{
+    /**
+     * Viem clients by chain ID. The source chain's client signs as the `from` owner; the destination
+     * chain's client confirms delivery receipts and reads balances. Required unless both
+     * `guarantees` and `submit` are supplied.
+     */
+    clients?: Readonly<Record<number, Evm.Client>> | undefined;
     /** Route name; set distinct names to configure several Relay endpoints. @default relay-protocol */
     name?: string | undefined;
     /** Relay API base URL. @default https://api.relay.link */
@@ -1477,23 +1492,32 @@ type Options = Readonly<{
     fetch?: typeof globalThis.fetch | undefined;
     /** Request a strict single-use deposit address; unsupported origins reject the quote. */
     useDepositAddress?: boolean | undefined;
-    /** Validate executable source debits, gas maxima, and quote validity before submission. */
-    guarantees(input: Readonly<{
+    /**
+     * Validate executable source debits, gas maxima, and quote validity before submission.
+     * @default verifies the steps against a recomputed Relay order and bounds gas with the source client
+     */
+    guarantees?: ((input: Readonly<{
         quote: RelayProtocolRoute.ApiQuote;
         request: CrossChain.Request;
-    }>): RelayProtocolRoute.Limits | Promise<RelayProtocolRoute.Limits>;
-    /** Sign and submit the revalidated quote within the saved `limits`. */
-    submit(input: Readonly<{
+    }>) => RelayProtocolRoute.Limits | Promise<RelayProtocolRoute.Limits>) | undefined;
+    /**
+     * Sign and submit the revalidated quote within the saved `limits`.
+     * @default signs the verified steps with the source client, refusing any transaction whose gas could exceed `limits`
+     */
+    submit?: ((input: Readonly<{
         quote: RelayProtocolRoute.ApiQuote;
         limits: RelayProtocolRoute.Limits;
         request: CrossChain.Request;
-    }>): {
+    }>) => {
         reference: string;
     } | Promise<{
         reference: string;
-    }>;
-    /** Recover via operation.quote.reference even when no submission reference was saved. */
-    status: CrossChain.Route<CrossChain.BoundedQuote>['status'];
+    }>) | undefined;
+    /**
+     * Recover via operation.quote.reference even when no submission reference was saved.
+     * @default polls Relay's intent status and checks destination receipts with the destination client
+     */
+    status?: CrossChain.Route<CrossChain.BoundedQuote>['status'] | undefined;
 }>;
 ```
 
@@ -1515,7 +1539,7 @@ type ApiQuote = Readonly<Record<string, unknown>> & Readonly<{
 
 #### `RelayProtocolRoute.Limits`
 
-Executable spending bounds; `submit` must enforce them against the signed wallet actions.
+Executable spending bounds; `submit` enforces them against the signed wallet actions.
 
 ```ts
 type Limits = Pick<CrossChain.BoundedQuote, 'maxAmountIn' | 'fees' | 'expiresAt'>;

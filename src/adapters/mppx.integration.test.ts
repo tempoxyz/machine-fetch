@@ -7,11 +7,11 @@ import { zeroAddress } from 'viem'
 import { base, tempo } from 'viem/chains'
 import { usdc } from 'viem/tokens'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { tempoOusdToBaseUsdc } from '../../examples/tempo-base-relay.js'
-import { tempoOusdAccount } from '../../test/fixtures/accounts.js'
+import { baseUsdcAccount, tempoOusdAccount } from '../../test/fixtures/accounts.js'
 import { fundingState } from '../../test/fixtures/cross-chain.js'
 import { observe } from '../../test/observe.js'
 import { LimitExceededError } from '../core/errors.js'
+import { crossChainFunder } from '../funders/cross-chain.js'
 import type { CrossChainRequest } from '../interfaces/evm.js'
 import { mppxFetch } from './mppx.js'
 
@@ -180,29 +180,31 @@ describe('Mppx live HTTP integration', () => {
       baseUsdccBalance += request.amountOut
       return { amountIn: 101n, reference: 'base-fill-1' }
     })
-    const source = tempoOusdToBaseUsdc({
+    const source = crossChainFunder({
       ...fundingState(),
-      relay: {
-        name: 'tempo-base-relay',
-        status: () => ({ status: 'completed' }),
-        quote: (_request) => ({
-          maxAmountIn: 101n,
-          amountOut: _request.amountOut,
-          minAmountOut: _request.amountOut,
-          fees: [],
-          expiresAt: _request.deadline,
-          amountIn: 101n,
+      from: tempoOusdAccount(payer),
+      to: baseUsdcAccount(payer),
+      routes: [
+        {
+          name: 'tempo-base-relay',
+          status: () => ({ status: 'completed' }),
+          quote: (_request) => ({
+            maxAmountIn: 101n,
+            amountOut: _request.amountOut,
+            minAmountOut: _request.amountOut,
+            fees: [],
+            expiresAt: _request.deadline,
+            amountIn: 101n,
 
-          reference: 'quote-1',
-        }),
-        submit: async ({ request }) => ({
-          reference: (await fundExactOutput(request)).reference,
-          status: 'confirmed',
-        }),
-      },
-      sourceAccount: payer,
-      destinationAccount: payer,
-      readBaseUsdcBalance: async () => {
+            reference: 'quote-1',
+          }),
+          submit: async ({ request }) => ({
+            reference: (await fundExactOutput(request)).reference,
+            status: 'confirmed',
+          }),
+        },
+      ],
+      balance: async () => {
         steps.push(`balance:${baseUsdccBalance}`)
         return baseUsdccBalance
       },

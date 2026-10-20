@@ -137,25 +137,23 @@ import { CrossChainFunder } from 'machine-fetch/cross-chain'
 import { Evm } from 'machine-fetch/evm'
 import { RelayProtocolRoute } from 'machine-fetch/relay'
 import { X402Fetch } from 'machine-fetch/x402'
+import { createClient, http } from 'viem'
 import { base, tempo } from 'viem/chains'
 import { ousd, usdc } from 'viem/tokens'
 
-const destination = Evm.tokenAccount({ token: usdc, chainId: base.id, owner: baseAccount.address })
+const tempoClient = createClient({ account, chain: tempo, transport: http() })
+const baseClient = createClient({ chain: base, transport: http() })
+const destination = Evm.tokenAccount({ token: usdc, chainId: base.id, owner: account.address })
 const fetchPaid = X402Fetch.from(x402, {
-  payer: baseAccount.address,
+  payer: account.address,
   funders: [
     CrossChainFunder.create({
-      from: Evm.tokenAccount({ token: ousd, chainId: tempo.id, owner: tempoAccount.address }),
+      from: Evm.tokenAccount({ token: ousd, chainId: tempo.id, owner: account.address }),
       to: destination,
       routes: [
-        RelayProtocolRoute.create({
-          guarantees: ({ quote, request }) => validateBounds(quote, request),
-          submit: ({ quote, limits, request }) => signAndSubmit(quote, limits, request),
-          status: checkStatus,
-        }),
+        RelayProtocolRoute.create({ clients: { [tempo.id]: tempoClient, [base.id]: baseClient } }),
       ],
       operations: durableStore,
-      balance: readDestinationBalance,
     }),
   ],
   maxPayment: [{ network: destination.network, asset: destination.asset, amount: 250_000n }],
@@ -163,14 +161,22 @@ const fetchPaid = X402Fetch.from(x402, {
 })
 ```
 
-The application validates executable bounds, signs trusted provider steps within the returned
-`limits`, and reconciles status. `readDestinationBalance` independently reads the atomic USDC
-balance on Base. `payer` is the address the x402 client signs with; the funder rejects a payment
-before any funds move when it is not the destination's `owner`. Each request's operation ID is also
-its cross-chain operation ID; pass a persisted `operationId` in the request init to make
-funding resumable after a crash, and reconcile leftovers after a restart with
-`recover(operation.id)` for each operation in `durableStore.list()`. Funding orchestration, shortfall calculations, quote selection, deadlines, and
-post-balance verification are provided by `CrossChainFunder.create`.
+The route rebuilds each Relay step locally and checks it against a recomputed Relay order, caps the
+gas it may spend, signs with `tempoClient`, and polls Relay until `baseClient` sees the delivery.
+The funder then reads the Base USDC balance through `baseClient`. `payer` is the address the x402
+client signs with; the funder rejects a payment before any funds move when it is not the
+destination's `owner`. Each request's operation ID is also its cross-chain operation ID; pass a
+persisted `operationId` in the request init to make funding resumable after a crash, and reconcile leftovers after a restart with `recover(operation.id)` for each operation in
+`durableStore.list()`. Funding orchestration, shortfall calculations, quote selection, deadlines,
+and post-balance verification are provided by `CrossChainFunder.create`.
+
+With `maxFundingSpend`, cap the source token and the gas asset: OUSD on Tempo, where fees are paid
+in the source token unless the chain sets a fee token, or native gas at the zero address elsewhere.
+
+To sign with something other than a Viem account, such as a custody API, pass `submit`; the route
+keeps verifying quotes and bounding gas with read-only clients, and `submit` must stay within the
+`limits` it receives ([example](https://github.com/tempoxyz/machine-fetch/blob/main/examples/relay-protocol.ts)).
+`guarantees` and `status` replace the other defaults the same way.
 
 Factories for [x402](https://github.com/tempoxyz/machine-fetch/blob/main/examples/cross-chain-x402.ts), [Mppx](https://github.com/tempoxyz/machine-fetch/blob/main/examples/cross-chain-mppx.ts), and
 [Mppx CLI config](https://github.com/tempoxyz/machine-fetch/blob/main/examples/mppx-cross-chain.config.ts) accept these dependencies as arguments.

@@ -589,7 +589,9 @@ be ambiguous. The destination balance is then independently verified.
 ### Resumable relay funding
 
 Every `CrossChain.Route` uses `quote`, `submit`, and `status`, and every cross-chain funder requires
-an application-owned durable `CrossChain.OperationStore`. Payment funding uses the request's operation
+an application-owned durable `CrossChain.OperationStore`. The destination balance comes from the
+funder's `balance` option or, when it is omitted, from the first route that has a `balance` reader;
+with neither, creation fails with `Errors.InvalidConfigurationError`. Payment funding uses the request's operation
 ID; `ensureBalance` takes an explicit one. Each operation records a requirement
 key encoding the payment's protocol, method, intent, network, asset, amount, recipient, and
 resource. An operation ID that already holds a record for different terms or accounts is rejected
@@ -657,7 +659,55 @@ malformed `details` or `steps`, non-string addresses, accounts, or request ID, a
 the atomic grammar are rejected with `Funder.FundingError`, never a `TypeError`. The quote must match the
 request's chains, assets, accounts, and exact output.
 
-Application callbacks own signing and provider verification:
+`clients` maps chain IDs to Viem clients; each client's chain must match its key. With `clients`,
+the route verifies, signs, and tracks Relay steps itself. The `guarantees`, `submit`, and `status`
+callbacks each replace one default, for custom signers or provider checks. Without `clients`, both
+`guarantees` and `submit` are required; `status` always defaults.
+
+The default `guarantees` trusts no calldata from the quote. It loads the depository and protocol
+chain name for each chain from Relay's `/chains` registry, once per route, and rebuilds every source
+call locally:
+
+- A contract deposit has at most one ERC-20 `approve` of exactly the quoted input to the
+  registry's depository, followed by exactly one `depositErc20` from the `from` owner of the source
+  asset and quoted input. The deposit carries the order ID recomputed from the quote's order data as
+  an EIP-712 struct hash. The order has one input, one output, no destination calls, and no order
+  fees; its input pays the quoted source amount; its output pays the `to` owner at least the
+  requested output in the destination asset before an unexpired deadline; every refund goes to the
+  `from` or `to` owner in that chain's asset; and its payment details name the registry's
+  depository.
+- With `useDepositAddress`, the quote is exactly one ERC-20 `transfer` of the quoted input to its
+  single-use deposit address. No order exists to bind delivery; the address is trusted from Relay.
+- Every step is a transaction on the source chain from the `from` owner with no native value.
+
+Any mismatch rejects the quote with `Funder.FundingError`. The limits are the quoted input as
+`maxAmountIn`, an expiry of at most 25 seconds and never past the request deadline, and one `gas`
+fee, not included in `maxAmountIn`. The gas fee is twice the source client's estimated cost of
+every call: each call's gas is the quote's gas figure, or the client's estimate where the quote
+gives none, priced at the client's estimated maximum fee per gas. On Tempo the fee is in the
+chain's configured fee token, or else the source asset, in its atomic units; elsewhere it is
+native gas in wei at the zero address.
+
+The default `submit` rebuilds and reverifies the calls from the saved quote and needs a source
+client whose account is the `from` owner. On Tempo it sends every call as one atomic transaction
+paying fees in the declared fee token, with an expiring nonce valid only until the quote expires.
+Elsewhere it sends each call in order and waits for its receipt. Before each signature, the prepared
+gas limit times its maximum fee per gas must be positive and fit in what remains of the saved gas
+fee, the request must not be cancelled, and the quote must not have expired. A reverted source
+transaction fails the submission. It returns Relay's request ID as the reference.
+
+The default `status` polls Relay's `/intents/status/v3` by the saved reference, or else the quoted
+request ID. `refund` is `refunded`, `failure` is `actionRequired`, and `waiting`, `depositing`,
+`pending`, `submitted`, and `delayed` are `pending`. `success` must list destination transaction
+hashes. With a destination client, each needs a successful receipt: one not yet visible is
+`pending`, and a reverted one is `actionRequired`. A failed request or any other status is a
+`Funder.FundingError`.
+
+A route created with `clients` also exposes `balance`, which reads an account's ERC-20
+`balanceOf`, or its native balance for the zero address, through that chain's client.
+`CrossChainFunder.create` uses it when no `balance` option is set.
+
+Custom callbacks own what they replace:
 
 - `guarantees({ quote, request })` validates executable source debits, gas and approval maxima, and
   quote validity, and returns the limits `{ maxAmountIn, fees, expiresAt }`. The library does not

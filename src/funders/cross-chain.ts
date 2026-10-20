@@ -40,7 +40,7 @@ type Settings = Readonly<{
   to: EvmTokenAccount
   routes: readonly CrossChainRoute[]
   store: CrossChainFunderOptions['operations']
-  balance: CrossChainFunderOptions['balance']
+  balance(account: EvmTokenAccount): bigint | Promise<bigint>
   concurrency: number
   timeoutMs: number
   pollIntervalMs: number
@@ -400,8 +400,6 @@ function settingsOf(options: CrossChainFunderOptions): Settings {
     typeof store.setReference !== 'function'
   )
     throw new InvalidConfigurationError('A durable operation store is required')
-  if (typeof options.balance !== 'function')
-    throw new InvalidConfigurationError('A destination balance reader is required')
   if (options.pollIntervalMs !== undefined && !isPositive(options.pollIntervalMs))
     throw new InvalidConfigurationError('pollIntervalMs must be positive')
   if (!Array.isArray(routes) || routes.length === 0)
@@ -423,12 +421,19 @@ function settingsOf(options: CrossChainFunderOptions): Settings {
       )
     names.add(route.name)
   }
+  const reader = routes.find(
+    (route): route is CrossChainRoute & Readonly<{ balance: Settings['balance'] }> =>
+      typeof route.balance === 'function',
+  )
+  const balance = options.balance ?? reader?.balance.bind(reader)
+  if (typeof balance !== 'function')
+    throw new InvalidConfigurationError('A destination balance reader is required')
   return Object.freeze({
     from: accountSnapshot(options.from),
     to: accountSnapshot(options.to),
     routes: Object.freeze(routes.map(routeSnapshot)),
     store,
-    balance: options.balance,
+    balance,
     concurrency: options.concurrency ?? defaultConcurrency,
     timeoutMs: options.timeoutMs ?? defaultTimeoutMs,
     pollIntervalMs: options.pollIntervalMs ?? defaultPollIntervalMs,

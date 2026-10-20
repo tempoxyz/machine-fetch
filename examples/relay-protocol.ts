@@ -5,13 +5,18 @@ import { type Address, getAddress } from 'viem'
 import { base, tempo } from 'viem/chains'
 import { ousd, usdc } from 'viem/tokens'
 
-/** Creates a Relay Protocol funder with application-owned signing and balance reads. */
+/**
+ * A Relay funder whose deposit an external signer, such as a custody API, submits. The route still
+ * verifies quotes, bounds gas, and polls status with read-only Viem clients; `submit` replaces only
+ * the signing default and must stay within `limits`.
+ */
 export function relayProtocolFunder(
   options: Readonly<{
     account: Address
-    route: RelayProtocolRoute.create.Options
+    tempoClient: Evm.Client
+    baseClient: Evm.Client
+    submit: NonNullable<RelayProtocolRoute.create.Options['submit']>
     operations: CrossChainFunder.create.Options['operations']
-    readBaseUsdcBalance(): Promise<bigint>
   }>,
 ) {
   const account = getAddress(options.account)
@@ -19,7 +24,11 @@ export function relayProtocolFunder(
     operations: options.operations,
     from: Evm.tokenAccount({ token: ousd, chainId: tempo.id, owner: account }),
     to: Evm.tokenAccount({ token: usdc, chainId: base.id, owner: account }),
-    routes: [RelayProtocolRoute.create(options.route)],
-    balance: options.readBaseUsdcBalance,
+    routes: [
+      RelayProtocolRoute.create({
+        clients: { [tempo.id]: options.tempoClient, [base.id]: options.baseClient },
+        submit: options.submit,
+      }),
+    ],
   })
 }

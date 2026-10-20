@@ -4,7 +4,11 @@
 
 ```ts
 
+import type { Account } from 'viem';
 import type { Address } from 'viem';
+import type { Chain } from 'viem';
+import type { Client } from 'viem';
+import type { Transport } from 'viem';
 
 // @public
 const create: (options: create.Options) => CrossChainRoute<BoundedCrossChainQuote>;

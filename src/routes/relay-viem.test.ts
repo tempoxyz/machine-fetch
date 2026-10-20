@@ -1,0 +1,958 @@
+import { readFileSync } from 'node:fs'
+import { type Address, encodeFunctionData, erc20Abi, parseTransaction, zeroAddress } from 'viem'
+import { base, mainnet, tempo } from 'viem/chains'
+import { Transaction } from 'viem/tempo'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { baseUsdcAccount, tempoOusdAccount } from '../../test/fixtures/accounts.js'
+import {
+  depositAddressQuote,
+  depository,
+  fakeChain,
+  fillHash,
+  ousd,
+  relayAccount,
+  relayApi,
+  relayChainsBody,
+  relayQuote,
+  relayRequest,
+  requestId,
+  tempoChain,
+} from '../../test/fixtures/relay.js'
+import { FundingError, InvalidConfigurationError } from '../core/errors.js'
+import { crossChainFunder } from '../funders/cross-chain.js'
+import type {
+  BoundedCrossChainQuote,
+  CrossChainOperation,
+  CrossChainRequest,
+} from '../interfaces/cross-chain.js'
+import { memoryStore } from '../stores/memory.js'
+import { type RelayApiQuote, relayProtocolRoute } from './relay-protocol.js'
+import { clientsOf, relayChains, viemBalance, viemStatus } from './relay-viem.js'
+
+const now = 1_800_000_000
+const other = '0x00000000000000000000000000000000000000aa' as Address
+const error = (message: string) => new FundingError(message)
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(now * 1_000)
+})
+afterEach(() => vi.useRealTimers())
+
+/** A Tempo-to-Base route over fake chains and a fake Relay API serving `quote`. */
+function setup(
+  options: Readonly<{
+    request?: CrossChainRequest
+    quote?: (request: CrossChainRequest) => unknown
+    useDepositAddress?: boolean
+    sourceAccount?: typeof relayAccount | undefined
+    withDestination?: boolean
+  }> = {},
+) {
+  const request = options.request ?? relayRequest()
+  const source = fakeChain(request.from.chainId === base.id ? base : tempoChain, {
+    account: 'sourceAccount' in options ? options.sourceAccount : relayAccount,
+  })
+  const destination = fakeChain(request.to.chainId === base.id ? base : tempoChain)
+  const quote = options.quote?.(request) ?? relayQuote(request)
+  const api = relayApi({ quote })
+  const route = relayProtocolRoute({
+    clients: {
+      [request.from.chainId]: source.client,
+      ...(options.withDestination === false ? {} : { [request.to.chainId]: destination.client }),
+    },
+    fetch: api.fetch,
+    useDepositAddress: options.useDepositAddress,
+  })
+  return { request, source, destination, api, route }
+}
+
+/** The quote with one nested field replaced; `undefined` deletes it. */
+function edit(quote: RelayApiQuote, path: readonly (string | number)[], value: unknown) {
+  const copy = structuredClone(quote) as unknown as Record<string | number, unknown>
+  let parent = copy
+  for (const key of path.slice(0, -1)) parent = parent[key] as Record<string | number, unknown>
+  const last = path.at(-1) as string | number
+  if (value === undefined) delete parent[last]
+  else parent[last] = value
+  return copy as unknown as RelayApiQuote
+}
+
+const order = ['protocol', 'v2', 'orderData'] as const
+const approveTx = ['steps', 0, 'items', 0, 'data'] as const
+const depositTx = ['steps', 1, 'items', 0, 'data'] as const
+
+describe('clients', () => {
+  test.each([
+    ['a non-object', null],
+    ['a client without a chain', { 8453: {} }],
+    ['a client on another chain', { 8453: fakeChain(tempoChain).client }],
+    ['a non-object client', { 8453: 'client' }],
+  ])('rejects %s', (_name, clients) => {
+    expect(() => clientsOf(clients)).toThrow(
+      new InvalidConfigurationError(
+        typeof clients === 'object' && clients !== null
+          ? 'Relay Protocol client for chain 8453 must be a Viem client on that chain'
+          : 'Relay Protocol clients are invalid',
+      ),
+    )
+  })
+
+  test('returns a frozen copy keyed by chain ID', () => {
+    const { client } = fakeChain(base)
+    const input = { [base.id]: client }
+    const clients = clientsOf(input)
+    expect(clients).toEqual(input)
+    expect(clients).not.toBe(input)
+    expect(Object.isFrozen(clients)).toBe(true)
+  })
+})
+
+describe('chain registry', () => {
+  const signal = new AbortController().signal
+
+  test('fetches the registry once and finds each chain', async () => {
+    const api = relayApi()
+    const chains = relayChains(api.fetch, 'https://relay.test')
+    await expect(chains(tempo.id, signal)).resolves.toEqual({ name: 'tempo', depository })
+    await expect(chains(base.id, signal)).resolves.toEqual({ name: 'base', depository })
+    expect(api.requests).toEqual(['https://relay.test/chains'])
+  })
+
+  test('rejects an unlisted chain', async () => {
+    const chains = relayChains(relayApi().fetch, 'https://relay.test')
+    await expect(chains(1, signal)).rejects.toThrow(error('Relay Protocol does not list chain 1'))
+  })
+
+  test('retries a failed registry read', async () => {
+    const api = relayApi({ httpStatus: { chains: 503 } })
+    const chains = relayChains(api.fetch, 'https://relay.test')
+    await expect(chains(tempo.id, signal)).rejects.toThrow(
+      error('Relay Protocol chain request failed with HTTP 503'),
+    )
+    api.options.httpStatus = {}
+    await expect(chains(tempo.id, signal)).resolves.toEqual({ name: 'tempo', depository })
+    expect(api.requests).toHaveLength(2)
+  })
+
+  test.each([
+    ['a non-object body', 'chains'],
+    ['a non-list chains field', { chains: {} }],
+  ])('rejects a registry with %s', async (_name, body) => {
+    const chains = relayChains(relayApi({ chains: body }).fetch, 'https://relay.test')
+    await expect(chains(tempo.id, signal)).rejects.toThrow(
+      error('Relay Protocol chain registry is malformed'),
+    )
+  })
+
+  test('passes the lookup signal to the registry request', async () => {
+    const fetch = vi.fn(relayApi().fetch)
+    await relayChains(fetch, 'https://relay.test')(tempo.id, signal)
+    expect(fetch).toHaveBeenCalledWith('https://relay.test/chains', { signal })
+  })
+
+  test.each([
+    ['a non-object entry', { chains: ['tempo'] }],
+    ['an entry without protocol data', { chains: [{ id: tempo.id }] }],
+    ['an entry with non-object protocol data', { chains: [{ id: tempo.id, protocol: { v2: 1 } }] }],
+    [
+      'a non-numeric ID',
+      relayChainsBody({
+        [tempo.id]: { id: '4217', protocol: { v2: { chainId: 'tempo', depository } } },
+      }),
+    ],
+    [
+      'a non-string name',
+      relayChainsBody({
+        [tempo.id]: { id: tempo.id, protocol: { v2: { chainId: 1, depository } } },
+      }),
+    ],
+    [
+      'a non-string depository',
+      relayChainsBody({
+        [tempo.id]: { id: tempo.id, protocol: { v2: { chainId: 'tempo', depository: 1 } } },
+      }),
+    ],
+    [
+      'a depository list',
+      relayChainsBody({
+        [tempo.id]: {
+          id: tempo.id,
+          protocol: { v2: { chainId: 'tempo', depository: [depository] } },
+        },
+      }),
+    ],
+    [
+      'an invalid depository',
+      relayChainsBody({
+        [tempo.id]: { id: tempo.id, protocol: { v2: { chainId: 'tempo', depository: '0x01' } } },
+      }),
+    ],
+  ])('skips %s', async (_name, body) => {
+    const chains = relayChains(relayApi({ chains: body }).fetch, 'https://relay.test')
+    await expect(chains(tempo.id, signal)).rejects.toThrow(
+      error(`Relay Protocol does not list chain ${tempo.id}`),
+    )
+  })
+})
+
+describe('guarantees', () => {
+  test('bounds a Tempo quote by its exact input and twice the quoted gas in the fee token', async () => {
+    const { route, request, source } = setup()
+    const quote = await route.quote(request)
+    // (689850 + 412383) gas at 2.2 gwei-equivalent, doubled, in six-decimal fee-token units.
+    expect(quote).toMatchObject({
+      amountIn: 36_014n,
+      maxAmountIn: 36_014n,
+      expiresAt: now + 25,
+      fees: [
+        {
+          kind: 'gas',
+          network: request.from.network,
+          asset: ousd,
+          amount: 4_850n,
+          includedInAmountIn: false,
+        },
+      ],
+    })
+    expect(source.calls.map(({ method }) => method)).not.toContain('eth_estimateGas')
+  })
+
+  test('expires with the request deadline when it comes first', async () => {
+    const { route, request } = setup({ request: relayRequest({ deadline: now + 10 }) })
+    await expect(route.quote(request)).resolves.toMatchObject({ expiresAt: now + 10 })
+  })
+
+  test.each([
+    ['no gas', [undefined, '0']],
+    ['malformed gas', ['a1', '1a']],
+  ] as const)('estimates calls the quote gives %s for', async (_name, gas) => {
+    const { route, request, source } = setup({
+      quote: (request) => relayQuote(request, 36_014n, { gas }),
+    })
+    source.state.gas = 100_000n
+    await expect(route.quote(request)).resolves.toMatchObject({ fees: [{ amount: 880n }] })
+    const estimates = source.calls.filter(({ method }) => method === 'eth_estimateGas')
+    // Tempo requests carry each call in `calls`.
+    const targets = estimates.map(({ params }) => (params as [{ calls: { to: string }[] }])[0])
+    expect(targets.map(({ calls }) => calls[0]?.to)).toEqual([request.from.asset, depository])
+    expect(estimates[0]?.params).toMatchObject([{ from: relayAccount.address }])
+  })
+
+  test("charges Tempo fees in the chain's fee token", async () => {
+    const request = relayRequest()
+    const pathUsd = '0x20c0000000000000000000000000000000000000' as Address
+    const source = fakeChain(tempo.extend({ feeToken: pathUsd }), { account: relayAccount })
+    const route = relayProtocolRoute({
+      clients: { [tempo.id]: source.client },
+      fetch: relayApi({ quote: relayQuote(request) }).fetch,
+    })
+    const quote = (await route.quote(request)) as BoundedCrossChainQuote
+    expect(quote.fees).toMatchObject([{ asset: pathUsd, amount: 4_850n }])
+    await route.submit({ quote, request })
+    expect(Transaction.deserialize(source.sent[0] as never)).toMatchObject({ feeToken: pathUsd })
+  })
+
+  test('charges Tempo fees in the source token when the chain has no fee-token address', async () => {
+    const request = relayRequest()
+    const source = fakeChain(tempo.extend({ feeToken: 1n }), { account: relayAccount })
+    const route = relayProtocolRoute({
+      clients: { [tempo.id]: source.client },
+      fetch: relayApi({ quote: relayQuote(request) }).fetch,
+    })
+    await expect(route.quote(request)).resolves.toMatchObject({
+      fees: [{ asset: request.from.asset, amount: 4_850n }],
+    })
+  })
+
+  test('charges native gas on chains without custom serializers', async () => {
+    const request = relayRequest({
+      from: { ...baseUsdcAccount(relayAccount.address), chainId: mainnet.id, network: 'eip155:1' },
+      to: tempoOusdAccount(relayAccount.address),
+    })
+    const source = fakeChain(mainnet, { account: relayAccount })
+    const registry = relayChainsBody()
+    registry.chains.push({ id: 1, protocol: { v2: { chainId: 'ethereum', depository } } })
+    const route = relayProtocolRoute({
+      clients: { [mainnet.id]: source.client },
+      fetch: relayApi({ quote: relayQuote(request), chains: registry }).fetch,
+    })
+    await expect(route.quote(request)).resolves.toMatchObject({
+      fees: [{ asset: zeroAddress, amount: 4_849_825_200_000_000n }],
+    })
+  })
+
+  test('charges native gas, in wei, on other chains', async () => {
+    const request = relayRequest({
+      from: { ...baseUsdcAccount(relayAccount.address) },
+      to: tempoOusdAccount(relayAccount.address),
+    })
+    const { route } = setup({ request })
+    await expect(route.quote(request)).resolves.toMatchObject({
+      fees: [{ asset: zeroAddress, network: 'eip155:8453', amount: 4_849_825_200_000_000n }],
+    })
+  })
+
+  test.each([['no source client', undefined, 'No Viem client configured for chain 4217']])(
+    'rejects %s',
+    async (_name, _client, message) => {
+      const request = relayRequest()
+      const route = relayProtocolRoute({
+        clients: {},
+        fetch: relayApi({ quote: relayQuote(request) }).fetch,
+      })
+      await expect(route.quote(request)).rejects.toThrow(new InvalidConfigurationError(message))
+    },
+  )
+
+  test('needs only a reading source client', async () => {
+    const { route, request } = setup({ sourceAccount: undefined })
+    await expect(route.quote(request)).resolves.toMatchObject({ maxAmountIn: 36_014n })
+  })
+})
+
+describe('step verification', () => {
+  const approval = (amount: bigint, spender: Address = depository) =>
+    encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [spender, amount] })
+  const notSourceTx = 'Relay Protocol step is not a source transaction from the funding account'
+  const steps = 'Relay Protocol steps must be at most one approval followed by one deposit'
+  const outputMismatch = 'Relay Protocol order output does not pay the destination account'
+  const inputMismatch = 'Relay Protocol order input does not match the quote'
+  const refundMismatch = 'Relay Protocol order refunds an unexpected account'
+
+  test.each<[string, (quote: RelayApiQuote) => RelayApiQuote, string]>([
+    [
+      'a quote without protocol data',
+      (q) => edit(q, ['protocol'], undefined),
+      'Relay Protocol quote has no order',
+    ],
+    [
+      'a quote without an order',
+      (q) => edit(q, ['protocol', 'v2'], 'order'),
+      'Relay Protocol quote has no order',
+    ],
+    ['malformed order data', (q) => edit(q, order, 'order'), 'Relay Protocol order is malformed'],
+    [
+      'an unparsable input amount',
+      (q) => edit(q, [...order, 'inputs', 0, 'payment', 'amount'], 'x'),
+      'Relay Protocol order is malformed',
+    ],
+    [
+      'a second input',
+      (q) =>
+        edit(
+          q,
+          [...order, 'inputs', 1],
+          (q.protocol as never as { v2: { orderData: { inputs: unknown[] } } }).v2.orderData
+            .inputs[0],
+        ),
+      'Relay Protocol order has unexpected inputs, outputs, calls, or fees',
+    ],
+    [
+      'a second output',
+      (q) => edit(q, [...order, 'output', 'payments', 1], {}),
+      'Relay Protocol order has unexpected inputs, outputs, calls, or fees',
+    ],
+    [
+      'a destination call',
+      (q) => edit(q, [...order, 'output', 'calls'], ['0x']),
+      'Relay Protocol order has unexpected inputs, outputs, calls, or fees',
+    ],
+    [
+      'an order fee',
+      (q) => edit(q, [...order, 'fees'], [{}]),
+      'Relay Protocol order has unexpected inputs, outputs, calls, or fees',
+    ],
+    ['no input', (q) => edit(q, [...order, 'inputs'], []), inputMismatch],
+    [
+      'another input chain',
+      (q) => edit(q, [...order, 'inputs', 0, 'payment', 'chainId'], 'base'),
+      inputMismatch,
+    ],
+    [
+      'another input currency',
+      (q) => edit(q, [...order, 'inputs', 0, 'payment', 'currency'], other),
+      inputMismatch,
+    ],
+    [
+      'another input amount',
+      (q) => edit(q, [...order, 'inputs', 0, 'payment', 'amount'], '36015'),
+      inputMismatch,
+    ],
+    [
+      'another output chain',
+      (q) => edit(q, [...order, 'output', 'chainId'], 'tempo'),
+      outputMismatch,
+    ],
+    ['no output', (q) => edit(q, [...order, 'output', 'payments'], []), outputMismatch],
+    [
+      'another recipient',
+      (q) => edit(q, [...order, 'output', 'payments', 0, 'recipient'], other),
+      outputMismatch,
+    ],
+    [
+      'another output currency',
+      (q) => edit(q, [...order, 'output', 'payments', 0, 'currency'], other),
+      outputMismatch,
+    ],
+    [
+      'a short minimum output',
+      (q) => edit(q, [...order, 'output', 'payments', 0, 'minimumAmount'], '9999'),
+      outputMismatch,
+    ],
+    ['an expired order', (q) => edit(q, [...order, 'output', 'deadline'], now), outputMismatch],
+    [
+      'a refund on another chain',
+      (q) => edit(q, [...order, 'inputs', 0, 'refunds', 0, 'chainId'], 'ethereum'),
+      refundMismatch,
+    ],
+    [
+      'a destination-shaped refund on another chain',
+      (q) => edit(q, [...order, 'inputs', 0, 'refunds', 1, 'chainId'], 'ethereum'),
+      refundMismatch,
+    ],
+    [
+      'a source refund to another account',
+      (q) => edit(q, [...order, 'inputs', 0, 'refunds', 0, 'recipient'], other),
+      refundMismatch,
+    ],
+    [
+      'a source refund in another currency',
+      (q) => edit(q, [...order, 'inputs', 0, 'refunds', 0, 'currency'], other),
+      refundMismatch,
+    ],
+    [
+      'a destination refund to another account',
+      (q) => edit(q, [...order, 'inputs', 0, 'refunds', 1, 'recipient'], other),
+      refundMismatch,
+    ],
+    [
+      'a destination refund in another currency',
+      (q) => edit(q, [...order, 'inputs', 0, 'refunds', 1, 'currency'], other),
+      refundMismatch,
+    ],
+    [
+      'an order ID for another order',
+      (q) => edit(q, ['protocol', 'v2', 'orderId'], `0x${'00'.repeat(32)}`),
+      'Relay Protocol order ID does not match its order',
+    ],
+    [
+      'no payment details',
+      (q) => edit(q, ['protocol', 'v2', 'paymentDetails'], undefined),
+      'Relay Protocol order pays an unexpected depository',
+    ],
+    [
+      'another depository',
+      (q) => edit(q, ['protocol', 'v2', 'paymentDetails', 'depository'], other),
+      'Relay Protocol order pays an unexpected depository',
+    ],
+    ['a non-transaction step', (q) => edit(q, ['steps', 0, 'kind'], 'signature'), notSourceTx],
+    ['an item without a transaction', (q) => edit(q, approveTx, undefined), notSourceTx],
+    [
+      'a transaction on another chain',
+      (q) => edit(q, [...approveTx, 'chainId'], base.id),
+      notSourceTx,
+    ],
+    [
+      'a transaction from another account',
+      (q) => edit(q, [...approveTx, 'from'], other),
+      notSourceTx,
+    ],
+    ['a transaction with value', (q) => edit(q, [...depositTx, 'value'], '1'), notSourceTx],
+    [
+      'a transaction without calldata',
+      (q) => edit(q, [...approveTx, 'data'], undefined),
+      notSourceTx,
+    ],
+    [
+      'a transaction without a target',
+      (q) => edit(q, [...depositTx, 'to'], undefined),
+      notSourceTx,
+    ],
+    [
+      'an approval above the input',
+      (q) => edit(q, [...approveTx, 'data'], approval(36_015n)),
+      'Relay Protocol approval is not exactly the quoted input',
+    ],
+    [
+      'an approval to another spender',
+      (q) => edit(q, [...approveTx, 'data'], approval(36_014n, other)),
+      'Relay Protocol approval is not exactly the quoted input',
+    ],
+    [
+      'a deposit to another contract',
+      (q) => edit(q, [...depositTx, 'to'], other),
+      'Relay Protocol deposit does not match the verified order',
+    ],
+    [
+      'a deposit with other calldata',
+      (q) => edit(q, [...depositTx, 'data'], approval(1n)),
+      'Relay Protocol deposit does not match the verified order',
+    ],
+    ['no deposit', (q) => edit(q, ['steps', 1, 'items'], []), steps],
+    ['two deposits', (q) => edit(q, ['steps', 0], q.steps[1]), steps],
+    ['two approvals', (q) => edit(q, ['steps'], [q.steps[0], q.steps[0], q.steps[1]]), steps],
+    ['a deposit before its approval', (q) => edit(q, ['steps'], [q.steps[1], q.steps[0]]), steps],
+  ])('rejects %s', async (_name, change, message) => {
+    const { route, request } = setup({ quote: (request) => change(relayQuote(request)) })
+    await expect(route.quote(request)).rejects.toThrow(error(message))
+  })
+
+  test('keeps the cause of a malformed order', async () => {
+    const { route, request } = setup({
+      quote: (request) => edit(relayQuote(request), order, 'order'),
+    })
+    const failure = await Promise.resolve(route.quote(request)).catch((cause: unknown) => cause)
+    expect((failure as Error).cause).toBeInstanceOf(TypeError)
+  })
+
+  test.each([
+    ['without an approval', (q: RelayApiQuote) => edit(q, ['steps'], [q.steps[1]]), 1],
+    ['with step items omitted', (q: RelayApiQuote) => edit(q, ['steps', 0, 'items'], undefined), 1],
+    [
+      'with a transaction value of zero omitted',
+      (q: RelayApiQuote) => edit(q, [...depositTx, 'value'], undefined),
+      2,
+    ],
+  ])('accepts a deposit %s', async (_name, change, calls) => {
+    const { route, request, source } = setup({ quote: (request) => change(relayQuote(request)) })
+    const quote = await route.quote(request)
+    await route.submit({ quote, request })
+    const [sent] = source.sent
+    expect((Transaction.deserialize(sent as never) as { calls: unknown[] }).calls).toHaveLength(
+      calls,
+    )
+  })
+
+  test('accepts a production Relay quote', async () => {
+    // Captured from api.relay.link: 0.01 Base USDC for Tempo OUSD, both owned by 0x…dEaD.
+    vi.setSystemTime(1_792_500_000_000)
+    const quote = JSON.parse(
+      readFileSync(new URL('../../test/fixtures/relay-quote.json', import.meta.url), 'utf8'),
+    ) as RelayApiQuote
+    const owner = '0x000000000000000000000000000000000000dEaD' as Address
+    const request = relayRequest({
+      from: tempoOusdAccount(owner),
+      to: baseUsdcAccount(owner),
+      deadline: 1_792_500_100,
+    })
+    const source = fakeChain(tempoChain, { account: { ...relayAccount, address: owner } })
+    const route = relayProtocolRoute({
+      clients: { [tempo.id]: source.client },
+      fetch: relayApi({ quote }).fetch,
+    })
+    await expect(route.quote(request)).resolves.toMatchObject({
+      amountIn: 36_014n,
+      maxAmountIn: 36_014n,
+      reference: '0x17925106278411cc08135b1fbfa2c95bb7498aa6cfe02ea6311b23e718c2e373',
+    })
+  })
+})
+
+describe('deposit addresses', () => {
+  const address = '0x00000000000000000000000000000000000000dd' as Address
+  const transfer = (amount: bigint, to = address) =>
+    encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [to, amount] })
+  const notOne = 'Relay Protocol deposit address quote must be one transfer'
+  const mismatch = 'Relay Protocol deposit address transfer does not match the quote'
+  const tx = ['steps', 0, 'items', 0, 'data'] as const
+
+  test('transfers exactly the input to the deposit address, without a chain registry', async () => {
+    const { route, request, source, api } = setup({
+      useDepositAddress: true,
+      quote: (request) => depositAddressQuote(request, address),
+    })
+    const quote = await route.quote(request)
+    await route.submit({ quote, request })
+    const sent = Transaction.deserialize(source.sent[0] as never) as { calls: unknown[] }
+    expect(sent.calls).toEqual([{ to: ousd.toLowerCase(), data: transfer(36_014n) }])
+    expect(api.requests.some((url) => url.endsWith('/chains'))).toBe(false)
+  })
+
+  test.each<[string, (quote: RelayApiQuote) => RelayApiQuote, string]>([
+    ['two steps', (q) => edit(q, ['steps', 1], q.steps[0]), notOne],
+    ['two items', (q) => edit(q, ['steps', 0, 'items', 1], q.steps[0]?.items?.[0]), notOne],
+    ['no items', (q) => edit(q, ['steps', 0, 'items'], undefined), notOne],
+    ['no transaction', (q) => edit(q, tx, undefined), notOne],
+    ['no deposit address', (q) => edit(q, ['steps', 0, 'depositAddress'], undefined), notOne],
+    ['an invalid deposit address', (q) => edit(q, ['steps', 0, 'depositAddress'], '0x01'), notOne],
+    ['another chain', (q) => edit(q, [...tx, 'chainId'], base.id), mismatch],
+    ['another sender', (q) => edit(q, [...tx, 'from'], other), mismatch],
+    ['another token', (q) => edit(q, [...tx, 'to'], other), mismatch],
+    ['value', (q) => edit(q, [...tx, 'value'], '1'), mismatch],
+    ['another amount', (q) => edit(q, [...tx, 'data'], transfer(36_015n)), mismatch],
+    ['another recipient', (q) => edit(q, [...tx, 'data'], transfer(36_014n, other)), mismatch],
+  ])('rejects %s', async (_name, change, message) => {
+    const { route, request } = setup({
+      useDepositAddress: true,
+      quote: (request) => change(depositAddressQuote(request, address)),
+    })
+    await expect(route.quote(request)).rejects.toThrow(error(message))
+  })
+
+  test('accepts an omitted zero value', async () => {
+    const { route, request } = setup({
+      useDepositAddress: true,
+      quote: (request) => edit(depositAddressQuote(request, address), [...tx, 'value'], undefined),
+    })
+    await expect(route.quote(request)).resolves.toMatchObject({ maxAmountIn: 36_014n })
+  })
+})
+
+describe('submit', () => {
+  async function quoted(options: Parameters<typeof setup>[0] = {}) {
+    const context = setup(options)
+    const quote = (await context.route.quote(context.request)) as BoundedCrossChainQuote
+    return { ...context, quote }
+  }
+
+  test('signs one expiring Tempo transaction paying fees in the declared token', async () => {
+    const { route, request, quote, source } = await quoted()
+    await expect(route.submit({ quote, request })).resolves.toEqual({ reference: requestId })
+    expect(source.sent).toHaveLength(1)
+    expect(
+      source.calls.filter(({ method }) => method === 'eth_getTransactionReceipt'),
+    ).toMatchObject([{ params: [`0x${'1'.padStart(64, '0')}`] }])
+    const sent = Transaction.deserialize(source.sent[0] as never) as Record<string, unknown>
+    expect(sent).toMatchObject({
+      feeToken: ousd.toLowerCase(),
+      gas: 50_000n,
+      maxFeePerGas: 2_200_000_000n,
+      validBefore: now + 25,
+      calls: [{ to: ousd.toLowerCase() }, { to: depository }],
+    })
+  })
+
+  test('signs each call in order on other chains, within one gas budget', async () => {
+    const request = relayRequest({
+      from: baseUsdcAccount(relayAccount.address),
+      to: tempoOusdAccount(relayAccount.address),
+    })
+    const { route, quote, source } = await quoted({ request })
+    await route.submit({ quote, request })
+    expect(source.sent.map((raw) => parseTransaction(raw).to)).toEqual([
+      request.from.asset.toLowerCase(),
+      depository,
+    ])
+    // The budget is spent per transaction: one more gas unit than it covers fails the second.
+    const budget = quote.fees[0]?.amount as bigint
+    source.state.gas = budget / 2n / 2_200_000_000n + 1n
+    source.sent.length = 0
+    await expect(route.submit({ quote, request })).rejects.toThrow(
+      error('Relay Protocol gas exceeds the quoted fee'),
+    )
+    expect(source.sent).toHaveLength(1)
+  })
+
+  test.each([
+    [
+      'gas above the declared fee',
+      (q: BoundedCrossChainQuote) => ({ ...q, fees: [{ ...q.fees[0], amount: 109n }] }),
+    ],
+    ['no gas fee', (q: BoundedCrossChainQuote) => ({ ...q, fees: [] })],
+    [
+      'a provider fee only',
+      (q: BoundedCrossChainQuote) => ({ ...q, fees: [{ ...q.fees[0], kind: 'provider' }] }),
+    ],
+    [
+      'a fee on another network',
+      (q: BoundedCrossChainQuote) => ({ ...q, fees: [{ ...q.fees[0], network: 'eip155:1' }] }),
+    ],
+    [
+      'a fee in another asset',
+      (q: BoundedCrossChainQuote) => ({ ...q, fees: [{ ...q.fees[0], asset: other }] }),
+    ],
+  ])('refuses to sign with %s', async (_name, change) => {
+    const { route, request, quote, source } = await quoted()
+    await expect(
+      route.submit({ quote: change(quote) as BoundedCrossChainQuote, request }),
+    ).rejects.toThrow(error('Relay Protocol gas exceeds the quoted fee'))
+    expect(source.sent).toHaveLength(0)
+  })
+
+  test.each([
+    ['without an account', undefined],
+    ['as another account', { ...relayAccount, address: other }],
+  ])('refuses a source client %s', async (_name, sourceAccount) => {
+    const { request, quote } = await quoted()
+    const signer = setup({ sourceAccount: sourceAccount as typeof relayAccount })
+    await expect(signer.route.submit({ quote, request })).rejects.toThrow(
+      new InvalidConfigurationError(
+        'Relay Protocol source client must sign as the funding account',
+      ),
+    )
+    expect(signer.source.sent).toHaveLength(0)
+  })
+
+  test('signs when the prepared cost equals the declared fee', async () => {
+    const { route, request, quote } = await quoted()
+    // 50,000 gas at 2.2 gwei-equivalent costs 110 fee-token units.
+    const exact = { ...quote, fees: [{ ...quote.fees[0], amount: 110n }] } as BoundedCrossChainQuote
+    await expect(route.submit({ quote: exact, request })).resolves.toEqual({ reference: requestId })
+  })
+
+  test('sums every matching gas fee into the budget', async () => {
+    const { route, request, quote } = await quoted()
+    const fee = quote.fees[0] as BoundedCrossChainQuote['fees'][number]
+    const split = {
+      ...quote,
+      fees: [
+        { ...fee, amount: 55n },
+        { ...fee, asset: fee.asset.toUpperCase().replace('0X', '0x'), amount: 55n },
+      ],
+    } as BoundedCrossChainQuote
+    await expect(route.submit({ quote: split, request })).resolves.toEqual({ reference: requestId })
+  })
+
+  test('refuses a prepared transaction without a gas limit', async () => {
+    const { route, request, quote, source } = await quoted()
+    source.state.gas = 0n
+    await expect(route.submit({ quote, request })).rejects.toThrow(
+      error('Relay Protocol gas exceeds the quoted fee'),
+    )
+  })
+
+  test('refuses a prepared transaction without a fee cap', async () => {
+    const request = relayRequest({
+      from: baseUsdcAccount(relayAccount.address),
+      to: tempoOusdAccount(relayAccount.address),
+    })
+    const { route, quote, source } = await quoted({ request })
+    source.state.legacy = true
+    await expect(route.submit({ quote, request })).rejects.toThrow(
+      error('Relay Protocol gas exceeds the quoted fee'),
+    )
+    expect(source.sent).toHaveLength(0)
+  })
+
+  test('refuses to sign after cancellation', async () => {
+    const { route, request, quote, source } = await quoted()
+    const controller = new AbortController()
+    const signal = controller.signal
+    source.state.priorityFee = 1_000_000_000n
+    const submitting = route.submit({ quote, request: { ...request, signal } })
+    controller.abort(new Error('stop'))
+    await expect(submitting).rejects.toThrow('stop')
+    expect(source.sent).toHaveLength(0)
+  })
+
+  test('refuses to sign an expired quote', async () => {
+    const { route, request, quote, source } = await quoted()
+    vi.setSystemTime((now + 25) * 1_000)
+    await expect(route.submit({ quote, request })).rejects.toThrow(
+      error('Relay Protocol quote expired before signing'),
+    )
+    expect(source.sent).toHaveLength(0)
+  })
+
+  test('fails when a source transaction reverts', async () => {
+    const { route, request, quote, source } = await quoted()
+    source.state.receiptStatus = 'reverted'
+    await expect(route.submit({ quote, request })).rejects.toThrow(
+      error('Relay Protocol source transaction reverted'),
+    )
+  })
+})
+
+describe('status', () => {
+  const operation = (reference?: string): CrossChainOperation<BoundedCrossChainQuote> => {
+    const { signal: _signal, ...request } = relayRequest()
+    return {
+      id: 'operation',
+      route: 'relay-protocol',
+      requirementKey: 'key',
+      request,
+      quote: {
+        amountIn: 1n,
+        amountOut: 1n,
+        minAmountOut: 1n,
+        maxAmountIn: 1n,
+        expiresAt: now + 25,
+        fees: [],
+        reference: 'quote/request',
+      },
+      ...(reference === undefined ? {} : { reference }),
+    }
+  }
+  const context = { signal: new AbortController().signal }
+  function check(status: unknown, options: { client?: boolean; httpStatus?: number } = {}) {
+    const destination = fakeChain(base)
+    const api = relayApi({ status, httpStatus: { status: options.httpStatus ?? 200 } })
+    const viem = {
+      clients: options.client === false ? {} : { [base.id]: destination.client },
+      fetch: api.fetch,
+      url: 'https://relay.test',
+    }
+    return { destination, api, viem }
+  }
+
+  test.each([
+    ['refund', 'refunded'],
+    ['failure', 'actionRequired'],
+    ['waiting', 'pending'],
+    ['depositing', 'pending'],
+    ['pending', 'pending'],
+    ['submitted', 'pending'],
+    ['delayed', 'pending'],
+  ])('maps Relay %s to %s', async (relay, expected) => {
+    const { viem } = check({ status: relay })
+    await expect(viemStatus(viem, operation(), context)).resolves.toEqual({ status: expected })
+  })
+
+  test('polls by the saved reference, or else the quoted request ID', async () => {
+    const { viem, api } = check({ status: 'waiting' })
+    await viemStatus(viem, operation(), context)
+    await viemStatus(viem, operation('saved'), context)
+    expect(api.requests).toEqual([
+      'https://relay.test/intents/status/v3?requestId=quote%2Frequest',
+      'https://relay.test/intents/status/v3?requestId=saved',
+    ])
+  })
+
+  test('completes once every destination receipt succeeded', async () => {
+    const { viem, destination } = check({ status: 'success', txHashes: [fillHash, fillHash] })
+    await expect(viemStatus(viem, operation(), context)).resolves.toEqual({ status: 'completed' })
+    expect(
+      destination.calls.filter(({ method }) => method === 'eth_getTransactionReceipt'),
+    ).toHaveLength(2)
+  })
+
+  test('completes on Relay success alone without a destination client', async () => {
+    const { viem } = check({ status: 'success', txHashes: [fillHash] }, { client: false })
+    await expect(viemStatus(viem, operation(), context)).resolves.toEqual({ status: 'completed' })
+  })
+
+  test('stays pending until the destination receipt is visible', async () => {
+    const { viem, destination } = check({ status: 'success', txHashes: [fillHash] })
+    destination.state.missingReceipts.add(fillHash)
+    await expect(viemStatus(viem, operation(), context)).resolves.toEqual({ status: 'pending' })
+  })
+
+  test('requires action when a destination transaction reverted', async () => {
+    const { viem, destination } = check({ status: 'success', txHashes: [fillHash] })
+    destination.state.receiptStatus = 'reverted'
+    await expect(viemStatus(viem, operation(), context)).resolves.toEqual({
+      status: 'actionRequired',
+    })
+  })
+
+  test('rethrows other receipt failures', async () => {
+    const { viem } = check({ status: 'success', txHashes: [fillHash] })
+    const failing = { ...viem, clients: { [base.id]: fakeChain(tempoChain).client } }
+    const client = failing.clients[base.id] as unknown as { request(): Promise<unknown> }
+    vi.spyOn(client, 'request').mockRejectedValue(new Error('rpc down'))
+    await expect(viemStatus(failing, operation(), context)).rejects.toThrow('rpc down')
+  })
+
+  test.each([
+    ['an unknown status', { status: 'lost' }, 'Relay Protocol reported an unknown status'],
+    ['a non-object body', 'success', 'Relay Protocol reported an unknown status'],
+    [
+      'success without hashes',
+      { status: 'success' },
+      'Relay Protocol success has no destination transaction',
+    ],
+    [
+      'success with no hashes',
+      { status: 'success', txHashes: [] },
+      'Relay Protocol success has no destination transaction',
+    ],
+    [
+      'success with a malformed hash',
+      { status: 'success', txHashes: [fillHash, '0x01'] },
+      'Relay Protocol success has no destination transaction',
+    ],
+    [
+      'success with a hash list',
+      { status: 'success', txHashes: [[fillHash]] },
+      'Relay Protocol success has no destination transaction',
+    ],
+    [
+      'success with a prefixed hash',
+      { status: 'success', txHashes: [`x${fillHash}`] },
+      'Relay Protocol success has no destination transaction',
+    ],
+    [
+      'success with a suffixed hash',
+      { status: 'success', txHashes: [`${fillHash}0`] },
+      'Relay Protocol success has no destination transaction',
+    ],
+    [
+      'success with a non-string hash',
+      { status: 'success', txHashes: [1] },
+      'Relay Protocol success has no destination transaction',
+    ],
+  ])('rejects %s', async (_name, body, message) => {
+    const { viem } = check(body)
+    await expect(viemStatus(viem, operation(), context)).rejects.toThrow(error(message))
+  })
+
+  test('rejects a failed status request', async () => {
+    const { viem } = check({}, { httpStatus: 502 })
+    await expect(viemStatus(viem, operation(), context)).rejects.toThrow(
+      error('Relay Protocol status request failed with HTTP 502'),
+    )
+  })
+})
+
+describe('balance', () => {
+  test('reads a token balance with the account chain client', async () => {
+    const chain = fakeChain(base)
+    chain.state.balance = 7n
+    const account = baseUsdcAccount(relayAccount.address)
+    await expect(viemBalance({ [base.id]: chain.client }, account)).resolves.toBe(7n)
+    expect(chain.calls.find(({ method }) => method === 'eth_call')?.params).toMatchObject([
+      { to: account.asset },
+      'latest',
+    ])
+  })
+
+  test('reads a native balance for the zero address', async () => {
+    const chain = fakeChain(base)
+    chain.state.nativeBalance = 9n
+    const account = { ...baseUsdcAccount(relayAccount.address), asset: zeroAddress }
+    await expect(viemBalance({ [base.id]: chain.client }, account)).resolves.toBe(9n)
+    expect(chain.calls.find(({ method }) => method === 'eth_getBalance')?.params).toEqual([
+      relayAccount.address,
+      'latest',
+    ])
+  })
+
+  test('requires a client for the account chain', () => {
+    expect(() => viemBalance({}, baseUsdcAccount(relayAccount.address))).toThrow(
+      new InvalidConfigurationError('No Viem client configured for chain 8453'),
+    )
+  })
+})
+
+describe('with CrossChainFunder', () => {
+  test('funds from a Tempo client to a Base client with no other configuration', async () => {
+    const { route, source, destination, api } = setup()
+    api.options.status = { status: 'success', txHashes: [fillHash] }
+    const funder = crossChainFunder({
+      from: tempoOusdAccount(relayAccount.address),
+      to: baseUsdcAccount(relayAccount.address),
+      routes: [route],
+      operations: memoryStore(),
+      pollIntervalMs: 1,
+    })
+    // Delivery lands when the source transaction is broadcast.
+    const client = source.client as unknown as {
+      request(args: { method: string }): Promise<unknown>
+    }
+    const send = client.request
+    vi.spyOn(client, 'request').mockImplementation(async (args) => {
+      if (args.method === 'eth_sendRawTransaction') destination.state.balance = 10_000n
+      return send(args)
+    })
+    await expect(
+      funder.ensureBalance({ minimum: 10_000n, target: 10_000n, operationId: 'top-up' }),
+    ).resolves.toMatchObject({
+      status: 'acquired',
+      route: 'relay-protocol',
+      reference: requestId,
+      input: { quotedAmount: 36_014n },
+    })
+    expect(source.sent).toHaveLength(1)
+  })
+})
