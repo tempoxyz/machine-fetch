@@ -1126,6 +1126,13 @@ describe('explicit balance replenishment', () => {
       }),
     ),
     {
+      name: 'the removed nested policy option',
+      options: { policy: { maxSlippageBps: 0 } } as Partial<EnsureBalanceOptions>,
+      error: new InvalidConfigurationError(
+        'The policy option was removed; pass maxPayment and the other policy fields directly',
+      ),
+    },
+    {
       name: 'an invalid funding policy',
       options: { deadlineSeconds: 0 },
       error: new InvalidConfigurationError('deadlineSeconds must be an integer from 1 to 86400'),

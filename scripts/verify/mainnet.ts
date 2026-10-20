@@ -76,10 +76,11 @@ const quoteValiditySeconds = 25 // Tempo source-transaction and accepted-quote e
 const receiptTimeoutMs = 60_000
 const logPageBlocks = 500n // Base's public RPC limits eth_getLogs to 500 blocks per request.
 const quoteAmounts = ['10000', '50000'] // Exact outputs allowed for read-only quote cases.
+// Funding limits for payments and top-ups; maxPayment applies only to payments.
+const fundingLimits = { maxSlippageBps: 50, deadlineSeconds: 120 }
 const policy = {
   maxPayment: [{ network: 'eip155:8453', asset: baseUsdc, amount: paymentAmount }],
-  maxSlippageBps: 50,
-  deadlineSeconds: 120,
+  ...fundingLimits,
 }
 
 const bytes32 = /^0x[0-9a-fA-F]{64}$/
@@ -693,7 +694,7 @@ export async function verify() {
           minimum: snapshot.target,
           target: snapshot.target,
           operationId: activeCase,
-          ...policy,
+          ...fundingLimits,
           sameCurrencyOnly: from.currency === to.currency,
         })
         phase = 'verify-topup-balance'
@@ -769,7 +770,7 @@ export async function verify() {
         const events: string[] = []
         const options = {
           funders: [funder],
-          policy,
+          ...policy,
           onPaymentRequired: () => void events.push('payment.challenge'),
           onFundingComplete: () => void events.push('funding.complete'),
           onPaymentReady: () => void events.push('payment.ready'),
@@ -960,8 +961,8 @@ export async function verify() {
               from: asset(quote.from),
               to: asset(quote.to),
               amountOut: BigInt(quote.amount),
-              deadline: Math.floor(Date.now() / 1000) + policy.deadlineSeconds,
-              maxSlippageBps: policy.maxSlippageBps,
+              deadline: Math.floor(Date.now() / 1000) + fundingLimits.deadlineSeconds,
+              maxSlippageBps: fundingLimits.maxSlippageBps,
               signal: AbortSignal.timeout(20_000),
             })
           } catch (error) {
