@@ -1,6 +1,7 @@
 import fc from 'fast-check'
 import type { Address } from 'viem'
 import { afterEach, describe, expect, test, vi } from 'vitest'
+import { baseUsdcAccount, tempoOusdAccount } from '../../test/fixtures/accounts.js'
 import { fundingState } from '../../test/fixtures/cross-chain.js'
 import { FundingError, InvalidConfigurationError, NoRouteError } from '../core/errors.js'
 import { resolvePolicy } from '../core/policy.js'
@@ -17,8 +18,7 @@ import type {
 } from '../interfaces/cross-chain.js'
 import type { FundContext } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
-import type { PaymentPolicy, ResolvedPaymentPolicy } from '../interfaces/policy.js'
-import { baseUsdcAccount, tempoOusdAccount } from '../presets.js'
+import type { ResolvedPaymentPolicy } from '../interfaces/policy.js'
 import { crossChainFunder } from './cross-chain.js'
 
 const signal = new AbortController().signal
@@ -1042,17 +1042,13 @@ describe('explicit balance replenishment', () => {
     await rejectsExactly(
       f.funder.ensureBalance(
         topUp({
-          policy: {
-            maxFundingSpend: [{ network: from.network, asset: from.asset, amount: 100n }],
-          },
+          maxFundingSpend: [{ network: from.network, asset: from.asset, amount: 100n }],
         }),
       ),
       noRoute,
     )
-    await rejectsExactly(f.funder.ensureBalance(topUp({ policy: { maxSlippageBps: 0 } })), noRoute)
-    await expect(
-      f.funder.ensureBalance(topUp({ policy: { maxSlippageBps: 100 } })),
-    ).resolves.toMatchObject({
+    await rejectsExactly(f.funder.ensureBalance(topUp({ maxSlippageBps: 0 })), noRoute)
+    await expect(f.funder.ensureBalance(topUp({ maxSlippageBps: 100 }))).resolves.toMatchObject({
       status: 'acquired',
     })
     expect(f.quote.mock.calls.map(([request]) => request.maxSlippageBps)).toEqual([100, 0, 100])
@@ -1075,15 +1071,15 @@ describe('explicit balance replenishment', () => {
       error: configuration('Cross-chain operation ID must be a non-empty string'),
     })),
     ...[{ maxPayment: { amount: '1', currency: 'USD' } }, { maxPayment: undefined }].map(
-      (policy, index) => ({
+      (ceiling, index) => ({
         name: `payment ceiling ${index}`,
-        options: { policy: policy as PaymentPolicy },
-        error: new InvalidConfigurationError('ensureBalance policy cannot include maxPayment'),
+        options: ceiling as Partial<EnsureBalanceOptions>,
+        error: new InvalidConfigurationError('ensureBalance cannot include maxPayment'),
       }),
     ),
     {
       name: 'an invalid funding policy',
-      options: { policy: { deadlineSeconds: 0 } },
+      options: { deadlineSeconds: 0 },
       error: new InvalidConfigurationError('deadlineSeconds must be an integer from 1 to 86400'),
     },
   ])('rejects $name before any funding work', async ({ options, error }) => {

@@ -97,7 +97,6 @@ machine-fetch/evm                  Evm, EvmFunder, EvmRoute: Viem tokens and exa
 machine-fetch/cross-chain          CrossChain, CrossChainFunder: exact-output relay orchestration
 machine-fetch/relay                RelayProtocolRoute: Relay Protocol route
 machine-fetch/privy                PrivyRoute: Privy wallet-action swap and relay routes
-machine-fetch/presets              Presets: canonical funding-account and token metadata
 machine-fetch/stores/*             MemoryStore, LocalStorageStore, FileStore operation stores
 ```
 
@@ -130,16 +129,18 @@ entry point; see [Mppx](#mppx). `MachineFetch.from(client, options?)` wraps any 
 such as an existing Mppx client (`MppxFetch.client`), an official x402 client (`X402Fetch.client`),
 or a custom one. Both return the same paid Fetch function and run the same pipeline.
 
-The returned function follows the Fetch call shape; each call is one payment operation.
-`withOperation(operationId)` returns a Fetch function whose calls use a caller-chosen operation
-ID. `raw` exposes the unwrapped Fetch implementation and bypasses all payment handling and policy.
+The returned function follows the Fetch call shape; each call is one payment operation. Its init
+accepts every `RequestInit` field plus `operationId`, the caller-chosen operation ID, the way Mppx
+adds `context`; `operationId` is removed before the init reaches the payment client. `raw` exposes
+the unwrapped Fetch implementation and bypasses all payment handling and policy.
 
-Policy is resolved and validated once, when the wrapper is created and before the payment client is
-bound. Invalid policy throws.
+Policy fields (`maxPayment`, `maxFundingSpend`, `sameCurrencyOnly`, `maxSlippageBps`,
+`deadlineSeconds`) sit directly in the options, beside `funders` and `payer`. Policy is resolved and
+validated once, when the wrapper is created and before the payment client is bound. Invalid policy
+throws.
 
-`dispose()` marks the wrapper disposed, then releases adapter state. Every later call, including
-calls through a function previously returned by `withOperation`, rejects with `DISPOSED` without
-reaching the payment client. `raw` is unaffected. Dispose only after pending requests finish.
+`dispose()` marks the wrapper disposed, then releases adapter state. Every later call rejects with
+`MachineFetch.DisposedError` before validating its init or reaching the payment client. `raw` is unaffected. Dispose only after pending requests finish.
 
 ### Payment operations
 
@@ -147,16 +148,16 @@ Each Fetch call creates one frozen `Payment.Context` and passes it to the paymen
 object reaches every `beforePayment` call made for the request; funders receive its fields plus the
 resolved policy as `Funder.Context`, and every lifecycle event carries its `operationId`.
 
-- `operationId` is a random UUID per call. `withOperation(id)` uses `id` unchanged for every call
-  through the returned function. `id` must be a string containing a non-whitespace character;
-  otherwise `withOperation` throws `Errors.InvalidConfigurationError`.
+- `operationId` is `init.operationId` unchanged when one is given, otherwise a random UUID per call.
+  A given ID must be a string containing a non-whitespace character; otherwise the call rejects with
+  `Errors.InvalidConfigurationError` before reaching the payment client.
 - `signal` is `init.signal` when one is given. An explicit `init.signal: null` opts out and yields a
   signal that never aborts, even when a `Request` input carries its own. Otherwise it is the
   `Request` input's signal, or a signal that never aborts.
 - `payer` is optional: the account that will sign the payment credential. `MachineFetch.create`,
   `MachineFetch.from`, and the adapter wrappers take it as the `payer` option and put it in every request's context;
   `Payment.fund` and `MppxFetch.extension` also accept it per call. Each rejects an empty, blank, or
-  non-string value with `INVALID_CONFIGURATION`, the wrappers and `MppxFetch.extension` when they are
+  non-string value with `Errors.InvalidConfigurationError`, the wrappers and `MppxFetch.extension` when they are
   created. `MppxFetch.extension` rejects a per-call payer that is not its configured payer.
 
 Funders that deliver funds to an account must not deliver them to an account that will not pay.
@@ -166,8 +167,8 @@ before reading balances, quoting, or claiming an operation.
 
 Funders that perform durable or idempotent work key it on the operation ID: `CrossChainFunder.create` uses it
 as the operation ID, and Privy routes use it as the provider idempotency key. To recover funding
-interrupted by a crash, persist an ID before the call and retry the same request through
-`withOperation(id)`; the funder then reconciles the earlier work instead of funding again. One
+interrupted by a crash, persist an ID before the call and retry the same request with
+`{ operationId: id }`; the funder then reconciles the earlier work instead of funding again. One
 operation funds one payment: never reuse an operation ID for a different payment.
 
 ### `Payment.Requirement`
@@ -221,7 +222,7 @@ responsible for every `currency` and `decimals` it returns: a currency `maxPayme
 built-in EVM, Tempo, and cross-chain funders take them from configured token metadata. It must
 preserve the selected payment's protocol, method, intent, network, asset, amount, recipient,
 resource, and any existing currency and decimals; machine-fetch rejects any change with
-`INVALID_CONFIGURATION`, so a challenge that misstates a known token's metadata fails closed.
+`Errors.InvalidConfigurationError`, so a challenge that misstates a known token's metadata fails closed.
 `prepare` may confirm an existing balance, acquire a shortfall, or provide credential context.
 
 No funder is required. Without a match, policy still runs and the payment client proceeds with its
@@ -230,10 +231,11 @@ normal credential flow.
 ### `Payment.Plan`
 
 `Payment.plan` resolves funders, selects at most one, validates the normalized requirement, and
-applies policy without moving funds. Partial policy values receive the standard defaults.
+applies policy without moving funds. Its options take `funders` and the same flat policy fields as
+`MachineFetch.create`; omitted policy fields receive the standard defaults.
 `Payment.fund(plan, context?)` performs the selected plan's funding work under `context.operationId`
 (default: a random UUID) and `context.signal` (default: never aborts). A supplied operation ID follows
-the same rule as `withOperation`. A plan without `funder` proceeds directly.
+the same rule as a request's `operationId`. A plan without `funder` proceeds directly.
 
 Plans are frozen and opaque. `Payment.fund` accepts only objects returned by `Payment.plan`; copies,
 spreads, objects inheriting from a plan, and hand-built plans are rejected with
@@ -289,8 +291,10 @@ callback can neither delay nor change payment control flow.
 
 ## Policy
 
-Policy is resolved once, when the wrapper or plan is created, into a frozen snapshot with defaults
-applied. Any invalid value throws `Errors.InvalidConfigurationError`.
+Policy fields are flat options of every wrapper, `Payment.plan`, and `MppxFetch.extension`. Policy is
+resolved once, when the wrapper or plan is created, into a frozen snapshot with defaults applied,
+which funders receive as `Funder.Context['policy']`. Any invalid value throws
+`Errors.InvalidConfigurationError`.
 
 | Field | Accepted values | Default |
 | --- | --- | --- |
@@ -310,17 +314,17 @@ entries for the same asset on the same network are rejected. A bare bigint `maxP
   Challenge-supplied `currency` and `decimals` are untrusted: a server claiming 18 decimals for a
   6-decimal token could otherwise pass a large payment under a currency cap. When no funder
   matches, or the matching funder has no `resolve`, the payment is rejected with
-  `INVALID_PAYMENT`. The resolved `currency` must match case-insensitively and `decimals` must be
-  known, otherwise `INVALID_PAYMENT`; a ceiling with more fractional digits than the payment's
-  `decimals` is also `INVALID_PAYMENT`.
+  `Policy.InvalidPaymentError`. The resolved `currency` must match case-insensitively and `decimals` must be
+  known, otherwise `Policy.InvalidPaymentError`; a ceiling with more fractional digits than the payment's
+  `decimals` is also `Policy.InvalidPaymentError`.
 - An asset list needs no metadata and applies to every payment, so it is the cap to use when no
   funder resolves the payment, such as direct Mppx or Stripe payments. It applies the entry for the
-  payment's network and asset. A payment in an unlisted asset is rejected with `LIMIT_EXCEEDED`;
+  payment's network and asset. A payment in an unlisted asset is rejected with `Policy.LimitExceededError`;
   an empty list therefore rejects every payment.
-- A payment above its ceiling is rejected with `LIMIT_EXCEEDED`.
+- A payment above its ceiling is rejected with `Policy.LimitExceededError`.
 
 Every payment, with or without a ceiling, must have a non-negative `amount` and, when present,
-`decimals` that is an integer from 0 to 255; otherwise it is rejected with `INVALID_PAYMENT`.
+`decimals` that is an integer from 0 to 255; otherwise it is rejected with `Policy.InvalidPaymentError`.
 
 `maxFundingSpend`, `sameCurrencyOnly`, `maxSlippageBps`, and `deadlineSeconds` are funding controls
 passed to funders. The included EVM funder enforces the last three; custom funders are responsible
@@ -335,7 +339,7 @@ for the controls they receive. `Policy.Funding` is the same set without `maxPaym
   Protocol) must be canonical non-negative decimal integer strings: `0`, or a nonzero digit
   followed by digits. Signs, leading zeros, whitespace, exponents, fractions, and hex are rejected,
   so one amount has exactly one spelling. Adapters reject a violating challenge with
-  `INVALID_PAYMENT`.
+  `Policy.InvalidPaymentError`.
 
 ## Errors
 
@@ -353,10 +357,10 @@ MachineFetchError
 └── OperationStoreError
 ```
 
-Every failure has its own class, a fixed `name`, and a stable `code`. Branch on the class, `name`,
-or `code`; messages are for people and may change. `Errors.ErrorType` is the union of every
-class narrowed by `name`. Minor releases may add codes, classes, and event types; consumers must
-tolerate unknown values.
+Every failure has its own class and a fixed, namespaced `name`, as in viem and ox; there are no
+error codes. Branch with `instanceof` or on `name`; messages are for people and may change.
+`Errors.ErrorType` is the union of every class narrowed by `name`. Minor releases may add classes
+and event types; consumers must tolerate unknown values.
 
 Errors follow the wevm convention. `shortMessage` is the one-line summary. `message` renders it,
 then any `metaMessages` context lines, a `hint` with the next step, a `Docs:` link to the error
@@ -365,20 +369,20 @@ message is never copied into `message`, so upstream data does not leak into logs
 `walk()` returns the deepest error in the `cause` chain, and `walk(match)` the first error, starting
 with the error itself, that `match` accepts.
 
-| Code | Class | Raised when |
-| --- | --- | --- |
-| `DISPOSED` | `MachineFetch.DisposedError` | A disposed wrapper or x402 binding is called. |
-| `INVALID_CONFIGURATION` | `Errors.InvalidConfigurationError` | Policy, funder, route, store, or adapter options are invalid, or an API is misused, such as an empty operation ID, a forged plan, or a second x402 binding. |
-| `INVALID_PAYMENT` | `Policy.InvalidPaymentError` | A challenge is malformed (amount, network, chain ID, or decimals), or a currency `maxPayment` lacks matching metadata from a resolving funder. |
-| `LIMIT_EXCEEDED` | `Policy.LimitExceededError` | The payment exceeds `maxPayment`, or its asset has no `maxPayment` entry. Funding over `maxFundingSpend` makes quotes ineligible and raises `NO_ROUTE` instead. |
-| `FUNDING_FAILED` | `Funder.FundingError` | Funding failed before any funds could have moved. |
-| `NO_ROUTE` | `Funder.NoRouteError` | No trusted route can acquire the payment asset; `cause` preserves one quote failure or aggregates several. |
-| `INSUFFICIENT_FUNDS` | `Funder.InsufficientFundsError` | `EvmFunder.create` finds no configured input with spendable balance. Cross-chain funders do not read the source balance; a route that cannot fund fails its quote. |
-| `RECOVERY_REQUIRED` | `Funder.FundingRecoveryError` | Funds may have moved; reconcile `operationId` before retrying. |
-| `STORE_FAILED` | `Errors.OperationStoreError` | A store could not be created, or a read or write failed, such as a corrupt record, a conflicting reference, or an I/O or quota error; `cause` is the original error. |
+| Class | Raised when |
+| --- | --- |
+| `MachineFetch.DisposedError` | A disposed wrapper or x402 binding is called. |
+| `Errors.InvalidConfigurationError` | Policy, funder, route, store, or adapter options are invalid, or an API is misused, such as an empty operation ID, a forged plan, or a second x402 binding. |
+| `Policy.InvalidPaymentError` | A challenge is malformed (amount, network, chain ID, or decimals), or a currency `maxPayment` lacks matching metadata from a resolving funder. |
+| `Policy.LimitExceededError` | The payment exceeds `maxPayment`, or its asset has no `maxPayment` entry. Funding over `maxFundingSpend` makes quotes ineligible and raises `Funder.NoRouteError` instead. |
+| `Funder.FundingError` | Funding failed before any funds could have moved. |
+| `Funder.NoRouteError` | No trusted route can acquire the payment asset; `cause` preserves one quote failure or aggregates several. |
+| `Funder.InsufficientFundsError` | `EvmFunder.create` finds no configured input with spendable balance. Cross-chain funders do not read the source balance; a route that cannot fund fails its quote. |
+| `Funder.FundingRecoveryError` | Funds may have moved; reconcile `operationId` before retrying. |
+| `Errors.OperationStoreError` | A store could not be created, or a read or write failed, such as a corrupt record, a conflicting reference, or an I/O or quota error; `cause` is the original error. |
 
-Policy errors occur before any funds move. A `Funder.FundingError` without an explicit code is
-`FUNDING_FAILED`. Funders and routes must raise `Funder.FundingRecoveryError` whenever funds may have
+Policy errors occur before any funds move. Custom funders throw `Funder.FundingError` directly, with
+an optional `hint`, when funding failed before any funds could have moved. Funders and routes must raise `Funder.FundingRecoveryError` whenever funds may have
 moved. Its `operationId` names the ambiguous operation: the operation ID for payment funding, or the
 explicit ID of a balance replenishment. Its `reference` carries the provider reference of a
 submitted operation when one is known, such as a Privy wallet-action ID.
@@ -411,19 +415,20 @@ the extension immediately before credential creation. Each payment is its own op
 host's operation ID and signal when it supplies them, otherwise a random ID and a signal that never
 aborts. The Mppx CLI supplies neither, so CLI-driven funding cannot resume after a crash. Hosts
 that supply an operation ID must persist it before preparation and use one ID per payment;
-preparation then reconciles funding interrupted by a crash, exactly as `withOperation` does. The
+preparation then reconciles funding interrupted by a crash, exactly as a request's `operationId`
+does. The
 result also carries the funder's funding receipt, when it reported one. Extensions run only when
 explicitly listed in `mppx.config.ts`; `machine-fetch` does not install a separate CLI. Rejection aborts signing. When
 both Mppx and a funder provide object credential contexts, they are shallow-merged with funder
 fields taking precedence. `compose(current, prepared)` defines the combination for non-object
 contexts or custom merge semantics; without it, non-object contexts are rejected with
-`INVALID_CONFIGURATION`.
+`Errors.InvalidConfigurationError`.
 
 Native MPP request bodies are method-defined. The adapter normalizes their common amount, asset,
 network, recipient, currency, and decimal fields. The amount must follow the atomic grammar, chain
 IDs must be positive safe integers, every network a challenge names must agree, and EVM networks
 must be canonical. Mppx x402 challenges are parsed through Mppx's public x402 schema. A challenge
-that fails any of these checks, or names no asset, is rejected with `INVALID_PAYMENT`.
+that fails any of these checks, or names no asset, is rejected with `Policy.InvalidPaymentError`.
 
 ### Official x402 client
 
@@ -436,10 +441,10 @@ active. The adapter runs preparation through the client's pre-credential hook an
 Fetch wrapper for challenge and retry behavior. Credential construction is fully owned by the
 registered x402 scheme, so x402 funders cannot provide credential context: TypeScript rejects a
 funder that returns one, and a preparation that returns context anyway is rejected with
-`INVALID_CONFIGURATION`.
+`Errors.InvalidConfigurationError`.
 
 One active binding is allowed per x402 client; a second `bind` throws `Errors.InvalidConfigurationError`. `dispose()` releases the binding: afterwards its `fetch` rejects with
-`DISPOSED` before any upstream call, and the client may be bound again.
+`MachineFetch.DisposedError` before any upstream call, and the client may be bound again.
 
 The upstream hook has no request context. The adapter serializes credential creation per client and
 hands the hook the whole payment context of the request that started it; HTTP requests remain
@@ -448,7 +453,7 @@ through its `fetch`, such as direct use of a bound client or a request whose bin
 replaced, is rejected rather than allowed to skip policy. A request never runs under another
 binding's hook. Only x402 version 2 challenges are supported, amounts must follow the atomic
 grammar, and EVM networks must be canonical; otherwise the challenge is rejected with
-`INVALID_PAYMENT`.
+`Policy.InvalidPaymentError`.
 
 ## Stablecoin funding
 
@@ -467,7 +472,7 @@ one transaction.
   is not an allowlist.
 - `outputs` are the requested tokens eligible for acquisition; the default is pathUSD and USDC.
 - A bare address is a USD token; `{ address, currency }` declares another currency. Invalid
-  addresses or empty currencies are rejected with `INVALID_CONFIGURATION`. TIP-20 tokens always use
+  addresses or empty currencies are rejected with `Errors.InvalidConfigurationError`. TIP-20 tokens always use
   six decimals.
 
 `maxSlippageBps` is converted to Mppx's percent unit and supplied immediately before signing, so
@@ -491,7 +496,7 @@ Requirements on other networks, or for assets that are not configured outputs, a
 - `balance` optionally overrides ERC-20 `balanceOf` reads.
 
 Empty token or route lists, invalid decimals, and non-EVM token addresses are rejected with
-`INVALID_CONFIGURATION`. Token definitions resolve the challenged address into chain-specific
+`Errors.InvalidConfigurationError`. Token definitions resolve the challenged address into chain-specific
 decimals and optional reference currency. Symbols are descriptive only.
 
 The funder performs this algorithm:
@@ -525,7 +530,7 @@ a policy that sets it is rejected before the funder runs.
 ### EVM route shape
 
 `EvmRoute.from(route)` validates a route (a non-empty `name`, a known `executionMode`, and `quote` and
-`execute` functions, otherwise `INVALID_CONFIGURATION`) and returns a frozen `EvmRoute.EvmRoute` whose
+`execute` functions, otherwise `Errors.InvalidConfigurationError`) and returns a frozen `EvmRoute.EvmRoute` whose
 methods are bound to the original route. It does not preserve other members of the input. The
 route implementation owns router allowlisting, allowance strategy, quote validation, simulation,
 transaction construction, submission, and confirmation.
@@ -569,8 +574,9 @@ Base USDC x402 challenge
     -> create x402 credential
 ```
 
-`Presets.tempoOusdAccount(account)` and `Presets.baseUsdcAccount(account)` construct the `from` and `to` accounts from Viem's
-canonical token registry and reject an invalid account address with `INVALID_CONFIGURATION`. Relay
+`Evm.tokenAccount({ token, chainId, owner })` constructs the `from` and `to` accounts from Viem
+tokens, such as `ousd` on Tempo and `usdc` on Base, and rejects an invalid owner address with
+`Errors.InvalidConfigurationError`. Relay
 routes receive exact output, slippage, deadline, `from`, `to`, abort signal, and operation ID in
 `CrossChain.Request`.
 
@@ -629,7 +635,7 @@ from an arbitrary external provider.
 
 `CrossChainFunder.create(...).ensureBalance(options)` explicitly replenishes the configured `to` account.
 With no existing operation and a balance at least `minimum`, it does nothing. Otherwise it obtains
-the shortfall to `target`, using the same funding machinery and an independent `Policy.Funding`; a
+the shortfall to `target`, using the same funding machinery and its own flat `Policy.Funding` fields; a
 `maxPayment` key is rejected with `Errors.InvalidConfigurationError`. Callers
 schedule it; the library starts no background worker. Reuse its ID for recovery only; each new
 replenishment needs a new ID. Limits apply per operation, not as a cumulative wallet budget.
@@ -742,7 +748,7 @@ An implementation conforms to this specification when:
 
 - Free responses pass through without invoking a payment hook.
 - A selected payment is normalized before policy and preparation, and malformed challenges are
-  rejected with `INVALID_PAYMENT`.
+  rejected with `Policy.InvalidPaymentError`.
 - Each request's payment context reaches every hook, funder, and event unchanged.
 - Policy rejection prevents credential creation.
 - Funders are selected in configuration order and only the first match prepares funds.
@@ -751,7 +757,7 @@ An implementation conforms to this specification when:
 - Currency-denominated limits fail closed without matching currency and decimal metadata from a
   resolving funder, and per-asset limits reject unlisted assets.
 - Mppx and x402 adapters preserve their upstream clients' payment responsibilities.
-- A disposed wrapper rejects with `DISPOSED`; the x402 adapter prevents simultaneous bindings to one
+- A disposed wrapper rejects with `MachineFetch.DisposedError`; the x402 adapter prevents simultaneous bindings to one
   client, and a disposed binding rejects before any upstream call.
 - EVM acquisition uses exact output, bounded input, a bounded deadline, and post-balance
   verification.

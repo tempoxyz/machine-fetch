@@ -9,7 +9,6 @@ import { evmFunder, evmRoute } from '../funders/evm.js'
 import { tempoDexFunder } from '../funders/tempo.js'
 import { evmAmount, evmTokenAccount } from '../funders/tokens.js'
 import * as root from '../index.js'
-import * as presets from '../presets.js'
 import { privyCrossChainRoute, privyEvmRoute } from '../routes/privy.js'
 import { relayProtocolRoute } from '../routes/relay-protocol.js'
 import { fileStore } from '../stores/file.js'
@@ -18,7 +17,6 @@ import { memoryStore } from '../stores/memory.js'
 import * as crossChain from './cross-chain.js'
 import * as evm from './evm.js'
 import * as mppx from './mppx.js'
-import * as presetsEntry from './presets.js'
 import * as privy from './privy.js'
 import * as relay from './relay.js'
 import * as file from './stores/file.js'
@@ -102,7 +100,6 @@ const entries: readonly {
     entry: privy,
     modules: { PrivyRoute: { crossChain: privyCrossChainRoute, evm: privyEvmRoute } },
   },
-  { name: 'machine-fetch/presets', entry: presetsEntry, modules: { Presets: { ...presets } } },
   {
     name: 'machine-fetch/stores/memory',
     entry: memory,

@@ -47,8 +47,8 @@ describe('planPayment', () => {
   test.each([
     undefined,
     {},
-    { policy: {} },
-    { policy: { maxPayment: [{ network: requirement.network, asset, amount: 100_000n }] } },
+    { maxSlippageBps: undefined },
+    { maxPayment: [{ network: requirement.network, asset, amount: 100_000n }] },
   ])('accepts omitted or partial policy options %#', async (options) => {
     const paymentPlan = await planPayment(requirement, options)
 
@@ -64,7 +64,7 @@ describe('planPayment', () => {
     const resolve = vi.fn()
     await expect(
       planPayment(requirement, {
-        policy: { maxSlippageBps: -1 },
+        maxSlippageBps: -1,
         funders: [{ name: 'wallet', resolve, prepare: vi.fn() }],
       }),
     ).rejects.toStrictEqual(configuration('maxSlippageBps must be an integer from 0 to 10000'))
@@ -75,7 +75,7 @@ describe('planPayment', () => {
     const prepare = vi.fn()
     await expect(
       planPayment(requirement, {
-        policy: { maxPayment: [{ network: requirement.network, asset, amount: 99_999n }] },
+        maxPayment: [{ network: requirement.network, asset, amount: 99_999n }],
         funders: [{ name: 'blocked', prepare }],
       }),
     ).rejects.toStrictEqual(new LimitExceededError('Payment exceeds maxPayment'))
@@ -90,7 +90,9 @@ describe('planPayment', () => {
       prepare: () => undefined,
     }
 
-    await expect(planPayment(requirement, { policy, funders: [metadata] })).resolves.toMatchObject({
+    await expect(
+      planPayment(requirement, { ...policy, funders: [metadata] }),
+    ).resolves.toMatchObject({
       requirement: { currency: 'USD', decimals: 6 },
     })
   })
@@ -111,16 +113,14 @@ describe('planPayment', () => {
     },
     { name: 'a catch-all funder', funders: [{ name: 'catch-all', prepare: vi.fn() }] },
   ])('rejects a currency maxPayment with challenge metadata and $name', async ({ funders }) => {
-    await expect(planPayment(claimed, { policy: display, funders })).rejects.toStrictEqual(
-      untrusted,
-    )
+    await expect(planPayment(claimed, { ...display, funders })).rejects.toStrictEqual(untrusted)
   })
 
   test('evaluates a currency maxPayment with metadata confirmed by a resolving funder', async () => {
     const resolve = vi.fn((selected: PaymentRequirement) => selected)
     const funders = [{ name: 'metadata', resolve, prepare: vi.fn() }]
 
-    await expect(planPayment(claimed, { policy: display, funders })).resolves.toMatchObject({
+    await expect(planPayment(claimed, { ...display, funders })).resolves.toMatchObject({
       requirement: { decimals: 18 },
     })
     expect(resolve).toHaveBeenCalledOnce()
@@ -132,20 +132,20 @@ describe('planPayment', () => {
   ])('enforces an asset maxPayment with $name', async ({ funders }) => {
     const policy = { maxPayment: [{ network: requirement.network, asset, amount: 99_999n }] }
 
-    await expect(planPayment(requirement, { policy, funders })).rejects.toStrictEqual(
+    await expect(planPayment(requirement, { ...policy, funders })).rejects.toStrictEqual(
       new LimitExceededError('Payment exceeds maxPayment'),
     )
   })
 
   test('makes direct and funding control flow explicit before execution', async () => {
     const policy = resolvePolicy({ maxSlippageBps: 50 })
-    const direct = await planPayment(requirement, { policy })
+    const direct = await planPayment(requirement, { ...policy })
     expect(direct).toStrictEqual({ requirement, policy })
     await expect(fundPayment(direct)).resolves.toBeUndefined()
 
     const prepare = vi.fn(() => undefined)
     const funder = { name: 'wallet', prepare }
-    const planned = await planPayment(requirement, { policy, funders: [funder] })
+    const planned = await planPayment(requirement, { ...policy, funders: [funder] })
 
     expect(planned).toMatchObject({ funder: { name: 'wallet' }, requirement, policy })
     expect(planned.funder).not.toBe(funder)
@@ -371,7 +371,7 @@ describe('planPayment', () => {
     const enriched = await planPayment(
       { ...requirement, currency: 'usd', decimals: 6 },
       {
-        policy: resolvePolicy({ maxPayment: { amount: '0.1', currency: 'USD' } }),
+        ...resolvePolicy({ maxPayment: { amount: '0.1', currency: 'USD' } }),
         funders: [
           {
             name: 'metadata',
@@ -593,7 +593,7 @@ describe('fundPayment', () => {
         ...(enforcesFundingSpend === undefined ? {} : { enforcesFundingSpend }),
       }
       const paymentPlan = await planPayment(requirement, {
-        policy: { maxFundingSpend: [{ network: requirement.network, asset, amount: 1n }] },
+        maxFundingSpend: [{ network: requirement.network, asset, amount: 1n }],
         funders: [funder],
       })
       const funding = fundPayment(paymentPlan)
@@ -619,7 +619,7 @@ describe('createBeforePayment', () => {
     const events: MachineFetchEvent[] = []
     const beforePayment = createBeforePayment({
       funders,
-      policy,
+      ...policy,
       ...observe((event) => {
         events.push(event)
       }),
@@ -802,7 +802,7 @@ describe('createBeforePayment', () => {
     const prepare = vi.fn(() => undefined)
     const funders: Funder[] = [{ name: 'wallet', prepare }]
     const policy = { maxSlippageBps: 50 }
-    const beforePayment = createBeforePayment({ funders, policy })
+    const beforePayment = createBeforePayment({ funders, ...policy })
 
     funders.length = 0
     policy.maxSlippageBps = 10_000

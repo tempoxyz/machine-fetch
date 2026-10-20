@@ -7,15 +7,7 @@ import type { EvmRoute } from '../interfaces/evm.js'
 import { type PrivyRouteOptions, privyCrossChainRoute, privyEvmRoute } from '../routes/privy.js'
 import type * as Errors from './Errors.js'
 
-export type {
-  PrivyAction as Action,
-  PrivyAuthorizationContext as AuthorizationContext,
-  PrivyClient as Client,
-  PrivyQuoteResponse as QuoteResponse,
-  PrivyRouteOptions as Options,
-  PrivySwapParameters as SwapParameters,
-  PrivyWallet as Wallet,
-} from '../routes/privy.js'
+export type { PrivyClient as Client, PrivyRouteOptions as Options } from '../routes/privy.js'
 
 /** Creates a same-chain swap route for `EvmFunder.create` through Privy wallet actions. */
 export const evm: (options: PrivyRouteOptions) => EvmRoute = privyEvmRoute

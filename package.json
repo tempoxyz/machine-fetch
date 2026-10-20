@@ -68,10 +68,6 @@
       "types": "./dist/entries/privy.d.ts",
       "default": "./dist/entries/privy.js"
     },
-    "./presets": {
-      "types": "./dist/entries/presets.d.ts",
-      "default": "./dist/entries/presets.js"
-    },
     "./stores/memory": {
       "types": "./dist/entries/stores/memory.d.ts",
       "default": "./dist/entries/stores/memory.js"

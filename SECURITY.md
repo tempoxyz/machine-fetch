@@ -45,7 +45,7 @@ before a request whose funding must survive a crash, and retry only that same re
 operation funds one payment; never reuse an operation ID for a different payment, and never fund again
 under a new ID merely because a request failed.
 
-`Funder.FundingRecoveryError` (code `RECOVERY_REQUIRED`) means funds may have moved. Reconcile its
+`Funder.FundingRecoveryError` means funds may have moved. Reconcile its
 `operationId`, using its `reference` when present, before any new funding. A local claim cannot
 guarantee exactly-once effects at an arbitrary provider.
 

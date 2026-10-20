@@ -12,17 +12,15 @@ const account = privateKeyToAccount(process.env.EVM_PRIVATE_KEY as `0x${string}`
 const fetchPaid = MachineFetch.create({
   methods: [tempo({ account }), evm({ account })],
   funders: [TempoDexFunder.create({ preferredInputs: [ousd.addresses[tempoChain.id]] })],
-  policy: {
-    maxPayment: [
-      {
-        network: `eip155:${tempoChain.id}`,
-        asset: pathusd.addresses[tempoChain.id],
-        amount: 1_000_000n,
-      },
-      { network: `eip155:${base.id}`, asset: usdc.addresses[base.id], amount: 1_000_000n },
-    ],
-    maxSlippageBps: 50,
-  },
+  maxPayment: [
+    {
+      network: `eip155:${tempoChain.id}`,
+      asset: pathusd.addresses[tempoChain.id],
+      amount: 1_000_000n,
+    },
+    { network: `eip155:${base.id}`, asset: usdc.addresses[base.id], amount: 1_000_000n },
+  ],
+  maxSlippageBps: 50,
 })
 
 const response = await fetchPaid('https://api.example.com/paid')

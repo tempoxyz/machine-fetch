@@ -33,7 +33,8 @@ export async function run(
         client: (chainId) => (chainId === wallet.chain.id ? wallet : undefined),
       }),
     ],
-    policy: { maxPayment: { amount: '0.25', currency: 'USD' }, maxSlippageBps: 50 },
+    maxPayment: { amount: '0.25', currency: 'USD' },
+    maxSlippageBps: 50,
   })
   try {
     return await fetchPaid(url)

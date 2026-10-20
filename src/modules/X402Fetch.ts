@@ -21,7 +21,7 @@ import type * as Errors from './Errors.js'
  * ```ts
  * import { X402Fetch } from 'machine-fetch/x402'
  *
- * const fetchPaid = X402Fetch.from(x402, { policy })
+ * const fetchPaid = X402Fetch.from(x402, { maxPayment })
  * ```
  */
 export const from: (client: x402Client, options?: from.Options) => MachineFetch = x402Fetch

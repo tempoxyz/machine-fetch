@@ -13,7 +13,7 @@ const baseUsdc = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913'
 
 const fetchPaid = X402Fetch.from(x402, {
   fetch: instrumentedFetch,
-  policy: { maxPayment: [{ network: 'eip155:8453', asset: baseUsdc, amount: 100_000n }] },
+  maxPayment: [{ network: 'eip155:8453', asset: baseUsdc, amount: 100_000n }],
 })
 
 try {
@@ -32,7 +32,7 @@ the payment's currency and decimals from trusted token metadata, so use per-asse
 direct payments.
 
 One active wrapper is allowed per x402 client. For a long-lived service, dispose during shutdown
-after pending requests finish; afterwards the wrapper rejects every call with code `DISPOSED`, and
+after pending requests finish; afterwards the wrapper rejects every call with `MachineFetch.DisposedError`, and
 the x402 client can be wrapped again. While wrapped, create x402 payments only through the wrapper.
 
 [Typed factory](https://github.com/tempoxyz/machine-fetch/blob/main/examples/client-transport.ts).
@@ -49,10 +49,8 @@ import { ousd } from 'viem/tokens'
 const fetchPaid = MachineFetch.create({
   methods: [tempo.charge({ account })],
   funders: [TempoDexFunder.create({ preferredInputs: [ousd.addresses[tempoChain.id]] })],
-  policy: {
-    maxPayment: { amount: '0.25', currency: 'USD' },
-    maxSlippageBps: 50,
-  },
+  maxPayment: { amount: '0.25', currency: 'USD' },
+  maxSlippageBps: 50,
 })
 
 const response = await fetchPaid('https://api.example.com/data')
@@ -65,7 +63,7 @@ because `TempoDexFunder.create` resolves trusted currency and decimals for its t
 resolve is rejected rather than compared using challenge metadata.
 
 `TempoDexFunder.create` returns Mppx credential context, so TypeScript rejects it in an x402 wrapper. For an
-existing Mppx client, use `MachineFetch.from(MppxFetch.client(client, options), { funders, policy })`.
+existing Mppx client, use `MachineFetch.from(MppxFetch.client(client, options), { funders, maxPayment })`.
 Re-supply create-time settings in `options`; original event listeners are not transferred.
 
 [Complete signer setup](https://github.com/tempoxyz/machine-fetch/blob/main/examples/tempo-autoswap.ts).
@@ -80,13 +78,15 @@ persist the ID before the request:
 const operationId = crypto.randomUUID()
 await orders.save({ orderId, operationId })
 
-const response = await fetchPaid.withOperation(operationId)('https://api.example.com/order', {
+const response = await fetchPaid('https://api.example.com/order', {
   method: 'POST',
   body,
+  operationId,
 })
 ```
 
-After a restart, send the same request through `fetchPaid.withOperation(saved.operationId)`.
+`operationId` is never sent upstream. After a restart, send the same request with
+`{ operationId: saved.operationId }`.
 Cross-chain funding reconciles the saved operation before quoting, and Privy reuses the earlier
 wallet action. Use a new operation ID for each new payment; cross-chain funding rejects an operation ID
 that already funded a different payment.
@@ -100,12 +100,12 @@ not handle or copy its authorization material.
 ```ts
 import { createViemAccount } from '@privy-io/node/viem'
 import { EvmFunder } from 'machine-fetch/evm'
-import { Presets } from 'machine-fetch/presets'
 import { PrivyRoute } from 'machine-fetch/privy'
+import { usdc } from 'viem/tokens'
 
 const account = createViemAccount(privy, { walletId: wallet.id, address: wallet.address })
 const funding = EvmFunder.create({
-  outputs: [Presets.baseUsdcToken()],
+  outputs: [usdc],
   inputs: [baseUsdt],
   routes: [PrivyRoute.evm({ client: privy, wallet })],
   client: () => viemClient,
@@ -134,16 +134,18 @@ polled before the destination balance is verified.
 
 ```ts
 import { CrossChainFunder } from 'machine-fetch/cross-chain'
-import { Presets } from 'machine-fetch/presets'
+import { Evm } from 'machine-fetch/evm'
 import { RelayProtocolRoute } from 'machine-fetch/relay'
 import { X402Fetch } from 'machine-fetch/x402'
+import { base, tempo } from 'viem/chains'
+import { ousd, usdc } from 'viem/tokens'
 
-const destination = Presets.baseUsdcAccount(baseAccount.address)
+const destination = Evm.tokenAccount({ token: usdc, chainId: base.id, owner: baseAccount.address })
 const fetchPaid = X402Fetch.from(x402, {
   payer: baseAccount.address,
   funders: [
     CrossChainFunder.create({
-      from: Presets.tempoOusdAccount(tempoAccount.address),
+      from: Evm.tokenAccount({ token: ousd, chainId: tempo.id, owner: tempoAccount.address }),
       to: destination,
       routes: [
         RelayProtocolRoute.create({
@@ -156,10 +158,8 @@ const fetchPaid = X402Fetch.from(x402, {
       balance: readDestinationBalance,
     }),
   ],
-  policy: {
-    maxPayment: [{ network: destination.network, asset: destination.asset, amount: 250_000n }],
-    maxSlippageBps: 50,
-  },
+  maxPayment: [{ network: destination.network, asset: destination.asset, amount: 250_000n }],
+  maxSlippageBps: 50,
 })
 ```
 
@@ -167,7 +167,7 @@ The application validates executable bounds, signs trusted provider steps within
 `limits`, and reconciles status. `readDestinationBalance` independently reads the atomic USDC
 balance on Base. `payer` is the address the x402 client signs with; the funder rejects a payment
 before any funds move when it is not the destination's `owner`. Each request's operation ID is also
-its cross-chain operation ID; send the request through `withOperation` with a persisted ID to make
+its cross-chain operation ID; pass a persisted `operationId` in the request init to make
 funding resumable after a crash, and reconcile leftovers after a restart with
 `recover(operation.id)` for each operation in `durableStore.list()`. Funding orchestration, shortfall calculations, quote selection, deadlines, and
 post-balance verification are provided by `CrossChainFunder.create`.
@@ -187,7 +187,7 @@ funds move:
 ```ts
 import { Payment } from 'machine-fetch'
 
-const paymentPlan = await Payment.plan(requirement, { policy, funders })
+const paymentPlan = await Payment.plan(requirement, { maxPayment, funders })
 if (paymentPlan.funder) console.log(paymentPlan.funder.name)
 const preparation = await Payment.fund(paymentPlan, { operationId, signal })
 ```
@@ -225,7 +225,7 @@ every `maxFundingSpend` ceiling.
 import { Funder, Policy } from 'machine-fetch'
 
 try {
-  await fetchPaid.withOperation(operationId)('https://api.example.com/data')
+  await fetchPaid('https://api.example.com/data', { operationId })
 } catch (error) {
   if (error instanceof Funder.FundingRecoveryError) {
     await reconcileOperation(error.operationId, error.reference)
@@ -241,8 +241,8 @@ try {
 
 `reconcileOperation` is application-owned reconciliation, such as `funding.recover(operationId)`
 for cross-chain funding or a retry under the same operation ID. Do not fund again under a new operation ID
-merely because a request failed: a timed-out relay may already have moved funds. Branch on the class,
-`name`, or `code` rather than messages; [Errors](../SPEC.md#errors) lists every one. Each error
+merely because a request failed: a timed-out relay may already have moved funds. Branch with
+`instanceof` or on `name` rather than messages; [Errors](../SPEC.md#errors) lists every one. Each error
 carries a one-line `shortMessage`, a `hint` with the next step, and `walk()` to find a cause in its
 chain; type a caught error as `Errors.ErrorType` to narrow it by `name`. Both adapters preserve typed
 preparation errors. Error messages and callback data may contain upstream data; keep credentials

@@ -9,11 +9,11 @@ import { base, tempo } from 'viem/chains'
 import { usdc } from 'viem/tokens'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { tempoOusdToBaseUsdc } from '../../examples/tempo-base-relay.js'
+import { tempoOusdAccount } from '../../test/fixtures/accounts.js'
 import { fundingState } from '../../test/fixtures/cross-chain.js'
 import { observe } from '../../test/observe.js'
 import { FundingRecoveryError } from '../core/errors.js'
 import type { CrossChainRequest } from '../interfaces/evm.js'
-import { tempoOusdAccount } from '../presets.js'
 import { x402Fetch } from './x402.js'
 
 const servers: Server[] = []
@@ -157,17 +157,15 @@ describe('official x402 live HTTP integration', () => {
     const events: [string, string][] = []
     const fetch = x402Fetch(client, {
       fetch: transport,
-      policy: {
-        maxPayment: [{ network: `eip155:${base.id}`, asset: baseUsdcc, amount: 100n }],
-        maxSlippageBps: 50,
-      },
+      maxPayment: [{ network: `eip155:${base.id}`, asset: baseUsdcc, amount: 100n }],
+      maxSlippageBps: 50,
       funders: [source],
       ...observe((event) => {
         events.push([event.type, event.operationId])
       }),
     })
 
-    const response = await fetch.withOperation('live-attempt')(`${origin}/base-usdc`)
+    const response = await fetch(`${origin}/base-usdc`, { operationId: 'live-attempt' })
 
     expect(await response.text()).toBe('paid with official x402')
     expect(transport).toHaveBeenCalledTimes(2)
@@ -287,15 +285,14 @@ describe('official x402 live HTTP integration', () => {
       readBaseUsdcBalance: async () => balance,
     })
     const fetch = x402Fetch(client, {
-      policy: { maxPayment: [{ network: `eip155:${base.id}`, asset: baseUsdcc, amount: 100n }] },
+      maxPayment: [{ network: `eip155:${base.id}`, asset: baseUsdcc, amount: 100n }],
       funders: [source],
     })
 
-    const result = fetch.withOperation('failed-attempt')(`${origin}/base-usdc`)
+    const result = fetch(`${origin}/base-usdc`, { operationId: 'failed-attempt' })
 
     await expect(result).rejects.toBeInstanceOf(FundingRecoveryError)
     await expect(result).rejects.toMatchObject({
-      code: 'RECOVERY_REQUIRED',
       operationId: 'failed-attempt',
     })
 

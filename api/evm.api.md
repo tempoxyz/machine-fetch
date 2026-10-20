@@ -96,8 +96,11 @@ export { EvmRoute }
 type EvmRoute_2 = Readonly<{
     name: string;
     executionMode?: 'bounded' | 'provider-managed' | undefined;
-    quote(request: EvmQuoteRequest): MaybePromise<EvmQuote | undefined>;
-    execute(request: EvmExecuteRequest): MaybePromise<Readonly<{
+    quote(request: EvmQuoteRequest): EvmQuote | undefined | Promise<EvmQuote | undefined>;
+    execute(request: EvmExecuteRequest): Readonly<{
+        amountIn?: bigint | undefined;
+        reference?: string | undefined;
+    }> | undefined | Promise<Readonly<{
         amountIn?: bigint | undefined;
         reference?: string | undefined;
     }> | undefined>;

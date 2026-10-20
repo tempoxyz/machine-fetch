@@ -1,3 +1,5 @@
+import type { FundContext } from './funder.js'
+
 /** A human-readable payment ceiling. */
 export type Money = Readonly<{
   /** Non-negative base-10 decimal string, without exponent notation. */
@@ -26,7 +28,7 @@ export type FundingPolicy = Readonly<{
   deadlineSeconds?: number | undefined
 }>
 
-/** Safety policy applied before any payment credential is created. */
+/** Local limits applied before funding and signing; `maxPayment` is unset by default. */
 export type PaymentPolicy = FundingPolicy &
   Readonly<{
     /**
@@ -37,8 +39,4 @@ export type PaymentPolicy = FundingPolicy &
   }>
 
 /** Fully resolved policy passed to funders; funding controls carry their defaults. */
-export type ResolvedPaymentPolicy = Pick<PaymentPolicy, 'maxPayment' | 'maxFundingSpend'> & {
-  readonly [key in 'sameCurrencyOnly' | 'maxSlippageBps' | 'deadlineSeconds']-?: NonNullable<
-    PaymentPolicy[key]
-  >
-}
+export type ResolvedPaymentPolicy = FundContext['policy']

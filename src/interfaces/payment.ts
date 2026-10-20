@@ -1,4 +1,3 @@
-import type { MaybePromise } from './common.js'
 import type { Funder, FundingReceipt, PaymentPreparation } from './funder.js'
 import type { PaymentPolicy } from './policy.js'
 
@@ -31,8 +30,8 @@ export type PaymentRequirement = Readonly<{
 /** Identity and cancellation of one paid Fetch call, shared by every hook and funder it reaches. */
 export type PaymentContext = Readonly<{
   /**
-   * Correlates events and funding work for one Fetch call. Random unless supplied through
-   * {@link MachineFetch.withOperation}; supply and persist it to recover funding after a crash.
+   * Correlates events and funding work for one Fetch call. Random unless the caller passes
+   * `operationId` in the request init; supply and persist it to recover funding after a crash.
    */
   operationId: string
   /** Request cancellation; abort does not prove that funds have not moved. */
@@ -92,23 +91,21 @@ export type PaymentFailedEvent = PaymentEvent & Readonly<{ error: Error }>
  */
 export type PaymentObservers = Readonly<{
   /** Called when a request receives a payment challenge. */
-  onPaymentRequired?: ((event: PaymentEvent) => MaybePromise<void>) | undefined
+  onPaymentRequired?: ((event: PaymentEvent) => void | Promise<void>) | undefined
   /** Called after a funder acquired or confirmed the payment asset. */
-  onFundingComplete?: ((event: FundingCompleteEvent) => MaybePromise<void>) | undefined
+  onFundingComplete?: ((event: FundingCompleteEvent) => void | Promise<void>) | undefined
   /** Called when the payment passed policy and funding, just before the credential is signed. */
-  onPaymentReady?: ((event: PaymentEvent) => MaybePromise<void>) | undefined
+  onPaymentReady?: ((event: PaymentEvent) => void | Promise<void>) | undefined
   /** Called when policy, funding, or preparation rejected the payment. */
-  onPaymentFailed?: ((event: PaymentFailedEvent) => MaybePromise<void>) | undefined
+  onPaymentFailed?: ((event: PaymentFailedEvent) => void | Promise<void>) | undefined
 }>
 
-/** Options accepted by {@link machineFetch}. */
+/** Options accepted by {@link machineFetch}: the client, funders, payer, local policy, and observers. */
 export type MachineFetchOptions<context = never> = Readonly<{
   /** Protocol adapter responsible for negotiation, signing, and paid retries. */
   client: PaymentClient<context>
   /** Ordered funders; only the first match prepares funds. @default [] */
   funders?: readonly Funder<context>[] | undefined
-  /** Local limits applied before funding and signing; maxPayment is unset by default. */
-  policy?: PaymentPolicy | undefined
   /**
    * Account that signs this wrapper's payment credentials, such as the x402 signer address. Every
    * request carries it in `PaymentContext`, so funders that deliver funds to an account reject a
@@ -116,16 +113,23 @@ export type MachineFetchOptions<context = never> = Readonly<{
    */
   payer?: string | undefined
 }> &
+  PaymentPolicy &
   PaymentObservers
+
+/** Fetch's `RequestInit` plus the paid request's identity, as Mppx adds `context`. */
+export type MachineFetchRequestInit = globalThis.RequestInit & {
+  /**
+   * Caller-chosen operation ID for this request's payment and funding work, never sent upstream.
+   * Persist it before calling so funding interrupted by a crash can be recovered; use one ID per
+   * paid request.
+   * @default crypto.randomUUID()
+   */
+  operationId?: string | undefined
+}
 
 /** A Fetch-compatible function with an unwrapped escape hatch. */
 export type MachineFetch = {
-  (input: RequestInfo | URL, init?: RequestInit): Promise<Response>
-  /**
-   * A Fetch function whose payments use a caller-chosen operation ID. Persist the ID before calling
-   * so funding interrupted by a crash can be recovered; use one ID per paid request.
-   */
-  withOperation(operationId: string): typeof globalThis.fetch
+  (input: RequestInfo | URL, init?: MachineFetchRequestInit): Promise<Response>
   /** Unwrapped Fetch transport; explicitly bypasses payment handling and policy. */
   readonly raw: typeof globalThis.fetch
   /** Release adapter state after all requests finish; later calls reject. */

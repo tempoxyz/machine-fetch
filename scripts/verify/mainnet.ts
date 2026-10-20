@@ -693,7 +693,8 @@ export async function verify() {
           minimum: snapshot.target,
           target: snapshot.target,
           operationId: activeCase,
-          policy: { ...policy, sameCurrencyOnly: from.currency === to.currency },
+          ...policy,
+          sameCurrencyOnly: from.currency === to.currency,
         })
         phase = 'verify-topup-balance'
         const after = await balance(to)
@@ -810,7 +811,7 @@ export async function verify() {
             async (origin) => {
               phase = 'paid-fetch'
               // The case name is the operation ID, so a rerun reconciles instead of funding again.
-              const result = await paid.withOperation(activeCase)(`${origin}/api/paid`)
+              const result = await paid(`${origin}/api/paid`, { operationId: activeCase })
               phase = 'verify-paid-http-response'
               log('payment.http-response', { status: result.status })
               assert.equal(result.status, 200, 'Paid endpoint did not return HTTP 200')

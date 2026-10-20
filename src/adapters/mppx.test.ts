@@ -156,10 +156,11 @@ describe('fromMppx', () => {
     const healthy = new Request('https://api.example.com/?amount=2')
 
     const results = await Promise.allSettled([
-      fetch.withOperation('stopped')('https://api.example.com/?amount=1', {
+      fetch('https://api.example.com/?amount=1', {
+        operationId: 'stopped',
         signal: controller.signal,
       }),
-      fetch.withOperation('healthy')(healthy),
+      fetch(healthy, { operationId: 'healthy' }),
     ])
 
     expect(results.map((result) => result.status)).toEqual(['rejected', 'fulfilled'])
@@ -190,7 +191,7 @@ describe('fromMppx', () => {
     const fetch = mppxFetch({
       methods: [paymentMethod],
       fetch: raw,
-      policy: { maxPayment: [{ network: 'mpp:test', asset: 'USD', amount: 100n }] },
+      maxPayment: [{ network: 'mpp:test', asset: 'USD', amount: 100n }],
     })
 
     expect(fetch.raw).toBe(raw)
@@ -211,7 +212,7 @@ describe('fromMppx', () => {
     const fetch = mppxFetch({
       methods: [{ ...paymentMethod, createCredential }],
       fetch: raw,
-      policy: { maxPayment: [{ network: 'mpp:test', asset: 'USD', amount: 99n }] },
+      maxPayment: [{ network: 'mpp:test', asset: 'USD', amount: 99n }],
     })
 
     await expect(fetch('https://api.example.com/?amount=100')).rejects.toStrictEqual(
@@ -387,7 +388,7 @@ describe('mppxExtension', () => {
     const limit = { network: 'eip155:8453', asset, amount: 100000n }
     const cliExtension = mppxExtension({
       funders: [{ name: 'tempo-base-relay', prepare }],
-      policy: { maxPayment: [limit] },
+      maxPayment: [limit],
       ...observe((event) => {
         events.push([event.type, event.operationId])
       }),
@@ -673,7 +674,7 @@ describe('mppxExtension', () => {
     const prepare = vi.fn()
     const cliExtension = mppxExtension({
       funders: [{ name: 'source', prepare }],
-      policy: { maxPayment: [{ network: 'eip155:8453', asset, amount: 99999n }] },
+      maxPayment: [{ network: 'eip155:8453', asset, amount: 99999n }],
     })
 
     await expect(

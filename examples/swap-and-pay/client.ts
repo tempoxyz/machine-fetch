@@ -25,7 +25,8 @@ export async function run(
         outputs: [usdc],
       }),
     ],
-    policy: { maxPayment: { amount: '0.25', currency: 'USD' }, maxSlippageBps: 50 },
+    maxPayment: { amount: '0.25', currency: 'USD' },
+    maxSlippageBps: 50,
   })
   try {
     return await fetchPaid(url)

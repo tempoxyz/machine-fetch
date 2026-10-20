@@ -1,5 +1,6 @@
 import type { Address } from 'viem'
 import { afterEach, describe, expect, test, vi } from 'vitest'
+import { baseUsdcAccount, tempoOusdAccount } from '../../test/fixtures/accounts.js'
 import { FundingError, FundingRecoveryError, InvalidConfigurationError } from '../core/errors.js'
 import { resolvePolicy } from '../core/policy.js'
 import { createBeforePayment } from '../core/prepare.js'
@@ -14,7 +15,6 @@ import type {
   CrossChainRoute,
 } from '../interfaces/cross-chain.js'
 import type { FundContext } from '../interfaces/funder.js'
-import { baseUsdcAccount, tempoOusdAccount } from '../presets.js'
 import { crossChainFunder } from './cross-chain.js'
 
 const signal = new AbortController().signal
@@ -165,7 +165,7 @@ afterEach(() => vi.useRealTimers())
 describe('resumable funding', () => {
   test('runs through the core funding pipeline under the request operation ID', async () => {
     const f = setup()
-    const before = createBeforePayment({ funders: [crossChainFunder(f.options)], policy })
+    const before = createBeforePayment({ funders: [crossChainFunder(f.options)], ...policy })
     await expect(before(requirement, { operationId: 'operation', signal })).resolves.toStrictEqual({
       funding: receipt({ reference: 'transfer-id' }),
     })

@@ -2,6 +2,7 @@ import fc from 'fast-check'
 import type { Address } from 'viem'
 import { defineToken } from 'viem/tokens'
 import { afterEach, describe, expect, test, vi } from 'vitest'
+import { baseUsdcAccount, tempoOusdAccount } from '../../test/fixtures/accounts.js'
 import {
   FundingError,
   FundingRecoveryError,
@@ -20,7 +21,6 @@ import type {
 } from '../interfaces/evm.js'
 import type { FundContext } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
-import { baseUsdcAccount, tempoOusdAccount } from '../presets.js'
 import { memoryStore } from '../stores/memory.js'
 import {
   type PrivyAction,

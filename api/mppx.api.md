@@ -40,7 +40,7 @@ type MppxExtension = Readonly<{
         signal?: AbortSignal | undefined;
         operationId?: string | undefined;
         payer?: string | undefined;
-    }>): MaybePromise<MppxPreparation | undefined>;
+    }>): MppxPreparation | undefined | Promise<MppxPreparation | undefined>;
 }>;
 
 declare namespace MppxFetch {

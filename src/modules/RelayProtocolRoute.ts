@@ -8,11 +8,7 @@ import type * as Errors from './Errors.js'
 
 export type {
   RelayApiQuote as ApiQuote,
-  RelayItem as Item,
-  RelayProtocolCurrencyAmount as CurrencyAmount,
   RelayProtocolLimits as Limits,
-  RelayStep as Step,
-  RelayTx as Tx,
 } from '../routes/relay-protocol.js'
 
 /** Creates a bounded cross-chain route that quotes, submits, and tracks Relay Protocol requests. */

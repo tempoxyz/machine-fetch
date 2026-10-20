@@ -27,57 +27,16 @@ type RelayApiQuote = Readonly<Record<string, unknown>> & Readonly<{
 }>;
 
 // @public
-type RelayItem = Readonly<Record<string, unknown>> & Readonly<{
-    check?: (Readonly<Record<string, unknown>> & Readonly<{
-        endpoint?: string | undefined;
-        method?: string | undefined;
-    }>) | undefined;
-    data?: RelayTx | undefined;
-    status?: string | undefined;
-}>;
-
-// @public
-type RelayProtocolCurrencyAmount = Readonly<Record<string, unknown>> & Readonly<{
-    amount: string;
-    currency: Readonly<Record<string, unknown>> & Readonly<{
-        address: string;
-        chainId: number;
-    }>;
-}>;
-
-// @public
 type RelayProtocolLimits = Pick<BoundedCrossChainQuote, 'maxAmountIn' | 'fees' | 'expiresAt'>;
 
 declare namespace RelayProtocolRoute {
     export {
         RelayApiQuote as ApiQuote,
-        RelayItem as Item,
-        RelayProtocolCurrencyAmount as CurrencyAmount,
         RelayProtocolLimits as Limits,
-        RelayStep as Step,
-        RelayTx as Tx,
         create
     }
 }
 export { RelayProtocolRoute }
-
-// @public
-type RelayStep = Readonly<Record<string, unknown>> & Readonly<{
-    id?: string | undefined;
-    items?: readonly RelayItem[] | undefined;
-    kind?: string | undefined;
-    requestId?: string | undefined;
-    depositAddress?: string | undefined;
-}>;
-
-// @public
-type RelayTx = Readonly<Record<string, unknown>> & Readonly<{
-    chainId?: number | undefined;
-    data?: string | undefined;
-    from?: string | undefined;
-    to?: string | undefined;
-    value?: string | undefined;
-}>;
 
 // (No @packageDocumentation comment for this package)
 

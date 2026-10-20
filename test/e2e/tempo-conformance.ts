@@ -76,10 +76,8 @@ await runLocal(async (local) => {
           outputs: [local.tempoUsdc],
         }),
       ],
-      policy: {
-        maxPayment: [{ network: 'eip155:31337', asset: local.tempoUsdc, amount: 10_000n }],
-        maxSlippageBps: 50,
-      },
+      maxPayment: [{ network: 'eip155:31337', asset: local.tempoUsdc, amount: 10_000n }],
+      maxSlippageBps: 50,
     })
     try {
       const response = await paid(`${origin}/api/paid`)

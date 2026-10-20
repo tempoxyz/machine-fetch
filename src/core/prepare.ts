@@ -13,7 +13,8 @@ import { assertRequirement, resolvePolicy } from './policy.js'
 import { neverAborted } from './time.js'
 import { assertOperationId, assertPayer, canonicalIdentifier } from './validate.js'
 
-type PrepareOptions<context> = Pick<MachineFetchOptions<context>, 'funders' | 'policy'> &
+type PrepareOptions<context> = Pick<MachineFetchOptions<context>, 'funders'> &
+  PaymentPolicy &
   PaymentObservers
 
 /** Plans issued by this module; only these may be funded. */
@@ -22,15 +23,11 @@ const plans = new WeakSet<object>()
 /** Resolves metadata, selects one funder, and validates policy without moving funds. */
 export async function planPayment<context = never>(
   initial: PaymentRequirement,
-  options: Readonly<{
-    /** Partial policy; omitted fields receive the standard funding defaults. */
-    policy?: PaymentPolicy | undefined
-    funders?: readonly Funder<context>[] | undefined
-  }> = {},
+  options: Readonly<{ funders?: readonly Funder<context>[] | undefined }> & PaymentPolicy = {},
 ): Promise<PaymentPlan<context>> {
   return planSnapshot(
     immutableSnapshot(initial),
-    resolvePolicy(options.policy),
+    resolvePolicy(options),
     funderSnapshots(options.funders),
   )
 }
@@ -130,7 +127,7 @@ async function fund<context>(
 export function createBeforePayment<context>(
   options: PrepareOptions<context>,
 ): BeforePayment<context> {
-  const policy = resolvePolicy(options.policy)
+  const policy = resolvePolicy(options)
   const funders = funderSnapshots(options.funders)
   // Captured once, like policy and funders: mutating the options later changes nothing.
   const { onFundingComplete, onPaymentFailed, onPaymentReady, onPaymentRequired } = options

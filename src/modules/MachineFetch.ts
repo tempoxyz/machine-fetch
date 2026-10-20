@@ -14,6 +14,7 @@ export { DisposedError } from '../core/errors.js'
 export type {
   FundingCompleteEvent,
   MachineFetch,
+  MachineFetchRequestInit as RequestInit,
   PaymentEvent,
   PaymentFailedEvent,
   PaymentObservers as Observers,
@@ -30,7 +31,7 @@ export type {
  *
  * const fetchPaid = MachineFetch.create({
  *   methods: [tempo({ account }), evm({ account })],
- *   policy: { maxPayment: { amount: '0.25', currency: 'USD' } },
+ *   maxPayment: { amount: '0.25', currency: 'USD' },
  * })
  * const response = await fetchPaid('https://api.example.com/data')
  * ```
@@ -58,7 +59,7 @@ export declare namespace create {
  *
  * @example
  * ```ts
- * const fetchPaid = MachineFetch.from(MppxFetch.client(mppx), { funders, policy })
+ * const fetchPaid = MachineFetch.from(MppxFetch.client(mppx), { funders, maxPayment })
  * ```
  */
 export const from: <context = never>(

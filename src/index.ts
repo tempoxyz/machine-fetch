@@ -4,5 +4,4 @@ import * as MachineFetch from './modules/MachineFetch.js'
 import * as Payment from './modules/Payment.js'
 import * as Policy from './modules/Policy.js'
 
-export type { MaybePromise } from './interfaces/common.js'
 export { Errors, Funder, MachineFetch, Payment, Policy }

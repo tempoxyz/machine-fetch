@@ -1,7 +1,6 @@
 import { FundingError, InvalidConfigurationError } from '../core/errors.js'
 import { immutableSnapshot } from '../core/immutable.js'
 import { isRecord } from '../core/validate.js'
-import type { MaybePromise } from '../interfaces/common.js'
 import type {
   BoundedCrossChainQuote,
   CrossChainRequest,
@@ -79,7 +78,7 @@ export type RelayProtocolRouteOptions = Readonly<{
   /** Validate executable source debits, gas maxima, and quote validity before submission. */
   guarantees(
     input: Readonly<{ quote: RelayApiQuote; request: CrossChainRequest }>,
-  ): MaybePromise<RelayProtocolLimits>
+  ): RelayProtocolLimits | Promise<RelayProtocolLimits>
   /** Sign and submit the revalidated quote within the saved `limits`. */
   submit(
     input: Readonly<{
@@ -87,7 +86,7 @@ export type RelayProtocolRouteOptions = Readonly<{
       limits: RelayProtocolLimits
       request: CrossChainRequest
     }>,
-  ): MaybePromise<{ reference: string }>
+  ): { reference: string } | Promise<{ reference: string }>
   /** Recover via operation.quote.reference even when no submission reference was saved. */
   status: CrossChainRoute<BoundedCrossChainQuote>['status']
 }>

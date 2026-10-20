@@ -1,4 +1,9 @@
-import type { MachineFetch, MachineFetchOptions, PaymentClient } from '../interfaces/payment.js'
+import type {
+  MachineFetch,
+  MachineFetchOptions,
+  MachineFetchRequestInit,
+  PaymentClient,
+} from '../interfaces/payment.js'
 import { DisposedError } from './errors.js'
 import { createBeforePayment } from './prepare.js'
 import { neverAborted } from './time.js'
@@ -18,31 +23,21 @@ export function machineFetch<context = never>(options: MachineFetchOptions<conte
   if (payer !== undefined) assertPayer(payer)
   const bound = options.client.bind({ beforePayment: createBeforePayment(options) })
   let disposed = false
-  const operation =
-    (operationId: string): typeof globalThis.fetch =>
-    async (input, init) => {
-      if (disposed) throw new DisposedError('machine-fetch wrapper was disposed')
-      return bound.fetch(
-        input,
-        init,
-        Object.freeze({
-          operationId,
-          signal: requestSignal(input, init),
-          ...(payer === undefined ? {} : { payer }),
-        }),
-      )
-    }
-
-  const fetcher = ((input: RequestInfo | URL, init?: RequestInit) =>
-    operation(crypto.randomUUID())(input, init)) as MachineFetch
+  const fetcher = (async (input: RequestInfo | URL, init?: MachineFetchRequestInit) => {
+    if (disposed) throw new DisposedError('machine-fetch wrapper was disposed')
+    const { operationId = crypto.randomUUID(), ...requestInit } = init ?? {}
+    assertOperationId(operationId)
+    return bound.fetch(
+      input,
+      init === undefined ? undefined : requestInit,
+      Object.freeze({
+        operationId,
+        signal: requestSignal(input, init),
+        ...(payer === undefined ? {} : { payer }),
+      }),
+    )
+  }) as MachineFetch
   Object.defineProperties(fetcher, {
-    withOperation: {
-      value: (operationId: string) => {
-        assertOperationId(operationId)
-        return operation(operationId)
-      },
-      enumerable: true,
-    },
     raw: { value: bound.raw, enumerable: true },
     dispose: {
       value: () => {

@@ -8,10 +8,8 @@ export function createClientTransport(client: x402Client, fetch: typeof globalTh
   return X402Fetch.from(client, {
     fetch,
     // $0.10 of Base USDC; payments in any other asset are rejected.
-    policy: {
-      maxPayment: [
-        { network: `eip155:${base.id}`, asset: usdc.addresses[base.id], amount: 100_000n },
-      ],
-    },
+    maxPayment: [
+      { network: `eip155:${base.id}`, asset: usdc.addresses[base.id], amount: 100_000n },
+    ],
   })
 }

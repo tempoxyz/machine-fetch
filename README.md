@@ -34,7 +34,7 @@
 <br>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/payment-flow-reject-dark.svg">
-  <img src="./docs/assets/payment-flow-reject-light.svg" alt="fetch, 402 challenge, policy rejects with LIMIT_EXCEEDED before anything is signed." width="100%">
+  <img src="./docs/assets/payment-flow-reject-light.svg" alt="fetch, 402 challenge, policy rejects with LimitExceededError before anything is signed." width="100%">
 </picture>
 </details>
 
@@ -47,7 +47,7 @@
 - **[Automatic swaps](#funding)**: pay in USDC while holding pathUSD, atomically on Tempo
 - **[Cross-chain funding](#cross-chain-funding)**: bridge through Relay Protocol or Privy
 - **[Crash recovery](#crash-recovery)**: persist an operation ID; a retry never pays twice
-- **[Typed errors](#typed-errors)**: stable codes such as `LIMIT_EXCEEDED`
+- **[Typed errors](#typed-errors)**: one class per failure, such as `Policy.LimitExceededError`
 
 ## Install
 
@@ -72,10 +72,8 @@ const account = privateKeyToAccount(process.env.TEMPO_PRIVATE_KEY as `0x${string
 const fetchPaid = MachineFetch.create({
   methods: [tempo.charge({ account })],
   funders: [TempoDexFunder.create()],
-  policy: {
-    maxPayment: { amount: '0.25', currency: 'USD' },
-    maxSlippageBps: 50,
-  },
+  maxPayment: { amount: '0.25', currency: 'USD' },
+  maxSlippageBps: 50,
 })
 
 const response = await fetchPaid('https://api.example.com/data')
@@ -102,13 +100,11 @@ import { pathusd, usdc } from 'viem/tokens'
 const fetchPaid = MachineFetch.create({
   methods: [tempo({ account }), evm({ account })],
   funders: [TempoDexFunder.create()],
-  policy: {
-    // One limit per asset, in the token's own units.
-    maxPayment: [
-      Evm.amount({ token: pathusd, chainId: tempoChain.id, amount: '1' }),
-      Evm.amount({ token: usdc, chainId: base.id, amount: '1' }),
-    ],
-  },
+  // One limit per asset, in the token's own units.
+  maxPayment: [
+    Evm.amount({ token: pathusd, chainId: tempoChain.id, amount: '1' }),
+    Evm.amount({ token: usdc, chainId: base.id, amount: '1' }),
+  ],
 })
 ```
 
@@ -126,7 +122,7 @@ npm i machine-fetch @x402/core @x402/fetch @x402/evm viem
 import { X402Fetch } from 'machine-fetch/x402'
 
 const fetchPaid = X402Fetch.from(x402, {
-  policy: { maxPayment: [Evm.amount({ token: usdc, chainId: base.id, amount: '0.10' })] },
+  maxPayment: [Evm.amount({ token: usdc, chainId: base.id, amount: '0.10' })],
 })
 ```
 
@@ -145,14 +141,15 @@ const fetchPaid = X402Fetch.from(x402, {
 
 ### Spending limits
 
-The policy rejects any payment above the limit before anything is signed. A `Policy.Money` limit covers one currency across tokens; a `Policy.AssetAmount` list caps each asset and rejects every other asset. Build per-asset limits from Viem tokens with `Evm.amount`.
+The policy rejects any payment above the limit before anything is signed. Its fields sit directly in the options. A `Policy.Money` limit covers one currency across tokens; a `Policy.AssetAmount` list caps each asset and rejects every other asset. Build per-asset limits from Viem tokens with `Evm.amount`.
 
 ```ts
-policy: {
+MachineFetch.create({
+  methods,
   maxPayment: { amount: '0.25', currency: 'USD' },  // or [Evm.amount({ token, chainId, amount })]
   maxSlippageBps: 50,                                // default 100
   deadlineSeconds: 30,                               // default 30
-}
+})
 ```
 
 ```sh
@@ -181,13 +178,15 @@ Funders run only when the wallet doesn't hold the requested token. Same-chain fu
 
 ```ts
 import { CrossChainFunder } from 'machine-fetch/cross-chain'
-import { Presets } from 'machine-fetch/presets'
+import { Evm } from 'machine-fetch/evm'
 import { RelayProtocolRoute } from 'machine-fetch/relay'
 import { FileStore } from 'machine-fetch/stores/file'
+import { base, tempo } from 'viem/chains'
+import { ousd, usdc } from 'viem/tokens'
 
 CrossChainFunder.create({
-  from: Presets.tempoOusdAccount(tempoAccount.address),
-  to: Presets.baseUsdcAccount(baseAccount.address),
+  from: Evm.tokenAccount({ token: ousd, chainId: tempo.id, owner: tempoAccount.address }),
+  to: Evm.tokenAccount({ token: usdc, chainId: base.id, owner: baseAccount.address }),
   routes: [RelayProtocolRoute.create({ guarantees, submit, status })],
   operations: FileStore.create('./private/operations'),
   balance: readDestinationBalance,
@@ -196,15 +195,16 @@ CrossChainFunder.create({
 
 ### Crash recovery
 
-Every paid request runs under an operation ID. Persist it first; a retry under the same ID resumes funding instead of paying again.
+Every paid request runs under an operation ID. Pass your own in the request init, the way Mppx takes `context`, and persist it first; a retry under the same ID resumes funding instead of paying again. `operationId` is never sent upstream.
 
 ```ts
 const operationId = crypto.randomUUID()
 await orders.save({ orderId, operationId })
 
-const response = await fetchPaid.withOperation(operationId)('https://api.example.com/order', {
+const response = await fetchPaid('https://api.example.com/order', {
   method: 'POST',
   body,
+  operationId,
 })
 ```
 
@@ -216,19 +216,19 @@ node retry.js
 
 ### Typed errors
 
-Every failure has its own class, in the style of viem and Mppx. Each carries a stable `code`, a one-line `shortMessage`, a `hint` with the next step, and `walk()` to search its `cause` chain. Funders must raise `Funder.FundingRecoveryError` whenever funds may have moved, so every other error means nothing left the wallet.
+Every failure has its own class with a namespaced `name`, in the style of viem and Mppx; narrow with `instanceof`. Each carries a one-line `shortMessage`, a `hint` with the next step, and `walk()` to search its `cause` chain. Funders must raise `Funder.FundingRecoveryError` whenever funds may have moved, so every other error means nothing left the wallet.
 
-| Class | Code | Funds | Next step |
-| --- | --- | --- | --- |
-| `Policy.LimitExceededError` | `LIMIT_EXCEEDED` | untouched | Raise `maxPayment`, or skip the request |
-| `Policy.InvalidPaymentError` | `INVALID_PAYMENT` | untouched | The server sent a challenge that cannot be evaluated |
-| `Funder.NoRouteError` | `NO_ROUTE` | untouched | Add a funder or route for the payment token |
-| `Funder.InsufficientFundsError` | `INSUFFICIENT_FUNDS` | untouched | Top up one of the funder's input tokens |
-| `Funder.FundingError` | `FUNDING_FAILED` | untouched | Retry under the same operation ID |
-| `Funder.FundingRecoveryError` | `RECOVERY_REQUIRED` | may have moved | Reconcile `error.operationId` before retrying |
-| `Errors.OperationStoreError` | `STORE_FAILED` | unknown | Fix the store, then retry under the same operation ID |
-| `Errors.InvalidConfigurationError` | `INVALID_CONFIGURATION` | untouched | Fix the options or API usage |
-| `MachineFetch.DisposedError` | `DISPOSED` | untouched | Create a new client |
+| Class | Funds | Next step |
+| --- | --- | --- |
+| `Policy.LimitExceededError` | untouched | Raise `maxPayment`, or skip the request |
+| `Policy.InvalidPaymentError` | untouched | The server sent a challenge that cannot be evaluated |
+| `Funder.NoRouteError` | untouched | Add a funder or route for the payment token |
+| `Funder.InsufficientFundsError` | untouched | Top up one of the funder's input tokens |
+| `Funder.FundingError` | untouched | Retry under the same operation ID |
+| `Funder.FundingRecoveryError` | may have moved | Reconcile `error.operationId` before retrying |
+| `Errors.OperationStoreError` | unknown | Fix the store, then retry under the same operation ID |
+| `Errors.InvalidConfigurationError` | untouched | Fix the options or API usage |
+| `MachineFetch.DisposedError` | untouched | Create a new client |
 
 `Policy.LimitExceededError` and `Policy.InvalidPaymentError` share the `Policy.PaymentPolicyError` base; the funding errors share `Funder.FundingError`. Each function's `ErrorType`, such as `Payment.plan.ErrorType`, lists the errors it can raise, narrowed by `name`.
 
@@ -236,7 +236,7 @@ Every failure has its own class, in the style of viem and Mppx. Each carries a s
 import { Funder, Policy } from 'machine-fetch'
 
 try {
-  await fetchPaid.withOperation(operationId)(url)
+  await fetchPaid(url, { operationId })
 } catch (error) {
   if (error instanceof Funder.FundingRecoveryError) await reconcile(error.operationId)
   else if (error instanceof Policy.LimitExceededError) skip(error.shortMessage)

@@ -7,7 +7,6 @@ export type {
   BaseErrorType,
   GlobalErrorType,
   InvalidConfigurationErrorType,
-  MachineFetchErrorCode as Code,
   MachineFetchErrorOptions as Options,
   MachineFetchErrorType as ErrorType,
   OperationStoreErrorType,

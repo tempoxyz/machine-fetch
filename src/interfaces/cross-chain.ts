@@ -1,5 +1,4 @@
 import type { Address } from 'viem'
-import type { MaybePromise } from './common.js'
 import type { Funder, FundingReceipt } from './funder.js'
 import type { AssetAmount, FundingPolicy } from './policy.js'
 
@@ -85,20 +84,20 @@ export type CrossChainOperation<quote extends CrossChainQuote = CrossChainQuote>
 
 /** Application-owned durable storage; claim must atomically insert only when absent. */
 export type CrossChainOperationStore = Readonly<{
-  get(id: string): MaybePromise<CrossChainOperation | undefined>
+  get(id: string): CrossChainOperation | undefined | Promise<CrossChainOperation | undefined>
   /**
    * Every claimed operation that was not released, with its reference when attached, in no
    * particular order. Completed operations are retained, so reconcile each with `recover`.
    */
-  list(): MaybePromise<readonly CrossChainOperation[]>
-  claim(operation: CrossChainOperation): MaybePromise<boolean>
+  list(): readonly CrossChainOperation[] | Promise<readonly CrossChainOperation[]>
+  claim(operation: CrossChainOperation): boolean | Promise<boolean>
   /** Atomically attach a reference; reject attempts to replace a different reference. */
-  setReference(id: string, reference: string): MaybePromise<void>
+  setReference(id: string, reference: string): void | Promise<void>
   /**
    * Remove a claimed operation that was never submitted, so its ID can be retried with a fresh
    * quote. Must reject when a reference is attached. Without it, such operations stay claimed.
    */
-  release?: ((id: string) => MaybePromise<void>) | undefined
+  release?: ((id: string) => void | Promise<void>) | undefined
 }>
 
 /** Provider state; only completed permits payment credential creation. */
@@ -118,22 +117,22 @@ export type CrossChainStatus = Readonly<{
 export type CrossChainRoute<quote extends CrossChainQuote = CrossChainQuote> = Readonly<{
   name: string
   executionMode?: 'bounded' | 'provider-managed' | undefined
-  quote(request: CrossChainRequest): MaybePromise<quote>
+  quote(request: CrossChainRequest): quote | Promise<quote>
   /** Use request.id for provider idempotency and recovery, before broadcasting. */
-  submit(input: Readonly<{ quote: quote; request: CrossChainRequest }>): MaybePromise<{
-    reference: string
-  }>
+  submit(
+    input: Readonly<{ quote: quote; request: CrossChainRequest }>,
+  ): { reference: string } | Promise<{ reference: string }>
   /** Recover using operation.id/quote when submit returned no reference; never resubmit. */
   status(
     operation: CrossChainOperation<quote>,
     context: Readonly<{ signal: AbortSignal }>,
-  ): MaybePromise<CrossChainStatus>
+  ): CrossChainStatus | Promise<CrossChainStatus>
 }>
 
 /** Options for exact-output cross-network payment funding. */
 export type CrossChainFunderOptions = Readonly<{
   /** Read the destination balance independently of the relay; return atomic units. */
-  balance(account: EvmTokenAccount): MaybePromise<bigint>
+  balance(account: EvmTokenAccount): bigint | Promise<bigint>
   from: EvmTokenAccount
   routes: readonly CrossChainRoute[]
   to: EvmTokenAccount
@@ -147,15 +146,18 @@ export type CrossChainFunderOptions = Readonly<{
   pollIntervalMs?: number | undefined
 }>
 
-/** Explicit replenishment settings for the funder's configured destination account. */
+/**
+ * Explicit replenishment settings for the funder's configured destination account, plus funding
+ * limits. `maxPayment` does not apply: replenishment is not a payment.
+ */
 export type EnsureBalanceOptions = Readonly<{
   minimum: bigint
   target: bigint
   /** Identity shared by quoting and execution; persist it to reconcile ambiguous submission. */
   operationId: string
-  policy?: FundingPolicy | undefined
   signal?: AbortSignal | undefined
-}>
+}> &
+  FundingPolicy
 
 /** Payment funding plus explicit, independently budgeted balance replenishment. */
 export type CrossChainFunder = Funder &
