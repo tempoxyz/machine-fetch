@@ -106,9 +106,7 @@ export function crossChainFunder(options: CrossChainFunderOptions): CrossChainFu
     enforcesFundingSpend: true,
     async recover(operationId, recovery = {}) {
       assertOperationId(operationId)
-      const { deadlineSeconds } = resolvePolicy(
-        recovery.deadlineSeconds === undefined ? {} : { deadlineSeconds: recovery.deadlineSeconds },
-      )
+      const { deadlineSeconds } = resolvePolicy({ deadlineSeconds: recovery.deadlineSeconds })
       return beforeDeadline(
         nowSeconds() + deadlineSeconds,
         operationId,
