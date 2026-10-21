@@ -372,6 +372,8 @@ MachineFetchError
 ├── FundingError
 │   ├── NoRouteError
 │   ├── InsufficientFundsError
+│   │   └── SourceBalanceError
+│   ├── FundingLimitError
 │   └── FundingRecoveryError
 └── OperationStoreError
 ```
@@ -393,12 +395,23 @@ with the error itself, that `match` accepts.
 | `MachineFetch.DisposedError` | A disposed wrapper or x402 binding is called. |
 | `Errors.InvalidConfigurationError` | Policy, funder, route, store, or adapter options are invalid, or an API is misused, such as an empty operation ID, a forged plan, or a second x402 binding. |
 | `Policy.InvalidPaymentError` | A challenge is malformed (amount, network, chain ID, or decimals), or a currency `maxPayment` lacks matching metadata from a resolving funder. |
-| `Policy.LimitExceededError` | The payment exceeds `maxPayment`, or its asset has no `maxPayment` entry. Funding over `maxFundingSpend` makes quotes ineligible and raises `Funder.NoRouteError` instead. |
+| `Policy.LimitExceededError` | The payment exceeds `maxPayment`, or its asset has no `maxPayment` entry. Funding over `maxFundingSpend` makes quotes ineligible and raises `Funder.NoRouteError` instead, with a `Funder.FundingLimitError` for each refused quote among its causes. |
 | `Funder.FundingError` | Funding failed before any funds could have moved. |
 | `Funder.NoRouteError` | No trusted route can acquire the payment asset; `cause` preserves one quote failure or aggregates several. |
 | `Funder.InsufficientFundsError` | `EvmFunder.create` finds no configured input with spendable balance. Cross-chain funders do not read the source balance; a route that cannot fund fails its quote. |
+| `Funder.SourceBalanceError` | A route refused a quote because the funding account holds less of the source asset than it debits, before signing. Carries `network`, `asset`, `required` (the debit before gas), and `held`. Raised by routes and reported among `Funder.NoRouteError` causes. |
+| `Funder.FundingLimitError` | A quote's maximum debit of one asset exceeds its `maxFundingSpend` ceiling (`setting: 'maxFundingSpend'`), or a Tempo auto-swap input's signer spending limit is below the swap's budget (`setting: 'spendLimit'`), so it was refused before signing. Carries `network`, `asset`, `required`, and `limit` (zero for an asset with no `maxFundingSpend` entry). Reported among `Funder.NoRouteError` causes. |
 | `Funder.FundingRecoveryError` | Funds may have moved; reconcile `operationId` before retrying. |
 | `Errors.OperationStoreError` | A store could not be created, or a read or write failed, such as a corrupt record, a conflicting reference, or an I/O or quota error; `cause` is the original error. |
+
+`Funder.cheapestRefusal(error, type?)` searches an error and its causes, breadth first through
+`cause` and every `AggregateError`'s `errors`, for `Funder.FundingLimitError` and
+`Funder.SourceBalanceError` refusals, and returns the one with the smallest `required`, the first
+found on a tie. Without `type`, a limit refusal wins over any balance refusal, because its route
+quoted and passed the route's own checks. With `type`, only that class is considered. It returns
+undefined when no refusal is found. Routes and custom funders should raise these two classes, rather
+than a plain `Funder.FundingError`, whenever they know the amounts, so applications can report the
+fix.
 
 Policy errors occur before any funds move. Custom funders throw `Funder.FundingError` directly, with
 an optional `hint`, when funding failed before any funds could have moved. Funders and routes must raise `Funder.FundingRecoveryError` whenever funds may have
@@ -519,6 +532,29 @@ read rejects the payment before signing. The context then sets `fallback: false`
 and later swap only from the inputs offered; earlier versions ignore it and may still try pathUSD
 or USDC after them. When no input qualifies, auto-swap is disabled for the payment. Fees the signer
 pays in an input token count against its limit too and are not included.
+
+The object form also takes `balance`, a function or `Errors.InvalidConfigurationError` at creation.
+It reads the payer's balance of a Tempo token, given the payment's `network`, the `token`, and the
+`payer` when the host supplied one. It is read only when some input is eligible, starting with the
+requested token. When the payer holds at least the payment amount, swapping is disabled and the
+preparation carries an `available` receipt for the payment. Otherwise the inputs' balances are read
+concurrently with their limits, and an input is offered only when the payer holds at least the
+swap's maximum input, the payment amount plus `maxSlippageBps`, rounded up. The context sets
+`fallback: false`. A value that is not a non-negative bigint rejects with `Funder.FundingError`. With
+`balance`, a payment that no input can fund is refused before signing with `Funder.NoRouteError`.
+Its `cause` holds one refusal per input, or the refusal itself for a single input: a
+`Funder.SourceBalanceError` when the payer holds less than the maximum input, otherwise a
+`Funder.FundingLimitError` with `setting: 'spendLimit'`, `limit` the remaining limit, and `required`
+twice the maximum input. Without `balance`, a `spendLimit` that rules out every input still
+disables the swap, because the payer may hold the requested token.
+
+The object form also takes `defer`, a function or `Errors.InvalidConfigurationError` at creation.
+It receives the payment requirement and `{ payer }`, and runs before any other reader, only when
+some input is eligible. `true` leaves the payment to another settlement the method supports, such
+as a machine token Mppx tries first: swapping is disabled and nothing else is read. `false`
+continues as configured. Any other value rejects with `Funder.FundingError`. A rejected read from
+any reader rejects the payment before signing, and cancellation during a read rejects with the
+signal's reason.
 
 Mppx (0.12 and 0.13) appends pathUSD and USDC to every auto-swap list, so configured tokens set
 priority. They do not form an allowlist.
@@ -684,7 +720,10 @@ without `maxFundingSpend`. Terminal status may report actual input and output am
 `maxFundingSpend` caps the maximum debit in each asset for one funding operation. The input maximum
 and all additional fees are summed per network and asset; included fees are not added twice. Every
 debited asset needs a ceiling. No exchange rate or gas price is inferred. Quotes missing accounting
-are ineligible when a cap is configured. Payment-only `maxPayment` remains independent.
+are ineligible when a cap is configured. Payment-only `maxPayment` remains independent. A
+well-formed bounded quote over a ceiling is refused with a `Funder.FundingLimitError` for the first
+asset over its ceiling, the source asset first and then fees in quote order, which joins the other
+route failures in the `Funder.NoRouteError` cause.
 
 Before submitting, the orchestrator atomically claims and persists the operation ID, route,
 requirement key, request, and validated quote. Only the successful claimant may submit. It saves

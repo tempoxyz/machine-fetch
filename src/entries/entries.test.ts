@@ -39,10 +39,13 @@ const entries: readonly {
         OperationStoreError: errors.OperationStoreError,
       },
       Funder: {
+        cheapestRefusal: errors.cheapestRefusal,
         FundingError: errors.FundingError,
+        FundingLimitError: errors.FundingLimitError,
         FundingRecoveryError: errors.FundingRecoveryError,
         InsufficientFundsError: errors.InsufficientFundsError,
         NoRouteError: errors.NoRouteError,
+        SourceBalanceError: errors.SourceBalanceError,
       },
       MachineFetch: {
         DisposedError: errors.DisposedError,

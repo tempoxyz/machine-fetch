@@ -3,7 +3,13 @@ import type { Address } from 'viem'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { baseUsdcAccount, tempoOusdAccount } from '../../test/fixtures/accounts.js'
 import { fundingState } from '../../test/fixtures/cross-chain.js'
-import { FundingError, InvalidConfigurationError, NoRouteError } from '../core/errors.js'
+import {
+  cheapestRefusal,
+  FundingError,
+  FundingLimitError,
+  InvalidConfigurationError,
+  NoRouteError,
+} from '../core/errors.js'
 import { resolvePolicy } from '../core/policy.js'
 import { acquiredReceipt, availableReceipt } from '../core/receipt.js'
 import type {
@@ -18,7 +24,7 @@ import type {
 } from '../interfaces/cross-chain.js'
 import type { FundContext } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
-import type { ResolvedPaymentPolicy } from '../interfaces/policy.js'
+import type { AssetAmount, ResolvedPaymentPolicy } from '../interfaces/policy.js'
 import { crossChainFunder } from './cross-chain.js'
 
 const signal = new AbortController().signal
@@ -1021,28 +1027,6 @@ describe('quote guarantees and funding limits', () => {
       changes: { fees: [{ ...inputFee(1n), network: 'eip155:1' }] },
     },
     { name: 'an included fee above the maximum input', changes: { fees: [inputFee(102n)] } },
-    { name: 'a fee above its cap', changes: { fees: [gasFee(4n)] }, policy: capped },
-    {
-      name: 'a maximum input above its cap',
-      policy: resolvePolicy({
-        maxSlippageBps: 50,
-        maxFundingSpend: [
-          { network: from.network, asset: from.asset, amount: 100n },
-          { network: from.network, asset: gas, amount: 3n },
-        ],
-      }),
-    },
-    {
-      name: 'a fee asset without a cap',
-      policy: resolvePolicy({
-        maxFundingSpend: [{ network: from.network, asset: from.asset, amount: 1_000n }],
-      }),
-    },
-    {
-      name: 'duplicate fee entries summing above a cap',
-      changes: { fees: [gasFee(2n), gasFee(2n)] },
-      policy: capped,
-    },
   ]
   const managedOnly: typeof declined = [
     { name: 'a spend cap', policy: capped },
@@ -1072,6 +1056,92 @@ describe('quote guarantees and funding limits', () => {
       expect(f.entries.size).toBe(0)
     },
   )
+
+  const sourceCap = (amount: bigint) => ({ network: from.network, asset: from.asset, amount })
+  const gasCap = (amount: bigint) => ({ network: from.network, asset: gas, amount })
+  const overSource = { network: from.network, asset: from.asset, required: 101n, limit: 100n }
+  test.each<{
+    name: string
+    changes?: Readonly<Record<string, unknown>>
+    limits: readonly AssetAmount[]
+    refusal: ConstructorParameters<typeof FundingLimitError>[0]
+  }>([
+    {
+      name: 'a fee above its cap',
+      changes: { fees: [gasFee(4n)] },
+      limits: [sourceCap(105n), gasCap(3n)],
+      refusal: { network: from.network, asset: gas, required: 4n, limit: 3n },
+    },
+    {
+      name: 'a maximum input above its cap, counting no included fee',
+      limits: [sourceCap(100n), gasCap(3n)],
+      refusal: overSource,
+    },
+    {
+      name: 'the source over its cap before a fee over its own',
+      changes: { fees: [gasFee(4n)] },
+      limits: [gasCap(3n), sourceCap(100n)],
+      refusal: overSource,
+    },
+    {
+      name: 'a fee asset without a cap',
+      limits: [sourceCap(1_000n)],
+      refusal: { network: from.network, asset: gas, required: 3n, limit: 0n },
+    },
+    {
+      name: 'duplicate fee entries summing above a cap',
+      changes: { fees: [gasFee(2n), gasFee(2n)] },
+      limits: [sourceCap(105n), gasCap(3n)],
+      refusal: { network: from.network, asset: gas, required: 4n, limit: 3n },
+    },
+    {
+      name: 'a cap naming the asset in another letter case',
+      limits: [{ ...sourceCap(100n), asset: ousdUpper }, gasCap(3n)],
+      refusal: overSource,
+    },
+  ])(
+    'refuses a bounded quote with $name, reporting what it needs',
+    async ({ changes, limits, refusal }) => {
+      const f = setup({ quote: (request) => quote(request, changes) })
+      const policy = resolvePolicy({ maxSlippageBps: 50, maxFundingSpend: limits })
+      const error = await rejectionOf(f.funder.prepare(requirement, context({ policy })))
+      expect(error).toStrictEqual(noRoute)
+      expect((error as Error).cause).toStrictEqual(new FundingLimitError(refusal))
+      expect(f.submit).not.toHaveBeenCalled()
+      expect(f.entries.size).toBe(0)
+    },
+  )
+
+  test('keeps every route refusal, so the cheapest can be found', async () => {
+    const funder = crossChainFunder({
+      ...fundingState(),
+      from,
+      to,
+      routes: [
+        quoting('relay', (request) => quote(request, { amountIn: 100n, maxAmountIn: 101n })),
+        quoting('stargate', (request) =>
+          quote(request, { amountIn: 99n, maxAmountIn: 99n, fees: [gasFee(4n)] }),
+        ),
+      ],
+      balance: () => 0n,
+    })
+    const policy = resolvePolicy({
+      maxSlippageBps: 50,
+      maxFundingSpend: [sourceCap(98n), gasCap(3n)],
+    })
+    const error = await rejectionOf(funder.prepare(requirement, context({ policy })))
+    expect(error).toStrictEqual(noRoute)
+    expect((error as Error).cause).toStrictEqual(
+      new AggregateError(
+        [
+          new FundingLimitError({ ...overSource, limit: 98n }),
+          new FundingLimitError({ ...overSource, required: 99n, limit: 98n }),
+        ],
+        'Cross-chain quote failures',
+      ),
+    )
+    expect(cheapestRefusal(error)).toMatchObject({ required: 99n, limit: 98n })
+  })
 
   test.each<{
     name: string
@@ -1243,7 +1313,14 @@ describe('explicit balance replenishment', () => {
           maxFundingSpend: [{ network: from.network, asset: from.asset, amount: 100n }],
         }),
       ),
-      noRoute,
+      new NoRouteError('No trusted cross-chain route can fund the payment', {
+        cause: new FundingLimitError({
+          network: from.network,
+          asset: from.asset,
+          required: 101n,
+          limit: 100n,
+        }),
+      }),
     )
     await rejectsExactly(f.funder.ensureBalance(topUp({ maxSlippageBps: 0 })), noRoute)
     await expect(f.funder.ensureBalance(topUp({ maxSlippageBps: 100 }))).resolves.toMatchObject({

@@ -75,6 +75,17 @@ export function reconcile(error: Errors.ErrorType): string | undefined {
   return undefined
 }
 
+// A route refusal narrows to what funding needed; the type argument narrows the kind.
+export function refusal(error: unknown): bigint | undefined {
+  const limit = Funder.cheapestRefusal(error, Funder.FundingLimitError)
+  if (limit) return limit.required - limit.limit
+  const short = Funder.cheapestRefusal(error, Funder.SourceBalanceError)
+  if (short) return short.required - short.held
+  const any: Funder.Refusal | undefined = Funder.cheapestRefusal(error)
+  // @ts-expect-error only a SourceBalanceError reports what the account holds
+  return any?.held
+}
+
 // Each function's ErrorType lists only what it can raise, plus GlobalErrorType.
 export function planFailure(error: Payment.plan.ErrorType): string {
   if (error.name === 'Policy.LimitExceededError') return error.shortMessage

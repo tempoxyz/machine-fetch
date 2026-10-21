@@ -77,7 +77,7 @@ type BaseErrorType = Errors.BaseError & {
 Every error machine-fetch raises, discriminated by `name`. A paid request can also reject with upstream errors from Fetch, the protocol client, or a funder, so keep a default branch.
 
 ```ts
-type ErrorType = MachineFetch.DisposedErrorType | Errors.InvalidConfigurationErrorType | Policy.InvalidPaymentErrorType | Policy.LimitExceededErrorType | Funder.FundingErrorType | Funder.NoRouteErrorType | Funder.InsufficientFundsErrorType | Funder.FundingRecoveryErrorType | Errors.OperationStoreErrorType;
+type ErrorType = MachineFetch.DisposedErrorType | Errors.InvalidConfigurationErrorType | Policy.InvalidPaymentErrorType | Policy.LimitExceededErrorType | Funder.FundingErrorType | Funder.NoRouteErrorType | Funder.InsufficientFundsErrorType | Funder.FundingLimitErrorType | Funder.SourceBalanceErrorType | Funder.FundingRecoveryErrorType | Errors.OperationStoreErrorType;
 ```
 
 #### `Errors.GlobalErrorType`
@@ -129,6 +129,23 @@ type Options = Readonly<{
 
 The funder interface, its receipts, and the errors funders raise. A funder acquires the payment asset when the wallet does not hold it.
 
+#### `Funder.cheapestRefusal`
+
+The refusal needing the least among `error` and its causes, searched breadth first through `cause` and every `AggregateError`'s `errors`, such as the route quotes a `Funder.NoRouteError` preserves. Pass `type` to consider only `Funder.FundingLimitError`s or only `Funder.SourceBalanceError`s. Without it, a `Funder.FundingLimitError` wins over any `Funder.SourceBalanceError`: its route quoted and passed the route's own checks, so raising the limit to its `required` lets it run. Ties go to the refusal found first; undefined means no route reported what it needed.
+
+```ts
+try {
+  await fetchPaid(url, { operationId })
+} catch (error) {
+  const limit = Funder.cheapestRefusal(error, Funder.FundingLimitError)
+  if (limit) console.log(`Raise maxFundingSpend to ${limit.required} of ${limit.asset}`)
+}
+```
+
+```ts
+const cheapestRefusal: <refusal extends Funder.Refusal = Funder.Refusal>(error: unknown, type?: (abstract new (...args: never[]) => refusal) | undefined) => refusal | undefined
+```
+
 #### `class Funder.FundingError`
 
 A funder could not prepare the required asset, and no funds moved. Custom funders throw it directly, optionally with their own `hint`.
@@ -138,6 +155,27 @@ class FundingError extends Errors.BaseError {
   constructor(shortMessage: string, options?: Errors.Options & Readonly<{
         hint?: string | undefined;
     }>);
+}
+```
+
+#### `class Funder.FundingLimitError`
+
+Funding would debit more of one asset than a limit allows, so it was refused before anything was signed. With `setting: 'maxFundingSpend'`, a route's quote exceeds that policy ceiling: `required` is its maximum debit of `asset`, fees and gas included, and `limit` the ceiling, zero for an asset with no entry. With `setting: 'spendLimit'`, a Tempo auto-swap input's remaining signer spending limit, `limit`, is below the `required` budget of the swap's approve and pull.
+
+```ts
+class FundingLimitError extends Funder.FundingError {
+  constructor(amounts: Funder.RefusalAmounts & Readonly<{
+        limit: bigint;
+        setting?: Funder.LimitSetting | undefined;
+    }>, options?: Errors.Options & Readonly<{
+        message?: string | undefined;
+        hint?: string | undefined;
+    }>);
+  readonly asset: string;
+  readonly limit: bigint;
+  readonly network: string;
+  readonly required: bigint;
+  readonly setting: Funder.LimitSetting;
 }
 ```
 
@@ -162,7 +200,9 @@ The configured account does not have enough spendable balance.
 
 ```ts
 class InsufficientFundsError extends Funder.FundingError {
-  constructor(shortMessage: string, options?: Errors.Options);
+  constructor(shortMessage: string, options?: Errors.Options & Readonly<{
+        hint?: string | undefined;
+    }>);
 }
 ```
 
@@ -173,6 +213,25 @@ No trusted route could acquire the required asset; `cause` preserves quote failu
 ```ts
 class NoRouteError extends Funder.FundingError {
   constructor(shortMessage: string, options?: Errors.Options);
+}
+```
+
+#### `class Funder.SourceBalanceError`
+
+The funding account holds less of the source asset than a route's quote would debit, so the route refused it before signing a transaction that would revert. `required` is the debit before gas; `held` is the balance read.
+
+```ts
+class SourceBalanceError extends Funder.InsufficientFundsError {
+  constructor(amounts: Funder.RefusalAmounts & Readonly<{
+        held: bigint;
+    }>, options?: Errors.Options & Readonly<{
+        message?: string | undefined;
+        hint?: string | undefined;
+    }>);
+  readonly asset: string;
+  readonly held: bigint;
+  readonly network: string;
+  readonly required: bigint;
 }
 ```
 
@@ -279,6 +338,16 @@ type FundingErrorType = Funder.FundingError & {
 };
 ```
 
+#### `Funder.FundingLimitErrorType`
+
+`Funder.FundingLimitError` narrowed by `name`.
+
+```ts
+type FundingLimitErrorType = Funder.FundingLimitError & {
+    name: 'Funder.FundingLimitError';
+};
+```
+
 #### `Funder.FundingRecoveryErrorType`
 
 `Funder.FundingRecoveryError` narrowed by `name`.
@@ -299,6 +368,14 @@ type InsufficientFundsErrorType = Funder.InsufficientFundsError & {
 };
 ```
 
+#### `Funder.LimitSetting`
+
+Which setting bounds a `Funder.FundingLimitError`.
+
+```ts
+type LimitSetting = 'maxFundingSpend' | 'spendLimit';
+```
+
 #### `Funder.NoRouteErrorType`
 
 `Funder.NoRouteError` narrowed by `name`.
@@ -315,6 +392,39 @@ Evidence that a payment asset was already available or acquired.
 
 ```ts
 type Receipt = Funder.AvailableReceipt | Funder.AcquiredReceipt;
+```
+
+#### `Funder.Refusal`
+
+A refusal that reports what funding needed.
+
+```ts
+type Refusal = Funder.FundingLimitError | Funder.SourceBalanceError;
+```
+
+#### `Funder.RefusalAmounts`
+
+The amounts a route refusal reports, in atomic units of `asset` on `network`.
+
+```ts
+type RefusalAmounts = Readonly<{
+    /** Network of the debited asset. */
+    network: string;
+    /** The debited asset. */
+    asset: string;
+    /** What funding through the refusing route needs of `asset`, in atomic units. */
+    required: bigint;
+}>;
+```
+
+#### `Funder.SourceBalanceErrorType`
+
+`Funder.SourceBalanceError` narrowed by `name`.
+
+```ts
+type SourceBalanceErrorType = Funder.SourceBalanceError & {
+    name: 'Funder.SourceBalanceError';
+};
 ```
 
 ### `MachineFetch`
@@ -419,7 +529,48 @@ type AutoSwap = boolean | Readonly<{
      * later), and auto-swap is disabled when none qualifies.
      */
     spendLimit?: MachineFetch.AutoSwapSpendLimit | undefined;
+    /**
+     * Reads the payer's balance of a Tempo token, in atomic units. With it, a payer that holds
+     * the requested token is not offered a swap, and the payment gets an `available` receipt;
+     * otherwise only inputs it holds at least the swap's maximum input of, the payment amount
+     * plus `maxSlippageBps`, are offered (`fallback: false`). When no input qualifies, `prepare`
+     * rejects before signing with `Funder.NoRouteError`, whose cause holds one refusal per
+     * input: `Funder.SourceBalanceError` when the payer holds too little, else
+     * `Funder.FundingLimitError` with `setting: 'spendLimit'` when `spendLimit` is too low.
+     * Without it, a `spendLimit` that rules out every input disables the swap instead, because
+     * the payer may already hold the requested token.
+     */
+    balance?: MachineFetch.AutoSwapBalance | undefined;
+    /**
+     * Return `true` to leave the payment to another settlement the method supports, such as a
+     * machine token Mppx tries first: auto-swap is disabled for it, and no balance or limit is
+     * read. Called before any other read, for every payment the funder would prepare.
+     */
+    defer?: MachineFetch.AutoSwapDefer | undefined;
 }>;
+```
+
+#### `MachineFetch.AutoSwapBalance`
+
+Balance of a Tempo token held by one payment's payer, in atomic units.
+
+```ts
+type AutoSwapBalance = (input: Readonly<{
+    network: string;
+    token: Address;
+    /** The account that will sign the payment, when the host supplied it. */
+    payer?: string | undefined;
+}>) => bigint | Promise<bigint>;
+```
+
+#### `MachineFetch.AutoSwapDefer`
+
+Whether another settlement takes a payment, so the Tempo funder must not swap for it.
+
+```ts
+type AutoSwapDefer = (requirement: Payment.Requirement, context: Readonly<{
+    payer?: string | undefined;
+}>) => boolean | Promise<boolean>;
 ```
 
 #### `MachineFetch.AutoSwapSpendLimit`

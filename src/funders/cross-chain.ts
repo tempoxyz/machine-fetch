@@ -1,5 +1,10 @@
 import { failureCause, settleConcurrent } from '../core/concurrent.js'
-import { FundingError, InvalidConfigurationError, NoRouteError } from '../core/errors.js'
+import {
+  FundingError,
+  FundingLimitError,
+  InvalidConfigurationError,
+  NoRouteError,
+} from '../core/errors.js'
 import { immutableSnapshot } from '../core/immutable.js'
 import {
   addSlippage,
@@ -397,9 +402,13 @@ async function selectQuote(
     settings.concurrency,
     async (route): Promise<Candidate | undefined> => {
       const quote: unknown = immutableSnapshot(await quoteRoute(route, request, settings.timeoutMs))
-      return validQuote(quote, request) && validGuarantees(quote, request, route, limits)
-        ? { quote, route }
-        : undefined
+      if (!validQuote(quote, request) || !validGuarantees(quote, request, route, limits))
+        return undefined
+      // A quote over a ceiling is reported, so the caller can learn what raising it would allow.
+      const refusal =
+        limits && fundingLimitRefusal(quote as BoundedCrossChainQuote, request, limits)
+      if (refusal) throw refusal
+      return { quote, route }
     },
   )
   // Quotes may expire while slower routes finish. The first configured route wins ties.
@@ -628,18 +637,40 @@ function validGuarantees(
   )
     return false
   const source = assetKey(request.from)
-  const debits: AssetAmount[] = [{ ...request.from, amount: maxAmountIn }]
-  for (const fee of fees) {
-    if (!fee.includedInAmountIn) debits.push(fee)
-    else if (assetKey(fee) !== source || fee.amount > maxAmountIn) return false
-  }
-  if (!limits) return true
-  const totals = new Map<string, bigint>()
-  for (const debit of debits)
-    totals.set(assetKey(debit), (totals.get(assetKey(debit)) ?? 0n) + debit.amount)
-  return [...totals].every(([key, amount]) =>
-    limits.some((limit) => assetKey(limit) === key && amount <= limit.amount),
+  return fees.every(
+    (fee) => !fee.includedInAmountIn || (assetKey(fee) === source && fee.amount <= maxAmountIn),
   )
+}
+
+/**
+ * The refusal for the first debited asset, the source first, whose maximum debit exceeds its
+ * `maxFundingSpend` ceiling, or zero for an asset with none; undefined when every debit fits.
+ */
+function fundingLimitRefusal(
+  quote: BoundedCrossChainQuote,
+  request: CrossChainRequest,
+  limits: readonly AssetAmount[],
+): FundingLimitError | undefined {
+  const totals = new Map<string, AssetAmount>()
+  for (const debit of [
+    { network: request.from.network, asset: request.from.asset, amount: quote.maxAmountIn },
+    ...quote.fees.filter((fee) => !fee.includedInAmountIn),
+  ]) {
+    const key = assetKey(debit)
+    const total = totals.get(key)
+    totals.set(key, { ...debit, amount: (total?.amount ?? 0n) + debit.amount })
+  }
+  for (const [key, debit] of totals) {
+    const limit = limits.find((entry) => assetKey(entry) === key)?.amount ?? 0n
+    if (debit.amount > limit)
+      return new FundingLimitError({
+        network: debit.network,
+        asset: debit.asset,
+        required: debit.amount,
+        limit,
+      })
+  }
+  return undefined
 }
 
 function validFees(fees: unknown): fees is readonly CrossChainFee[] {
