@@ -4,6 +4,7 @@ import { fromX402, x402Fetch, x402Requirement } from '../adapters/x402.js'
 import * as errors from '../core/errors.js'
 import { machineFetchFrom } from '../core/machine-fetch.js'
 import { fundPayment, planPayment } from '../core/prepare.js'
+import * as refusals from '../core/refusals.js'
 import { crossChainFunder } from '../funders/cross-chain.js'
 import { evmFunder, evmRoute } from '../funders/evm.js'
 import { evmAmount, evmTokenAccount } from '../funders/tokens.js'
@@ -41,7 +42,7 @@ const entries: readonly {
         OperationStoreError: errors.OperationStoreError,
       },
       Funder: {
-        cheapestRefusal: errors.cheapestRefusal,
+        cheapestRefusal: refusals.cheapestRefusal,
         FundingError: errors.FundingError,
         FundingLimitError: errors.FundingLimitError,
         FundingRecoveryError: errors.FundingRecoveryError,

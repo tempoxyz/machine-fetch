@@ -46,7 +46,11 @@ export type CrossChainQuoteBase = Readonly<{
   reference: string
 }>
 
-/** A fee maximum; included fees are already covered by maxAmountIn. */
+/**
+ * A fee maximum; included fees are already covered by maxAmountIn. A `provider` fee outside
+ * `amountIn` is charged as quoted, so it also ranks the route; a fee that varies belongs in
+ * `amountIn` and `maxAmountIn` instead. Gas fees are maxima and do not rank routes.
+ */
 export type CrossChainFee = AssetAmount &
   Readonly<{
     kind: 'provider' | 'gas'

@@ -86,6 +86,13 @@ export function refusal(error: unknown): bigint | undefined {
   return any?.held
 }
 
+// A custom funder may throw a refusal directly, so Payment.fund lists both by name.
+export function fundRefusal(error: Payment.fund.ErrorType): bigint | undefined {
+  if (error.name === 'Funder.SourceBalanceError') return error.held
+  if (error.name === 'Funder.FundingLimitError') return error.limit
+  return undefined
+}
+
 // Each function's ErrorType lists only what it can raise, plus GlobalErrorType.
 export function planFailure(error: Payment.plan.ErrorType): string {
   if (error.name === 'Policy.LimitExceededError') return error.shortMessage

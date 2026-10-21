@@ -2,13 +2,13 @@ import { type Address, getAddress } from 'viem'
 import { defineToken, type Token } from 'viem/tokens'
 import { describe, expect, expectTypeOf, test, vi } from 'vitest'
 import {
-  cheapestRefusal,
   FundingError,
   FundingLimitError,
   InvalidConfigurationError,
   NoRouteError,
   SourceBalanceError,
 } from '../core/errors.js'
+import { cheapestRefusal } from '../core/refusals.js'
 import type { FundContext, Funder, PaymentPreparation } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
 import type { ResolvedPaymentPolicy } from '../interfaces/policy.js'
@@ -535,6 +535,56 @@ describe('balances, refusals, and deferral', () => {
     )
   })
 
+  test.each<[string, number, bigint, bigint]>([
+    ['more decimals', 18, 100n, 101n * 10n ** 12n],
+    ['fewer decimals, rounding up', 2, 100n, 1n],
+    // 1_000_000 at 100 bps is 1_010_000, exactly 101 in two decimals.
+    ['fewer decimals, exactly', 2, 1_000_000n, 101n],
+    ['the same decimals', 6, 100n, 101n],
+  ])('bounds an input with %s in its own units', async (_name, decimals, amount, maxIn) => {
+    const payment = { ...requirement, amount }
+    const wide = defineToken({ addresses: { 4217: ousd }, currency: 'USD', decimals })
+    const balance = holding({ [ousd]: maxIn })
+    const spendLimit = limited({ [ousd]: 2n * maxIn, [tempoUsdc]: 0n })
+    await expect(
+      tempoFunder({ tokens: [wide], balance, spendLimit }).prepare(payment, context()),
+    ).resolves.toStrictEqual(allowlist([ousd]))
+    balance.mockImplementation(({ token }) => (token === ousd ? maxIn - 1n : 0n))
+    const error = await rejection(
+      tempoFunder({ tokens: [wide], balance }).prepare(payment, context()),
+    )
+    expect(
+      cheapestRefusal(error, SourceBalanceError, { network: requirement.network, asset: ousd }),
+    ).toMatchObject({
+      required: maxIn,
+      held: maxIn - 1n,
+    })
+    balance.mockImplementation(({ token }) => (token === ousd ? maxIn : 0n))
+    spendLimit.mockImplementation(({ token }) => (token === ousd ? 2n * maxIn - 1n : 0n))
+    const limited_ = await rejection(
+      tempoFunder({ tokens: [wide], balance, spendLimit }).prepare(payment, context()),
+    )
+    expect(
+      cheapestRefusal(limited_, FundingLimitError, { network: requirement.network, asset: ousd }),
+    ).toMatchObject({
+      required: 2n * maxIn,
+      limit: 2n * maxIn - 1n,
+    })
+  })
+
+  test('offers an input in another currency unchecked, without a parity bound', async () => {
+    const balance = holding({ [ousd]: maxAmountIn, [tempoUsdc]: 0n })
+    const spendLimit = limited({ [eurc]: 0n, [ousd]: 2n * maxAmountIn, [tempoUsdc]: 0n })
+    const funder = tempoFunder({ tokens: [token(eurc, 'EUR'), token(ousd)], balance, spendLimit })
+    await expect(
+      funder.prepare(requirement, context({ sameCurrencyOnly: false })),
+    ).resolves.toStrictEqual(allowlist([eurc, ousd]))
+    const read = (reader: typeof balance | typeof spendLimit) =>
+      reader.mock.calls.map(([input]) => input.token)
+    expect(read(balance)).toEqual([pathUsd, ousd, tempoUsdc])
+    expect(read(spendLimit)).toEqual([ousd, tempoUsdc])
+  })
+
   test('keeps a sole refusal as the cause', async () => {
     const error = await rejection(
       tempoFunder({ balance: holding({ [tempoUsdc]: 7n }) }).prepare(requirement, context()),
@@ -602,6 +652,18 @@ describe('balances, refusals, and deferral', () => {
     await expect(tempoFunder({ defer }).prepare(requirement, context())).rejects.toStrictEqual(
       new FundingError('Tempo auto-swap defer must return a boolean'),
     )
+  })
+
+  test('reports cancellation over a malformed deferral that arrives after it', async () => {
+    const controller = new AbortController()
+    const reason = new Error('cancelled')
+    const defer = vi.fn(() => {
+      controller.abort(reason)
+      return 'yes' as never
+    })
+    await expect(
+      tempoFunder({ defer }).prepare(requirement, { ...context(), signal: controller.signal }),
+    ).rejects.toBe(reason)
   })
 
   test('never returns context after cancellation during the deferral', async () => {

@@ -18,6 +18,14 @@ describe('settleConcurrent', () => {
     expect(failures).toEqual([new Error('two')])
   })
 
+  test('keeps failures in input order, however they settle, including undefined ones', async () => {
+    const { failures } = await settleConcurrent([30, 0, 10], 3, async (delay) => {
+      await new Promise((resolve) => setTimeout(resolve, delay))
+      throw delay === 0 ? undefined : new Error(`after ${delay}`)
+    })
+    expect(failures).toEqual([new Error('after 30'), undefined, new Error('after 10')])
+  })
+
   test.each([
     { failures: [], expected: undefined },
     { failures: ['only'], expected: 'only' },

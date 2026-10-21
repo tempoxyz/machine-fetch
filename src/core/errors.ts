@@ -184,7 +184,14 @@ export class FundingLimitError extends FundingError {
 
   constructor(
     amounts: RefusalAmounts &
-      Readonly<{ limit: bigint; setting?: FundingLimitSetting | undefined }>,
+      Readonly<{
+        limit: bigint
+        /**
+         * The setting that set `limit`.
+         * @default 'maxFundingSpend'
+         */
+        setting?: FundingLimitSetting | undefined
+      }>,
     options: MachineFetchErrorOptions &
       Readonly<{ message?: string | undefined; hint?: string | undefined }> = {},
   ) {
@@ -246,37 +253,6 @@ export class SourceBalanceError extends InsufficientFundsError {
 
 /** A refusal that reports what funding needed. */
 export type FundingRefusal = FundingLimitError | SourceBalanceError
-
-/**
- * The refusal needing the least among `error` and its causes, breadth first through `cause` and
- * `AggregateError.errors`; limit refusals win over balance refusals unless `type` narrows them.
- */
-export function cheapestRefusal<refusal extends FundingRefusal = FundingRefusal>(
-  error: unknown,
-  type?: (abstract new (...args: never[]) => refusal) | undefined,
-): refusal | undefined {
-  const found: FundingRefusal[] = []
-  const seen = new Set<unknown>()
-  const queue = [error]
-  while (queue.length > 0) {
-    const current = queue.shift()
-    if (!(current instanceof Error) || seen.has(current)) continue
-    seen.add(current)
-    if (current instanceof FundingLimitError || current instanceof SourceBalanceError)
-      found.push(current)
-    // Stryker disable next-line ArrayDeclaration: non-Error entries are skipped, so filler changes nothing
-    queue.push(current.cause, ...(current instanceof AggregateError ? current.errors : []))
-  }
-  const least = (candidates: readonly FundingRefusal[]) =>
-    candidates.reduce<FundingRefusal | undefined>(
-      (best, candidate) => (!best || candidate.required < best.required ? candidate : best),
-      undefined,
-    )
-  if (type) return least(found.filter((refusal) => refusal instanceof type)) as refusal | undefined
-  return (least(found.filter((refusal) => refusal instanceof FundingLimitError)) ?? least(found)) as
-    | refusal
-    | undefined
-}
 
 /** Funding may have moved assets; reconcile `operationId` before retrying under a new one. */
 export class FundingRecoveryError extends FundingError {
