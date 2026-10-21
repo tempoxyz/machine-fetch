@@ -14,6 +14,7 @@ pnpm test:e2e
 | [Access key spending limits](./swap-with-key-limit/) | `pnpm example:swap-with-key-limit` |
 | [Uniswap + x402](./swap-x402/client.ts) | `pnpm example:swap-x402` |
 | [Cross-chain + x402](./cross-chain-swap/client.ts) | `pnpm example:cross-chain-swap` |
+| [Stargate + x402](./stargate-bridge/client.ts) | `pnpm example:stargate-bridge` |
 
 Each command starts fresh containers, seeds liquidity, verifies real payments, and cleans up.
 Docker Compose runs Anvil Tempo (31337) and EVM (31338) nodes without forks. [Shared test

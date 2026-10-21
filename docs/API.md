@@ -12,6 +12,7 @@ Behavior is specified in [SPEC.md](../SPEC.md); guides are in [INTEGRATIONS.md](
 | [`machine-fetch/mppx`](#machine-fetchmppx) | [`MppxFetch`](#mppxfetch) |
 | [`machine-fetch/privy`](#machine-fetchprivy) | [`PrivyRoute`](#privyroute) |
 | [`machine-fetch/relay`](#machine-fetchrelay) | [`RelayProtocolRoute`](#relayprotocolroute) |
+| [`machine-fetch/stargate`](#machine-fetchstargate) | [`StargateRoute`](#stargateroute) |
 | [`machine-fetch/stores/file`](#machine-fetchstoresfile) | [`FileStore`](#filestore) |
 | [`machine-fetch/stores/local-storage`](#machine-fetchstoreslocal-storage) | [`LocalStorageStore`](#localstoragestore) |
 | [`machine-fetch/stores/memory`](#machine-fetchstoresmemory) | [`MemoryStore`](#memorystore) |
@@ -1817,6 +1818,89 @@ Executable spending bounds; `submit` enforces them against the signed wallet act
 
 ```ts
 type Limits = Pick<CrossChain.BoundedQuote, 'maxAmountIn' | 'fees' | 'expiresAt'>;
+```
+
+## `machine-fetch/stargate`
+
+### `StargateRoute`
+
+A cross-chain route through Stargate's OFT from Tempo, signed with Viem clients.
+
+#### `StargateRoute.create`
+
+Creates a bounded route that bridges a token from Tempo through Stargate's OFT, delivering the exact output. It sizes the amount sent so the receipt covers the output, wraps the LayerZero fee into LZD, and sends every call in one atomic Tempo transaction, paying fees in the source token. It saves the signed transaction's hash before broadcasting and tracks delivery through LayerZero Scan.
+
+```ts
+const route = StargateRoute.create({
+  ...StargateRoute.tempoUsdce,
+  clients: { [tempo.id]: tempoClient, [base.id]: baseClient },
+  balance: true,
+})
+```
+
+```ts
+const create: (options: create.Options) => CrossChain.Route<CrossChain.BoundedQuote>
+```
+
+#### `StargateRoute.create.ErrorType`
+
+Errors `create` can throw while validating options.
+
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+```
+
+#### `StargateRoute.create.Options`
+
+Options for `create`.
+
+```ts
+type Options = Readonly<{
+    /**
+     * Viem clients by chain ID. The Tempo source chain's client reads quotes and signs as the `from`
+     * owner; a destination chain's client confirms delivery receipts and reads balances.
+     */
+    clients: Readonly<Record<number, Evm.Client>>;
+    /** Stargate's OFT for `token` on the source chain. */
+    oft: Address;
+    /** The source token the OFT bridges, such as USDC.e on Tempo. */
+    token: Address;
+    /** LZEndpointDollar, which wraps `token` into the token LayerZero's messaging fee is paid in. */
+    feeWrapper: Address;
+    /** LayerZero endpoint ID of each destination chain, by chain ID. */
+    endpointIds: Readonly<Record<number, number>>;
+    /** The token Stargate delivers on each destination chain, by chain ID, such as native USDC. */
+    destinationTokens: Readonly<Record<number, Address>>;
+    /** Route name; set distinct names to configure several OFTs. @default stargate */
+    name?: string | undefined;
+    /** LayerZero Scan API base URL, which reports delivery. @default https://scan.layerzero-api.com */
+    scanUrl?: string | undefined;
+    /** Fetch implementation override. @default globalThis.fetch */
+    fetch?: typeof globalThis.fetch | undefined;
+    /**
+     * Validity of a quote, and of the transaction signed for it, an integer from 1 to 25 seconds:
+     * messaging fees move with gas prices, and 25 seconds is the longest an expiring nonce allows.
+     * @default 25
+     */
+    quoteTtlSeconds?: number | undefined;
+    /**
+     * Reads the funding account's balance of `token`, and refuses a quote with
+     * `Funder.SourceBalanceError` when it holds less than the amount plus the messaging fee, before
+     * gas is estimated, or less than that plus the declared gas fee, which is also paid in `token`.
+     * `true` reads it through the source client; a function, called with these options as `this`,
+     * reads it itself, in atomic units.
+     * @default false
+     */
+    balance?: boolean | ((account: Evm.TokenAccount) => bigint | Promise<bigint>) | undefined;
+}>;
+```
+
+#### `StargateRoute.tempoUsdce`
+
+Stargate's USDC.e OFT on Tempo mainnet (`0x8c76…4392`), its LZEndpointDollar fee wrapper (`0x0cEb…4cBb`), and native USDC on Base, LayerZero endpoint 30184. Spread it into `create` with `clients`.
+
+```ts
+const tempoUsdce: Readonly<Omit<create.Options, 'clients'>>
 ```
 
 ## `machine-fetch/stores/file`

@@ -10,6 +10,7 @@ import { evmAmount, evmTokenAccount } from '../funders/tokens.js'
 import * as root from '../index.js'
 import { privyCrossChainRoute, privyEvmRoute } from '../routes/privy.js'
 import { relayProtocolRoute } from '../routes/relay-protocol.js'
+import { stargateRoute, tempoUsdce } from '../routes/stargate.js'
 import { fileStore } from '../stores/file.js'
 import { localStorageStore } from '../stores/local-storage.js'
 import { memoryStore } from '../stores/memory.js'
@@ -18,6 +19,7 @@ import * as evm from './evm.js'
 import * as mppx from './mppx.js'
 import * as privy from './privy.js'
 import * as relay from './relay.js'
+import * as stargate from './stargate.js'
 import * as file from './stores/file.js'
 import * as localStorage from './stores/local-storage.js'
 import * as memory from './stores/memory.js'
@@ -90,6 +92,11 @@ const entries: readonly {
     name: 'machine-fetch/relay',
     entry: relay,
     modules: { RelayProtocolRoute: { create: relayProtocolRoute } },
+  },
+  {
+    name: 'machine-fetch/stargate',
+    entry: stargate,
+    modules: { StargateRoute: { create: stargateRoute, tempoUsdce } },
   },
   {
     name: 'machine-fetch/privy',

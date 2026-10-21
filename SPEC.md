@@ -95,12 +95,13 @@ machine-fetch/x402                 X402Fetch: official x402 client adapter
 machine-fetch/evm                  Evm, EvmFunder, EvmRoute: Viem tokens and exact-output routes
 machine-fetch/cross-chain          CrossChain, CrossChainFunder: exact-output relay orchestration
 machine-fetch/relay                RelayProtocolRoute: Relay Protocol route
+machine-fetch/stargate             StargateRoute: Stargate OFT route from Tempo
 machine-fetch/privy                PrivyRoute: Privy wallet-action swap and relay routes
 machine-fetch/stores/*             MemoryStore, LocalStorageStore, FileStore operation stores
 ```
 
 The root entry loads Mppx, so `mppx` and `viem` are required peer dependencies. x402, Privy, Relay
-Protocol, and the stores load only from their own subpaths.
+Protocol, Stargate, and the stores load only from their own subpaths.
 
 ### Naming
 
@@ -890,6 +891,64 @@ quote; the adapter never silently downgrades to an open-ended address or changes
 Executors validate the deposit transfer and await completion exactly as for contract deposits.
 Quote requests include protocol data so contract-deposit executors can recompute and validate order
 IDs.
+
+### Stargate
+
+`StargateRoute.create(options)` is a bounded route that bridges a token from Tempo through
+Stargate's OFT, delivering the exact output, as the Relay route's sibling: it signs with the
+source chain's Viem client in `clients` and builds every call locally from checked values.
+`oft`, `token`, and `feeWrapper` (LZEndpointDollar) are EVM addresses; `endpointIds` maps each
+destination chain ID to its LayerZero endpoint ID, a positive uint32, and `destinationTokens` maps
+it to the token Stargate delivers there. Both must be plain objects. `quoteTtlSeconds` is an integer
+from 1 to 25 and defaults to 25, the longest an expiring nonce allows; `name` defaults to
+`stargate` and `scanUrl` to `https://scan.layerzero-api.com`. Any invalid option throws
+`Errors.InvalidConfigurationError` at creation. `StargateRoute.tempoUsdce` configures Stargate's
+USDC.e OFT on Tempo mainnet (`0x8c76e2F6C5ceDA9AA7772e7efF30280226c44392`), its LZEndpointDollar
+(`0x0cEb237E109eE22374a567c6b09F373C73FA4cBb`), and native USDC on Base, endpoint 30184.
+
+A request is declined with `Funder.FundingError`, before any read, when its source asset is not
+`token`, its destination chain has no endpoint ID or delivered token, or the destination asset is
+not the delivered token; a source chain that is not Tempo is declined too, because only Tempo's fee
+wrapper turns the source token into the LayerZero fee.
+
+`quote` sizes the amount sent with `quoteOFT` so its receipt covers the exact output: starting from
+the output, it scales the amount by the quoted receipt ratio, rounded up, for at most four rounds,
+then steps it down at most twice while the receipt still covers the output. An amount above the
+OFT's current maximum, a zero receipt, or a receipt still short after four rounds rejects with
+`Funder.FundingError`. `quoteSend` gives the messaging fee, which must be positive with no
+LayerZero token fee. With `balance` (`true` for the source client, or a function called with the
+options as `this`), a balance below the amount plus the fee rejects with `Funder.SourceBalanceError`
+before gas is estimated, and a balance below that plus the declared gas fee rejects the same way
+after it. The quote's `amountIn` and `maxAmountIn` are the amount plus the messaging fee, which is
+listed as an included `provider` fee; the `gas` fee, outside the input, is twice the estimated gas
+of the five calls together at the client's maximum fee per gas, in the source token. The quote
+expires after `quoteTtlSeconds`, or at the request deadline when that comes first, and saves the
+endpoint ID, amount, fee, and expiry as its data.
+
+`submit` checks the saved data against the quote and needs a source client that signs as the `from`
+owner and a `saveReference`. It sends five calls in one atomic Tempo transaction that pays fees in
+the source token, uses an expiring nonce, and is valid only before the quote expires: approve the
+fee to the fee wrapper, wrap it into LZD for the `from` owner, approve the LZD to the OFT, approve
+the amount to the OFT, and `sendToken` with the exact output as `minAmountLD` and the `from` owner
+as refund address. The prepared gas limit times its maximum fee per gas must be positive and fit in
+the quote's gas fees in the source token, and the quote must not have expired. The signed
+transaction's hash is saved with `saveReference` before it is broadcast; a failed save broadcasts
+nothing. A broadcast that returns another hash, or a reverted source transaction, rejects with
+`Funder.FundingError`. The reference is the transaction hash.
+
+`status` reports an operation with no saved hash as `refunded`, because the hash is saved before
+broadcasting, and a malformed reference as `actionRequired`. A reverted source transaction is
+`refunded`. One with no receipt is `refunded` once the source chain's latest block is more than 60
+seconds past the quote's expiry, and `pending` until then or while the block cannot be read; a
+receipt read that fails otherwise is `pending`. A landed send is then looked up on LayerZero Scan
+at `/v1/messages/tx/{hash}`, with fetch called without a receiver. Not found, rate limited, server
+errors, network failures, and an unreadable body are `pending`, unless the request was cancelled;
+another HTTP error, a body without a message list, an unknown status, or a delivery without a
+destination transaction hash rejects with `Funder.FundingError`. `INFLIGHT` and `CONFIRMING` are
+`pending`; `PAYLOAD_STORED`, `FAILED`, and `BLOCKED` are `actionRequired`; `DELIVERED` completes with
+the destination transaction as `destinationTxs`, which, with a destination client, needs a
+successful receipt like a Relay delivery. The route reads balances and delivered amounts through
+`clients` like `RelayProtocolRoute`.
 
 ### Cancellation
 

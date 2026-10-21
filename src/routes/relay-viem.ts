@@ -538,12 +538,29 @@ export async function viemStatus(
       hashes.every((hash) => typeof hash === 'string' && hash32.test(hash)),
     'Relay Protocol success has no destination transaction',
   )
-  const destinationTxs = Object.freeze([...(hashes as Hex[])])
-  const destination = operation.request.to
+  return confirmedDelivery(
+    viem,
+    operation.request.to,
+    Object.freeze([...(hashes as Hex[])]),
+    signal,
+  )
+}
+
+/**
+ * Completes a delivery the provider reported. With a destination client, every destination
+ * transaction needs a successful receipt, and later balance reads for the account wait for the
+ * latest of their blocks; a receipt that cannot be read yet keeps the operation pending.
+ */
+export async function confirmedDelivery(
+  viem: Pick<RelayViem, 'clients' | 'settled'>,
+  destination: EvmTokenAccount,
+  destinationTxs: readonly Hex[],
+  signal: AbortSignal,
+): Promise<CrossChainStatus> {
   const client = viem.clients[destination.chainId]
   if (!client) return { status: 'completed', destinationTxs }
   let delivered = 0n
-  for (const hash of hashes as Hex[]) {
+  for (const hash of destinationTxs) {
     signal.throwIfAborted()
     let receipt: Awaited<ReturnType<typeof getTransactionReceipt>>
     try {
@@ -625,7 +642,7 @@ function accountKey(account: EvmTokenAccount): string {
   return `${account.chainId}:${account.asset.toLowerCase()}:${account.owner.toLowerCase()}`
 }
 
-function clientFor(clients: RelayClients, chainId: number): EvmClient {
+export function clientFor(clients: RelayClients, chainId: number): EvmClient {
   const client = clients[chainId]
   if (!client) throw new InvalidConfigurationError(`No Viem client configured for chain ${chainId}`)
   return client
@@ -641,20 +658,20 @@ function signer(viem: RelayViem, request: CrossChainRequest): EvmClient {
   return client
 }
 
-function isTempo(client: EvmClient): boolean {
+export function isTempo(client: EvmClient): boolean {
   // Clients are validated to have a chain.
   return (client.chain as Chain).serializers?.transaction === tempoSerializer
 }
 
 /** Tempo charges the chain's fee token, or else the source token; other chains charge native gas. */
-function feeAsset(client: EvmClient, request: CrossChainRequest): Address {
+export function feeAsset(client: EvmClient, request: CrossChainRequest): Address {
   if (!isTempo(client)) return zeroAddress
   const token = (client.chain as { feeToken?: unknown }).feeToken
   return typeof token === 'string' ? (token as Address) : request.from.asset
 }
 
 /** Converts gas times fee per gas to atomic units of the fee asset, rounding up. */
-function feeAmount(client: EvmClient, cost: bigint): bigint {
+export function feeAmount(client: EvmClient, cost: bigint): bigint {
   return isTempo(client) ? (cost + tempoFeeScale - 1n) / tempoFeeScale : cost
 }
 
@@ -666,7 +683,7 @@ function withoutGas({ gas: _gas, ...call }: Call) {
   return call
 }
 
-function same(value: unknown, expected: string): boolean {
+export function same(value: unknown, expected: string): boolean {
   return typeof value === 'string' && value.toLowerCase() === expected.toLowerCase()
 }
 
