@@ -107,7 +107,19 @@ export type CrossChainStatus = Readonly<{
   amountIn?: bigint | undefined
   /** Actual destination delivery when the provider reports it after completion. */
   amountOut?: bigint | undefined
+  /**
+   * Destination-chain transaction hashes the provider reports delivering a completed operation.
+   * With a `delivered` reader, `recover` confirms an operation whose transactions transferred at
+   * least its `amountOut` to the destination owner, even after a payment spent that balance. Name
+   * only transactions the provider attributes to this operation.
+   */
+  destinationTxs?: readonly string[] | undefined
 }>
+
+/** Reads how much one destination transaction delivered to an account. */
+export type DeliveredReader = (
+  input: Readonly<{ account: EvmTokenAccount; transaction: string }>,
+) => bigint | Promise<bigint>
 
 /**
  * Resumable relay integration. `bounded` routes (the default) must return
@@ -146,6 +158,12 @@ export type CrossChainRoute<quote extends CrossChainQuote = CrossChainQuote> = R
    * `balance` option is set.
    */
   balance?: ((account: EvmTokenAccount) => bigint | Promise<bigint>) | undefined
+  /**
+   * Reads, through the application's own client, how much of `account.asset` one destination
+   * transaction transferred to `account.owner`, in atomic units: zero for a failed transaction.
+   * `CrossChainFunder.create` uses the first route that has one when no `delivered` option is set.
+   */
+  delivered?: DeliveredReader | undefined
 }>
 
 /** Options for exact-output cross-network payment funding. */
@@ -155,6 +173,13 @@ export type CrossChainFunderOptions = Readonly<{
    * @default the first route's `balance`, such as a `RelayProtocolRoute` created with `clients`
    */
   balance?: ((account: EvmTokenAccount) => bigint | Promise<bigint>) | undefined
+  /**
+   * Reads what one destination transaction delivered, independently of the relay; return atomic
+   * units. Lets `recover` confirm a completed operation from the `destinationTxs` its route names
+   * after the destination balance was spent.
+   * @default the first route's `delivered`, if any
+   */
+  delivered?: DeliveredReader | undefined
   from: EvmTokenAccount
   routes: readonly CrossChainRoute[]
   to: EvmTokenAccount

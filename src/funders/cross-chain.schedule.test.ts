@@ -92,6 +92,8 @@ function world(scheduler: fc.Scheduler, faults: readonly boolean[]) {
         ],
         balance: () => step('balance', () => (submissions ? 100n : 0n)),
         operations: store,
+        // A failed balance read is retried, so keep retries from waiting on real time.
+        pollIntervalMs: 1,
       })
     },
   }

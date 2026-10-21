@@ -843,6 +843,17 @@ type BoundedQuote = CrossChain.QuoteBase & Readonly<{
 }>;
 ```
 
+#### `CrossChain.DeliveredReader`
+
+Reads how much one destination transaction delivered to an account.
+
+```ts
+type DeliveredReader = (input: Readonly<{
+    account: Evm.TokenAccount;
+    transaction: string;
+}>) => bigint | Promise<bigint>;
+```
+
 #### `CrossChain.EstimatedQuote`
 
 Estimate-only quote for providers that bind slippage during their own execution.
@@ -989,6 +1000,12 @@ type Route<quote extends CrossChain.Quote = CrossChain.Quote> = Readonly<{
      * `balance` option is set.
      */
     balance?: ((account: Evm.TokenAccount) => bigint | Promise<bigint>) | undefined;
+    /**
+     * Reads, through the application's own client, how much of `account.asset` one destination
+     * transaction transferred to `account.owner`, in atomic units: zero for a failed transaction.
+     * `CrossChainFunder.create` uses the first route that has one when no `delivered` option is set.
+     */
+    delivered?: CrossChain.DeliveredReader | undefined;
 }>;
 ```
 
@@ -1003,6 +1020,13 @@ type Status = Readonly<{
     amountIn?: bigint | undefined;
     /** Actual destination delivery when the provider reports it after completion. */
     amountOut?: bigint | undefined;
+    /**
+     * Destination-chain transaction hashes the provider reports delivering a completed operation.
+     * With a `delivered` reader, `recover` confirms an operation whose transactions transferred at
+     * least its `amountOut` to the destination owner, even after a payment spent that balance. Name
+     * only transactions the provider attributes to this operation.
+     */
+    destinationTxs?: readonly string[] | undefined;
 }>;
 ```
 
@@ -1037,6 +1061,13 @@ type Options = Readonly<{
      * @default the first route's `balance`, such as a `RelayProtocolRoute` created with `clients`
      */
     balance?: ((account: Evm.TokenAccount) => bigint | Promise<bigint>) | undefined;
+    /**
+     * Reads what one destination transaction delivered, independently of the relay; return atomic
+     * units. Lets `recover` confirm a completed operation from the `destinationTxs` its route names
+     * after the destination balance was spent.
+     * @default the first route's `delivered`, if any
+     */
+    delivered?: CrossChain.DeliveredReader | undefined;
     from: Evm.TokenAccount;
     routes: readonly CrossChain.Route[];
     to: Evm.TokenAccount;

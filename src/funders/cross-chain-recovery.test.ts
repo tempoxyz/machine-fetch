@@ -153,6 +153,38 @@ function setup(overrides: Partial<CrossChainRoute<BoundedCrossChainQuote>> = {})
   }
 }
 
+/** Balance poll interval for tests that wait out a deadline on fake timers. */
+const slowPoll = 1_000
+
+/** The deadline a cross-chain funder applies when the policy leaves it unset. */
+const crossChainDeadlineSeconds = 300
+
+/** Fake timers on a whole second, so a deadline in seconds is exactly that many seconds away. */
+function fakeClock(): void {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-10-08T00:00:00Z'))
+}
+
+/**
+ * Matches a rejection that arrives only within the last poll interval before the deadline,
+ * because confirmation polls the destination balance until then. Install {@link fakeClock} and use
+ * {@link slowPoll} before the work starts.
+ */
+async function rejectsAtDeadline(
+  work: () => unknown,
+  expected: unknown,
+  seconds = crossChainDeadlineSeconds,
+): Promise<void> {
+  const settled = vi.fn()
+  const result = rejectionOf(work()).finally(settled)
+  await vi.advanceTimersByTimeAsync(seconds * 1000 - slowPoll - 1)
+  expect(settled).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(slowPoll + 1)
+  const error = await result
+  expect(error).toStrictEqual(expected)
+  expect((error as Error).cause).toStrictEqual((expected as Error).cause)
+}
+
 /** Matches a rejection exactly, including an absent cause, which toStrictEqual alone ignores. */
 async function rejectsExactly(work: unknown, expected: unknown): Promise<void> {
   const error = await Promise.resolve(work).catch((failure: unknown) => failure)
@@ -392,8 +424,13 @@ describe('resumable funding', () => {
     await crossChainFunder(f.options).prepare(requirement, context())
     f.setBalance(99n)
     f.status.mockImplementation(() => ({ status: 'completed' }))
-    await rejectsExactly(
-      crossChainFunder(f.options).prepare(requirement, context()),
+    fakeClock()
+    await rejectsAtDeadline(
+      () =>
+        crossChainFunder({ ...f.options, pollIntervalMs: slowPoll }).prepare(
+          requirement,
+          context(),
+        ),
       undelivered('transfer-id'),
     )
   })
@@ -564,27 +601,106 @@ describe('resumable funding', () => {
 
   const rpcError = new Error('RPC unavailable')
   const invalidBalance = new FundingError('Destination balance must be a non-negative bigint')
-  test.each<{ name: string; read: () => unknown; cause: Error }>([
-    { name: 'fails', read: () => Promise.reject(rpcError), cause: rpcError },
-    { name: 'is negative', read: () => -1n, cause: invalidBalance },
-    { name: 'is not a bigint', read: () => '100', cause: invalidBalance },
+  test('requires reconciliation with the last read error when balance reads fail until the deadline', async () => {
+    fakeClock()
+    const f = setup()
+    f.balance
+      .mockImplementationOnce(() => 0n)
+      .mockImplementation(() => Promise.reject(rpcError) as never)
+    await rejectsAtDeadline(
+      () =>
+        crossChainFunder({ ...f.options, pollIntervalMs: slowPoll }).prepare(
+          requirement,
+          context(),
+        ),
+      reconcile(rpcError, 'transfer-id'),
+    )
+  })
+
+  test.each<{ name: string; read: () => unknown }>([
+    { name: 'is negative', read: () => -1n },
+    { name: 'is not a bigint', read: () => '100' },
   ])(
-    'requires reconciliation when the post-execution balance read $name',
-    async ({ read, cause }) => {
+    'requires reconciliation at once when the post-execution balance read $name',
+    async ({ read }) => {
       const f = setup()
       f.balance.mockImplementationOnce(() => 0n).mockImplementation(read as () => bigint)
       await rejectsExactly(
         crossChainFunder(f.options).prepare(requirement, context()),
-        reconcile(cause, 'transfer-id'),
+        reconcile(invalidBalance, 'transfer-id'),
       )
+      expect(f.balance).toHaveBeenCalledTimes(2)
     },
   )
 
   test('requires reconciliation when execution does not deliver the destination balance', async () => {
+    fakeClock()
     const f = setup({ status: () => ({ status: 'completed' }) })
-    await rejectsExactly(
-      crossChainFunder(f.options).prepare(requirement, context()),
+    await rejectsAtDeadline(
+      () =>
+        crossChainFunder({ ...f.options, pollIntervalMs: slowPoll }).prepare(
+          requirement,
+          context(),
+        ),
       undelivered('transfer-id'),
+    )
+  })
+
+  test.each<{ name: string; readings: readonly (bigint | Error)[] }>([
+    { name: 'a lagging balance', readings: [0n, 0n, 99n, 100n] },
+    { name: 'a failed read', readings: [0n, rpcError, 100n] },
+  ])('keeps polling a completed operation through $name', async ({ readings }) => {
+    vi.useFakeTimers()
+    const pending = [...readings]
+    const f = setup({ status: () => ({ status: 'completed' }) })
+    f.balance.mockImplementation(() => {
+      const next = pending.shift() as bigint | Error
+      return (next instanceof Error ? Promise.reject(next) : next) as bigint
+    })
+    const result = crossChainFunder({ ...f.options, pollIntervalMs: 500 }).prepare(
+      requirement,
+      context(),
+    )
+    // The first reading is the shortfall check before quoting; the rest follow completion.
+    await vi.advanceTimersByTimeAsync(500 * (readings.length - 3))
+    expect(pending).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(500)
+    await expect(result).resolves.toStrictEqual({ funding: receipt({ reference: 'transfer-id' }) })
+    expect(f.balance).toHaveBeenCalledTimes(readings.length)
+  })
+
+  test('stops polling for the balance when cancelled', async () => {
+    vi.useFakeTimers()
+    const controller = new AbortController()
+    const f = setup({ status: () => ({ status: 'completed' }) })
+    const result = rejectionOf(
+      crossChainFunder({ ...f.options, pollIntervalMs: 500 }).prepare(
+        requirement,
+        context({ signal: controller.signal }),
+      ),
+    )
+    await vi.advanceTimersByTimeAsync(1_000)
+    const reads = f.balance.mock.calls.length
+    const cause = new Error('cancelled')
+    controller.abort(cause)
+    await expect(result).resolves.toStrictEqual(reconcile(cause))
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(f.balance).toHaveBeenCalledTimes(reads)
+  })
+
+  test('reports a timeout when a balance read outlasts the deadline', async () => {
+    fakeClock()
+    const f = setup({ status: () => ({ status: 'completed' }) })
+    f.balance
+      .mockImplementationOnce(() => 0n)
+      .mockImplementation(() => new Promise(() => undefined) as never)
+    await rejectsAtDeadline(
+      () =>
+        crossChainFunder({ ...f.options, pollIntervalMs: slowPoll }).prepare(
+          requirement,
+          context(),
+        ),
+      timedOut,
     )
   })
 
@@ -728,10 +844,16 @@ describe('explicit recovery', () => {
     await funder.prepare(requirement, context())
     f.status.mockImplementation(() => ({ status: 'completed' }))
     f.setBalance(0n)
-    await rejectsExactly(
-      funder.recover('operation', { deadlineSeconds: 5 }),
+    fakeClock()
+    await rejectsAtDeadline(
+      () =>
+        crossChainFunder({ ...f.options, pollIntervalMs: slowPoll }).recover('operation', {
+          deadlineSeconds: 5,
+        }),
       undelivered('transfer-id'),
+      5,
     )
+    vi.useRealTimers()
     const cause = new Error('cancelled')
     await rejectsExactly(
       funder.recover('operation', { signal: AbortSignal.abort(cause) }),
@@ -821,16 +943,20 @@ describe('recovery failures', () => {
       await crossChainFunder(f.options).prepare(requirement, context())
       const rpcError = new Error('RPC unavailable')
       const invalid = new FundingError('Destination balance must be a non-negative bigint')
+      fakeClock()
       for (const [balance, cause] of [
         [() => Promise.reject(rpcError), rpcError],
         [() => -1n, invalid],
         [() => '100' as unknown as bigint, invalid],
       ] as const) {
-        const funder = crossChainFunder({ ...f.options, balance })
-        const result =
+        const funder = crossChainFunder({ ...f.options, balance, pollIntervalMs: slowPoll })
+        const result = rejectionOf(
           method === 'recover'
             ? funder.recover('operation')
-            : funder.prepare(requirement, context())
+            : funder.prepare(requirement, context()),
+        )
+        // A failing read is retried until the cross-chain default deadline.
+        await vi.advanceTimersByTimeAsync(crossChainDeadlineSeconds * 1000)
         await rejectsExactly(result, reconcile(cause, 'transfer-id'))
       }
       expect(f.submit).toHaveBeenCalledOnce()
@@ -909,5 +1035,225 @@ describe('recovery failures', () => {
     expect(inspected).not.toHaveBeenCalled()
     expect(f.status).not.toHaveBeenCalled()
     expect(f.submit).toHaveBeenCalledOnce()
+  })
+})
+
+describe('delivery by destination transaction', () => {
+  const fill = (value: string) => `0x${value.repeat(64)}`
+  const spentDelivery = (txs: unknown, delivered: Record<string, bigint | Error>) => {
+    const f = setup()
+    const status = vi.fn(
+      (): ReturnType<CrossChainRoute['status']> => ({
+        status: 'completed',
+        destinationTxs: txs as readonly string[],
+      }),
+    )
+    const read = vi.fn(({ transaction }: { transaction: string }) => {
+      const value = delivered[transaction.toLowerCase()] ?? 0n
+      return value instanceof Error ? Promise.reject(value) : value
+    })
+    const options: CrossChainFunderOptions = {
+      ...f.options,
+      routes: [{ ...f.route, status }],
+      delivered: read as never,
+      pollIntervalMs: slowPoll,
+    }
+    return { ...f, status, read, options }
+  }
+  /** Funds the payment, then lets a payment spend the delivered balance. */
+  async function delivered(f: ReturnType<typeof spentDelivery>) {
+    await crossChainFunder({ ...f.options, routes: [f.route] }).prepare(requirement, context())
+    f.setBalance(0n)
+  }
+
+  test.each<{ name: string; txs: unknown; delivered: Record<string, bigint | Error> }>([
+    { name: 'one transaction', txs: [fill('a')], delivered: { [fill('a')]: 100n } },
+    {
+      name: 'several transactions together',
+      txs: [fill('a'), fill('b')],
+      delivered: { [fill('a')]: 60n, [fill('b')]: 40n },
+    },
+    {
+      name: 'an overdelivery',
+      txs: [fill('a')],
+      delivered: { [fill('a')]: 150n },
+    },
+  ])('recover confirms a spent delivery through $name', async ({ txs, delivered: amounts }) => {
+    const f = spentDelivery(txs, amounts)
+    await delivered(f)
+    await expect(crossChainFunder(f.options).recover('operation')).resolves.toStrictEqual(
+      receipt({ reference: 'transfer-id' }),
+    )
+    expect(f.read).toHaveBeenCalledWith({ account: to, transaction: fill('a') })
+  })
+
+  test('reads a transaction named twice once', async () => {
+    const f = spentDelivery([fill('a'), fill('a').toUpperCase().replace('0X', '0x')], {
+      [fill('a')]: 50n,
+    })
+    await delivered(f)
+    fakeClock()
+    await rejectsAtDeadline(
+      () => crossChainFunder(f.options).recover('operation'),
+      undelivered('transfer-id'),
+    )
+    expect(new Set(f.read.mock.calls.map(([input]) => input.transaction.toLowerCase()))).toEqual(
+      new Set([fill('a')]),
+    )
+  })
+
+  test.each<{ name: string; txs: unknown; reads: boolean }>([
+    { name: 'too little', txs: [fill('a')], reads: true },
+    { name: 'a list that is not an array', txs: fill('b'), reads: false },
+    { name: 'a list with an empty hash', txs: [fill('b'), ' '], reads: false },
+    { name: 'a list with a non-string', txs: [fill('b'), 1], reads: false },
+    {
+      name: 'more than eight distinct transactions',
+      txs: [...'bcdef012'].map(fill).concat(fill('3')),
+      reads: false,
+    },
+  ])(
+    'recover keeps polling the balance when the named transactions deliver $name',
+    async ({ txs, reads }) => {
+      const f = spentDelivery(txs, { [fill('a')]: 99n, [fill('b')]: 100n })
+      await delivered(f)
+      fakeClock()
+      await rejectsAtDeadline(
+        () => crossChainFunder(f.options).recover('operation'),
+        undelivered('transfer-id'),
+      )
+      expect(f.read.mock.calls.length > 0).toBe(reads)
+    },
+  )
+
+  test('recover confirms through eight distinct transactions', async () => {
+    const txs = [...'abcdef01'].map(fill)
+    const f = spentDelivery(txs, Object.fromEntries(txs.map((tx) => [tx, 13n])))
+    await delivered(f)
+    await expect(crossChainFunder(f.options).recover('operation')).resolves.toMatchObject({
+      status: 'acquired',
+    })
+    expect(f.read).toHaveBeenCalledTimes(8)
+  })
+
+  test('recover retries a delivered read that rejects', async () => {
+    const f = spentDelivery([fill('a')], {})
+    const rpcError = new Error('receipt unavailable')
+    f.read.mockImplementationOnce(() => Promise.reject(rpcError) as never)
+    f.read.mockImplementation(() => 100n as never)
+    await delivered(f)
+    fakeClock()
+    const result = crossChainFunder(f.options).recover('operation')
+    await vi.advanceTimersByTimeAsync(slowPoll)
+    await expect(result).resolves.toMatchObject({ status: 'acquired' })
+    expect(f.read).toHaveBeenCalledTimes(2)
+  })
+
+  test('recover reports the last delivered read error at the deadline', async () => {
+    const rpcError = new Error('receipt unavailable')
+    const f = spentDelivery([fill('a')], { [fill('a')]: rpcError })
+    await delivered(f)
+    fakeClock()
+    await rejectsAtDeadline(
+      () => crossChainFunder(f.options).recover('operation'),
+      reconcile(rpcError, 'transfer-id'),
+    )
+  })
+
+  test.each([-1n, '100', undefined])(
+    'recover fails at once on a delivered reading of %s',
+    async (reading) => {
+      const f = spentDelivery([fill('a')], {})
+      f.read.mockImplementation(() => reading as never)
+      await delivered(f)
+      await rejectsExactly(
+        crossChainFunder(f.options).recover('operation'),
+        reconcile(
+          new FundingError('Delivered amount must be a non-negative bigint'),
+          'transfer-id',
+        ),
+      )
+    },
+  )
+
+  test('payment funding still needs the balance and says the operation delivered', async () => {
+    const f = spentDelivery([fill('a')], { [fill('a')]: 100n })
+    await delivered(f)
+    fakeClock()
+    await rejectsAtDeadline(
+      () => crossChainFunder(f.options).prepare(requirement, context()),
+      new FundingRecoveryError('operation', {
+        message:
+          'Cross-chain operation operation delivered, but the destination balance did not cover the payment; reconcile operation operation before retrying',
+        reference: 'transfer-id',
+      }),
+    )
+    // A proven delivery is not read again while the balance is polled.
+    expect(f.read).toHaveBeenCalledOnce()
+    expect(f.balance.mock.calls.length).toBeGreaterThan(2)
+  })
+
+  test('payment funding keeps the last balance error beside the delivery', async () => {
+    const f = spentDelivery([fill('a')], { [fill('a')]: 100n })
+    await delivered(f)
+    const rpcError = new Error('RPC unavailable')
+    f.balance.mockImplementation(() => Promise.reject(rpcError) as never)
+    fakeClock()
+    await rejectsAtDeadline(
+      () => crossChainFunder(f.options).prepare(requirement, context()),
+      new FundingRecoveryError('operation', {
+        cause: rpcError,
+        message:
+          'Cross-chain operation operation delivered, but the destination balance did not cover the payment; reconcile operation operation before retrying',
+        reference: 'transfer-id',
+      }),
+    )
+  })
+
+  test('payment funding accepts the balance without reading transactions', async () => {
+    const f = spentDelivery([fill('a')], { [fill('a')]: 100n })
+    await delivered(f)
+    f.setBalance(100n)
+    await expect(
+      crossChainFunder(f.options).prepare(requirement, context()),
+    ).resolves.toMatchObject({ funding: { status: 'acquired' } })
+    expect(f.read).not.toHaveBeenCalled()
+  })
+
+  test('recover ignores named transactions without a delivered reader', async () => {
+    const f = spentDelivery([fill('a')], { [fill('a')]: 100n })
+    await delivered(f)
+    fakeClock()
+    await rejectsAtDeadline(
+      () => crossChainFunder({ ...f.options, delivered: undefined }).recover('operation'),
+      undelivered('transfer-id'),
+    )
+    expect(f.read).not.toHaveBeenCalled()
+  })
+
+  test("uses the first route's delivered reader unless one is configured", async () => {
+    const f = spentDelivery([fill('a')], { [fill('a')]: 100n })
+    await delivered(f)
+    const fromRoute = vi.fn(function (this: unknown) {
+      return this === withReader ? 100n : 0n
+    })
+    const withReader = { ...f.options.routes[0], delivered: fromRoute } as CrossChainRoute
+    const routes = [{ ...withReader, name: 'other', delivered: undefined }, withReader]
+    const funder = crossChainFunder({ ...f.options, routes, delivered: undefined })
+    // The operation was saved on the route named resumable, which is the second one here.
+    await expect(funder.recover('operation')).resolves.toMatchObject({ status: 'acquired' })
+    expect(fromRoute).toHaveBeenCalledOnce()
+    await expect(
+      crossChainFunder({ ...f.options, routes: [withReader] }).recover('operation'),
+    ).resolves.toMatchObject({ status: 'acquired' })
+    expect(fromRoute).toHaveBeenCalledOnce()
+    expect(f.read).toHaveBeenCalledOnce()
+  })
+
+  test.each([null, 'reader', {}])('rejects a delivered reader of %s', (delivered) => {
+    const f = setup()
+    expect(() => crossChainFunder({ ...f.options, delivered: delivered as never })).toThrow(
+      new InvalidConfigurationError('The delivered reader must be a function'),
+    )
   })
 })

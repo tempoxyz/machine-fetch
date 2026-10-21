@@ -5,6 +5,7 @@ import {
   createClient,
   custom,
   encodeAbiParameters,
+  encodeEventTopics,
   encodeFunctionData,
   erc20Abi,
   type Hex,
@@ -63,6 +64,35 @@ export type FakeChainState = {
   receiptBlocks: Map<string, bigint>
   /** Receipt reads fail like a flaky RPC. */
   failReceipts: boolean
+  /** ERC-20 transfers each receipt logs, by hash; none by default. */
+  receiptTransfers: Map<string, readonly Transfer[]>
+}
+
+/** One ERC-20 `Transfer` a fake receipt logs. */
+export type Transfer = Readonly<{
+  token: Address
+  from?: Address | undefined
+  to: Address
+  value: bigint
+}>
+
+/** The RPC log for a transfer in a receipt. */
+function transferLog(transfer: Transfer, transactionHash: unknown, index: number) {
+  return {
+    address: transfer.token,
+    topics: encodeEventTopics({
+      abi: erc20Abi,
+      eventName: 'Transfer',
+      args: { from: transfer.from ?? `0x${'0'.repeat(40)}`, to: transfer.to },
+    }),
+    data: encodeAbiParameters([{ type: 'uint256' }], [transfer.value]),
+    blockNumber: '0x2',
+    blockHash: `0x${'2'.repeat(64)}`,
+    transactionHash,
+    transactionIndex: '0x0',
+    logIndex: `0x${index.toString(16)}`,
+    removed: false,
+  }
 }
 
 /**
@@ -86,6 +116,7 @@ export function fakeChain(
     headStep: 0n,
     receiptBlocks: new Map(),
     failReceipts: false,
+    receiptTransfers: new Map(),
   }
   const calls: RpcCall[] = []
   const sent: Hex[] = []
@@ -127,7 +158,9 @@ export function fakeChain(
                   blockNumber: hex(state.receiptBlocks.get(first as string) ?? state.head),
                   blockHash: `0x${'2'.repeat(64)}`,
                   transactionHash: first,
-                  logs: [],
+                  logs: (state.receiptTransfers.get(first as string) ?? []).map((transfer, index) =>
+                    transferLog(transfer, first, index),
+                  ),
                   type: '0x2',
                 }
           case 'eth_blockNumber': {

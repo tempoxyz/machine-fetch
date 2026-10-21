@@ -12,5 +12,6 @@ export type {
   CrossChainRequest as Request,
   CrossChainRoute as Route,
   CrossChainStatus as Status,
+  DeliveredReader,
   EstimatedCrossChainQuote as EstimatedQuote,
 } from '../interfaces/cross-chain.js'
