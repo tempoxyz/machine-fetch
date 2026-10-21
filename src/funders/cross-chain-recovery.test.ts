@@ -915,10 +915,18 @@ describe('a reference saved before broadcasting', () => {
         },
       ],
     })
-    void crashing.prepare(
-      requirement,
-      context({ policy: resolvePolicy({ ...policy, deadlineSeconds: 1 }) }),
-    )
+    // The crashed process never settles on its own; cancel and await it so its deadline cannot
+    // reject after the test, unhandled, on a slow runner.
+    const process = new AbortController()
+    const crashed = Promise.resolve(
+      crashing.prepare(
+        requirement,
+        context({
+          signal: process.signal,
+          policy: resolvePolicy({ ...policy, deadlineSeconds: 1 }),
+        }),
+      ),
+    ).catch((error: unknown) => error)
     await vi.waitFor(() => expect(broadcast).toHaveBeenCalledOnce())
     expect(f.entries.get('operation')?.reference).toBe('0xsigned')
 
@@ -932,6 +940,8 @@ describe('a reference saved before broadcasting', () => {
     )
     expect(seen.mock.calls[0]?.[0].reference).toBe('0xsigned')
     expect(f.submit).not.toHaveBeenCalled()
+    process.abort(new Error('crashed'))
+    await expect(crashed).resolves.toBeInstanceOf(FundingRecoveryError)
   })
 })
 
