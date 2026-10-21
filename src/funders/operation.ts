@@ -42,13 +42,31 @@ export async function settleOperation(
   try {
     if (options.submit) {
       const request = Object.freeze({ ...operation.request, signal })
-      const result: unknown = await route.submit({ quote: operation.quote, request })
+      let saved: string | undefined
+      // Lets a route persist the reference that will name its submission, such as a signed
+      // transaction's hash, before broadcasting, so a crash in between stays reconcilable.
+      const saveReference = async (value: string): Promise<void> => {
+        if (!isText(value))
+          throw new FundingError('Cross-chain submission reference must be a non-empty string')
+        if (saved !== undefined && saved !== value)
+          throw new FundingError('Cross-chain submission already saved a different reference')
+        if (saved === value) return
+        await store.setReference(operation.id, value)
+        saved = value
+        reference = value
+      }
+      const result: unknown = await route.submit(
+        Object.freeze({ quote: operation.quote, request, saveReference }),
+      )
       const submitted = isRecord(result) ? result.reference : undefined
-      if (typeof submitted !== 'string' || !submitted.trim())
-        throw new FundingError('Cross-chain submission has no reference')
+      if (!isText(submitted)) throw new FundingError('Cross-chain submission has no reference')
+      if (saved !== undefined && submitted !== saved)
+        throw new FundingError(
+          'Cross-chain submission returned a reference other than the one it saved',
+        )
       reference = submitted
       // Persist even if cancellation arrived while the provider accepted the transfer.
-      await store.setReference(operation.id, submitted)
+      if (saved === undefined) await store.setReference(operation.id, submitted)
       operation = immutableSnapshot({ ...operation, reference: submitted })
     }
     while (true) {
@@ -67,6 +85,10 @@ export async function settleOperation(
   } catch (cause) {
     throw recoveryError(operation.id, reference, { cause })
   }
+}
+
+function isText(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== ''
 }
 
 /** Funds may have moved for an operation; carries its provider reference when one is known. */

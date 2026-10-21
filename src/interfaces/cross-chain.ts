@@ -118,9 +118,22 @@ export type CrossChainRoute<quote extends CrossChainQuote = CrossChainQuote> = R
   name: string
   executionMode?: 'bounded' | 'provider-managed' | undefined
   quote(request: CrossChainRequest): quote | Promise<quote>
-  /** Use request.id for provider idempotency and recovery, before broadcasting. */
+  /**
+   * Use `request.operationId` for provider idempotency and recovery, before broadcasting. When the
+   * submission's reference is known before it is broadcast, such as a signed transaction's hash,
+   * await `saveReference` with it first: the operation keeps that reference even if the process
+   * dies before `submit` returns, so `status` can find the submission. A rejection means it was
+   * not saved, so do not broadcast. Return the same reference. A saved operation can no longer be
+   * released, so `status` must also report a reference that was never broadcast, for example as
+   * `refunded` once it can no longer land.
+   */
   submit(
-    input: Readonly<{ quote: quote; request: CrossChainRequest }>,
+    input: Readonly<{
+      quote: quote
+      request: CrossChainRequest
+      /** Supplied by `CrossChainFunder.create` on every submission. */
+      saveReference?: ((reference: string) => Promise<void>) | undefined
+    }>,
   ): { reference: string } | Promise<{ reference: string }>
   /** Recover using operation.id/quote when submit returned no reference; never resubmit. */
   status(
