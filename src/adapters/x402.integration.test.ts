@@ -291,6 +291,8 @@ describe('official x402 live HTTP integration', () => {
     const fetch = x402Fetch(client, {
       maxPayment: [{ network: `eip155:${base.id}`, asset: baseUsdcc, amount: 100n }],
       funders: [source],
+      // An under-delivered balance is polled until the deadline before it demands reconciliation.
+      deadlineSeconds: 1,
     })
 
     const result = fetch(`${origin}/base-usdc`, { operationId: 'failed-attempt' })

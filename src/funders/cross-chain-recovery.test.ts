@@ -153,6 +153,35 @@ function setup(overrides: Partial<CrossChainRoute<BoundedCrossChainQuote>> = {})
   }
 }
 
+/** Balance poll interval for tests that wait out a deadline on fake timers. */
+const slowPoll = 1_000
+
+/** Fake timers on a whole second, so a deadline in seconds is exactly that many seconds away. */
+function fakeClock(): void {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-10-08T00:00:00Z'))
+}
+
+/**
+ * Matches a rejection that arrives only within the last poll interval before the deadline,
+ * because confirmation polls the destination balance until then. Install {@link fakeClock} and use
+ * {@link slowPoll} before the work starts.
+ */
+async function rejectsAtDeadline(
+  work: () => unknown,
+  expected: unknown,
+  seconds = policy.deadlineSeconds,
+): Promise<void> {
+  const settled = vi.fn()
+  const result = rejectionOf(work()).finally(settled)
+  await vi.advanceTimersByTimeAsync(seconds * 1000 - slowPoll - 1)
+  expect(settled).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(slowPoll + 1)
+  const error = await result
+  expect(error).toStrictEqual(expected)
+  expect((error as Error).cause).toStrictEqual((expected as Error).cause)
+}
+
 /** Matches a rejection exactly, including an absent cause, which toStrictEqual alone ignores. */
 async function rejectsExactly(work: unknown, expected: unknown): Promise<void> {
   const error = await Promise.resolve(work).catch((failure: unknown) => failure)
@@ -392,8 +421,13 @@ describe('resumable funding', () => {
     await crossChainFunder(f.options).prepare(requirement, context())
     f.setBalance(99n)
     f.status.mockImplementation(() => ({ status: 'completed' }))
-    await rejectsExactly(
-      crossChainFunder(f.options).prepare(requirement, context()),
+    fakeClock()
+    await rejectsAtDeadline(
+      () =>
+        crossChainFunder({ ...f.options, pollIntervalMs: slowPoll }).prepare(
+          requirement,
+          context(),
+        ),
       undelivered('transfer-id'),
     )
   })
@@ -564,27 +598,106 @@ describe('resumable funding', () => {
 
   const rpcError = new Error('RPC unavailable')
   const invalidBalance = new FundingError('Destination balance must be a non-negative bigint')
-  test.each<{ name: string; read: () => unknown; cause: Error }>([
-    { name: 'fails', read: () => Promise.reject(rpcError), cause: rpcError },
-    { name: 'is negative', read: () => -1n, cause: invalidBalance },
-    { name: 'is not a bigint', read: () => '100', cause: invalidBalance },
+  test('requires reconciliation with the last read error when balance reads fail until the deadline', async () => {
+    fakeClock()
+    const f = setup()
+    f.balance
+      .mockImplementationOnce(() => 0n)
+      .mockImplementation(() => Promise.reject(rpcError) as never)
+    await rejectsAtDeadline(
+      () =>
+        crossChainFunder({ ...f.options, pollIntervalMs: slowPoll }).prepare(
+          requirement,
+          context(),
+        ),
+      reconcile(rpcError, 'transfer-id'),
+    )
+  })
+
+  test.each<{ name: string; read: () => unknown }>([
+    { name: 'is negative', read: () => -1n },
+    { name: 'is not a bigint', read: () => '100' },
   ])(
-    'requires reconciliation when the post-execution balance read $name',
-    async ({ read, cause }) => {
+    'requires reconciliation at once when the post-execution balance read $name',
+    async ({ read }) => {
       const f = setup()
       f.balance.mockImplementationOnce(() => 0n).mockImplementation(read as () => bigint)
       await rejectsExactly(
         crossChainFunder(f.options).prepare(requirement, context()),
-        reconcile(cause, 'transfer-id'),
+        reconcile(invalidBalance, 'transfer-id'),
       )
+      expect(f.balance).toHaveBeenCalledTimes(2)
     },
   )
 
   test('requires reconciliation when execution does not deliver the destination balance', async () => {
+    fakeClock()
     const f = setup({ status: () => ({ status: 'completed' }) })
-    await rejectsExactly(
-      crossChainFunder(f.options).prepare(requirement, context()),
+    await rejectsAtDeadline(
+      () =>
+        crossChainFunder({ ...f.options, pollIntervalMs: slowPoll }).prepare(
+          requirement,
+          context(),
+        ),
       undelivered('transfer-id'),
+    )
+  })
+
+  test.each<{ name: string; readings: readonly (bigint | Error)[] }>([
+    { name: 'a lagging balance', readings: [0n, 0n, 99n, 100n] },
+    { name: 'a failed read', readings: [0n, rpcError, 100n] },
+  ])('keeps polling a completed operation through $name', async ({ readings }) => {
+    vi.useFakeTimers()
+    const pending = [...readings]
+    const f = setup({ status: () => ({ status: 'completed' }) })
+    f.balance.mockImplementation(() => {
+      const next = pending.shift() as bigint | Error
+      return (next instanceof Error ? Promise.reject(next) : next) as bigint
+    })
+    const result = crossChainFunder({ ...f.options, pollIntervalMs: 500 }).prepare(
+      requirement,
+      context(),
+    )
+    // The first reading is the shortfall check before quoting; the rest follow completion.
+    await vi.advanceTimersByTimeAsync(500 * (readings.length - 3))
+    expect(pending).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(500)
+    await expect(result).resolves.toStrictEqual({ funding: receipt({ reference: 'transfer-id' }) })
+    expect(f.balance).toHaveBeenCalledTimes(readings.length)
+  })
+
+  test('stops polling for the balance when cancelled', async () => {
+    vi.useFakeTimers()
+    const controller = new AbortController()
+    const f = setup({ status: () => ({ status: 'completed' }) })
+    const result = rejectionOf(
+      crossChainFunder({ ...f.options, pollIntervalMs: 500 }).prepare(
+        requirement,
+        context({ signal: controller.signal }),
+      ),
+    )
+    await vi.advanceTimersByTimeAsync(1_000)
+    const reads = f.balance.mock.calls.length
+    const cause = new Error('cancelled')
+    controller.abort(cause)
+    await expect(result).resolves.toStrictEqual(reconcile(cause))
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(f.balance).toHaveBeenCalledTimes(reads)
+  })
+
+  test('reports a timeout when a balance read outlasts the deadline', async () => {
+    fakeClock()
+    const f = setup({ status: () => ({ status: 'completed' }) })
+    f.balance
+      .mockImplementationOnce(() => 0n)
+      .mockImplementation(() => new Promise(() => undefined) as never)
+    await rejectsAtDeadline(
+      () =>
+        crossChainFunder({ ...f.options, pollIntervalMs: slowPoll }).prepare(
+          requirement,
+          context(),
+        ),
+      timedOut,
     )
   })
 
@@ -728,10 +841,16 @@ describe('explicit recovery', () => {
     await funder.prepare(requirement, context())
     f.status.mockImplementation(() => ({ status: 'completed' }))
     f.setBalance(0n)
-    await rejectsExactly(
-      funder.recover('operation', { deadlineSeconds: 5 }),
+    fakeClock()
+    await rejectsAtDeadline(
+      () =>
+        crossChainFunder({ ...f.options, pollIntervalMs: slowPoll }).recover('operation', {
+          deadlineSeconds: 5,
+        }),
       undelivered('transfer-id'),
+      5,
     )
+    vi.useRealTimers()
     const cause = new Error('cancelled')
     await rejectsExactly(
       funder.recover('operation', { signal: AbortSignal.abort(cause) }),
@@ -783,16 +902,20 @@ describe('recovery failures', () => {
       await crossChainFunder(f.options).prepare(requirement, context())
       const rpcError = new Error('RPC unavailable')
       const invalid = new FundingError('Destination balance must be a non-negative bigint')
+      fakeClock()
       for (const [balance, cause] of [
         [() => Promise.reject(rpcError), rpcError],
         [() => -1n, invalid],
         [() => '100' as unknown as bigint, invalid],
       ] as const) {
-        const funder = crossChainFunder({ ...f.options, balance })
-        const result =
+        const funder = crossChainFunder({ ...f.options, balance, pollIntervalMs: slowPoll })
+        const result = rejectionOf(
           method === 'recover'
             ? funder.recover('operation')
-            : funder.prepare(requirement, context())
+            : funder.prepare(requirement, context()),
+        )
+        // The recovery default deadline is 30 seconds; a failing read is retried until then.
+        await vi.advanceTimersByTimeAsync(30_000)
         await rejectsExactly(result, reconcile(cause, 'transfer-id'))
       }
       expect(f.submit).toHaveBeenCalledOnce()

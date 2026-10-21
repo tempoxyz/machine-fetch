@@ -674,7 +674,13 @@ a failed release, leaves the claim for reconciliation through `Funder.FundingRec
 
 `status` returns `pending`, `completed`, `refunded`, or `actionRequired`. Only `completed` followed
 by an independent destination balance check allows payment. Pending operations are polled until the
-local deadline or cancellation. Every ambiguous outcome raises `Funder.FundingRecoveryError` with the
+local deadline or cancellation. Providers report completion before every destination RPC node shows
+the transfer, so after `completed` the destination balance is read every `pollIntervalMs` until it
+covers the need. A read that rejects, such as from a lagging node, is retried. A malformed reading,
+not a non-negative bigint, raises `Funder.FundingRecoveryError` at once. When the next read would
+pass the deadline, a balance that is still short raises `Funder.FundingRecoveryError` with the
+reference and "did not acquire the required balance", or with the last read's error as its cause
+when reads kept failing. Every ambiguous outcome raises `Funder.FundingRecoveryError` with the
 operation ID and, when saved, the provider reference. Recovery must work using the operation ID and
 saved quote even when no submission reference was saved. Providers unable to recover that identity
 require operator reconciliation, never blind resubmission. This is not an exactly-once guarantee
@@ -693,8 +699,9 @@ challenge. It validates the configured endpoints, polls the saved route, and ind
 destination balance. It never quotes, claims, submits, or creates a payment credential. The default
 recovery deadline is 30 seconds and includes storage lookup. Cancellation is checked before lookup
 and after it completes; a late storage response cannot restart provider polling. Unknown IDs fail
-explicitly. Failed or invalid destination balance reads after submission or during recovery raise
-`Funder.FundingRecoveryError` with the original cause.
+explicitly. Recovery confirms the balance the same way, polling until its deadline. Destination
+balance reads that keep failing, or return an invalid value, after submission or during recovery
+raise `Funder.FundingRecoveryError` with the original cause.
 
 ### Relay Protocol
 
