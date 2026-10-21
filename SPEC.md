@@ -901,15 +901,17 @@ source chain's Viem client in `clients` and builds every call locally from check
 destination chain ID to its LayerZero endpoint ID, a positive uint32, and `destinationTokens` maps
 it to the token Stargate delivers there. Both must be plain objects. `quoteTtlSeconds` is an integer
 from 1 to 25 and defaults to 25, the longest an expiring nonce allows; `name` defaults to
-`stargate` and `scanUrl` to `https://scan.layerzero-api.com`. Any invalid option throws
+`stargate` and `scanUrl`, an absolute HTTP(S) URL, to `https://scan.layerzero-api.com`. Any invalid option throws
 `Errors.InvalidConfigurationError` at creation. `StargateRoute.tempoUsdce` configures Stargate's
 USDC.e OFT on Tempo mainnet (`0x8c76e2F6C5ceDA9AA7772e7efF30280226c44392`), its LZEndpointDollar
 (`0x0cEb237E109eE22374a567c6b09F373C73FA4cBb`), and native USDC on Base, endpoint 30184.
 
 A request is declined with `Funder.FundingError`, before any read, when its source asset is not
 `token`, its destination chain has no endpoint ID or delivered token, or the destination asset is
-not the delivered token; a source chain that is not Tempo is declined too, because only Tempo's fee
-wrapper turns the source token into the LayerZero fee.
+not the delivered token. Tokens with different decimals are declined, because the send is sized in
+the source token's units and the exact output is in the destination's; a source chain that is not
+Tempo is declined too, because only Tempo's fee wrapper turns the source token into the LayerZero
+fee.
 
 `quote` sizes the amount sent with `quoteOFT` so its receipt covers the exact output: starting from
 the output, it scales the amount by the quoted receipt ratio, rounded up, for at most four rounds,
@@ -936,16 +938,18 @@ transaction's hash is saved with `saveReference` before it is broadcast; a faile
 nothing. A broadcast that returns another hash, or a reverted source transaction, rejects with
 `Funder.FundingError`. The reference is the transaction hash.
 
-`status` reports an operation with no saved hash as `refunded`, because the hash is saved before
-broadcasting, and a malformed reference as `actionRequired`. A reverted source transaction is
-`refunded`. One with no receipt is `refunded` once the source chain's latest block is more than 60
-seconds past the quote's expiry, and `pending` until then or while the block cannot be read; a
-receipt read that fails otherwise is `pending`. A landed send is then looked up on LayerZero Scan
+The hash is saved before broadcasting, so `status` reports an operation with no saved hash as
+`pending` while a live submitter could still sign and send it, and as `refunded` once the source
+chain's latest block is more than 60 seconds past the quote's expiry. A malformed reference is
+`actionRequired`. A reverted source transaction is `refunded`. One with no receipt is `refunded`
+past the same expiry margin, and `pending` until then; either stays `pending` while the block
+cannot be read, and a receipt read that fails otherwise is `pending`. A landed send is then looked up on LayerZero Scan
 at `/v1/messages/tx/{hash}`, with fetch called without a receiver. Not found, rate limited, server
 errors, network failures, and an unreadable body are `pending`, unless the request was cancelled;
 another HTTP error, a body without a message list, an unknown status, or a delivery without a
 destination transaction hash rejects with `Funder.FundingError`. `INFLIGHT` and `CONFIRMING` are
-`pending`; `PAYLOAD_STORED`, `FAILED`, and `BLOCKED` are `actionRequired`; `DELIVERED` completes with
+`pending`; `PAYLOAD_STORED`, `FAILED`, `BLOCKED`, `APPLICATION_BURNED`, `APPLICATION_SKIPPED`,
+`UNRESOLVABLE_COMMAND`, and `MALFORMED_COMMAND` are `actionRequired`; `DELIVERED` completes with
 the destination transaction as `destinationTxs`, which, with a destination client, needs a
 successful receipt like a Relay delivery. The route reads balances and delivered amounts through
 `clients` like `RelayProtocolRoute`.

@@ -1873,7 +1873,10 @@ type Options = Readonly<{
     destinationTokens: Readonly<Record<number, Address>>;
     /** Route name; set distinct names to configure several OFTs. @default stargate */
     name?: string | undefined;
-    /** LayerZero Scan API base URL, which reports delivery. @default https://scan.layerzero-api.com */
+    /**
+     * LayerZero Scan API base URL, which reports delivery; an absolute HTTP(S) URL.
+     * @default https://scan.layerzero-api.com
+     */
     scanUrl?: string | undefined;
     /** Fetch implementation override. @default globalThis.fetch */
     fetch?: typeof globalThis.fetch | undefined;

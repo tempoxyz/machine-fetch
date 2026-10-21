@@ -82,7 +82,10 @@ export type StargateRouteOptions = Readonly<{
   destinationTokens: Readonly<Record<number, Address>>
   /** Route name; set distinct names to configure several OFTs. @default stargate */
   name?: string | undefined
-  /** LayerZero Scan API base URL, which reports delivery. @default https://scan.layerzero-api.com */
+  /**
+   * LayerZero Scan API base URL, which reports delivery; an absolute HTTP(S) URL.
+   * @default https://scan.layerzero-api.com
+   */
   scanUrl?: string | undefined
   /** Fetch implementation override. @default globalThis.fetch */
   fetch?: typeof globalThis.fetch | undefined
@@ -138,6 +141,10 @@ const scanStatuses: Readonly<Record<string, CrossChainStatus['status']>> = {
   PAYLOAD_STORED: 'actionRequired',
   FAILED: 'actionRequired',
   BLOCKED: 'actionRequired',
+  APPLICATION_BURNED: 'actionRequired',
+  APPLICATION_SKIPPED: 'actionRequired',
+  UNRESOLVABLE_COMMAND: 'actionRequired',
+  MALFORMED_COMMAND: 'actionRequired',
 }
 
 /**
@@ -326,10 +333,23 @@ function settingsOf(options: StargateRouteOptions): Settings {
       typeof value === 'string' && isEvmAddress(value) ? (value as Address) : undefined,
     ),
     name,
-    scanUrl: (options.scanUrl ?? defaultScanUrl).replace(/\/$/, ''),
+    scanUrl: scanUrlOf(options.scanUrl ?? defaultScanUrl),
     fetch: options.fetch ?? globalThis.fetch,
     quoteTtlSeconds: ttl,
   })
+}
+
+/** An absolute HTTP(S) base URL without a trailing slash; a relative one would query the app. */
+function scanUrlOf(value: unknown): string {
+  let url: URL | undefined
+  try {
+    url = new URL(value as string)
+  } catch {
+    // Reported below.
+  }
+  if (typeof value !== 'string' || (url?.protocol !== 'https:' && url?.protocol !== 'http:'))
+    throw new InvalidConfigurationError('Stargate scanUrl must be an absolute HTTP(S) URL')
+  return value.replace(/\/$/, '')
 }
 
 /** A record keyed by chain ID, each value checked by `parse`, as a map. */
@@ -366,6 +386,11 @@ function checked(
     throw new FundingError('Stargate route declined: the destination chain is not configured')
   if (!same(request.to.asset, delivered))
     throw new FundingError('Stargate route declined: Stargate does not deliver the requested token')
+  // Stargate sizes sends in the source token's units; the exact output is in the destination's.
+  if (request.from.decimals !== request.to.decimals)
+    throw new FundingError(
+      'Stargate route declined: the source and destination tokens have different decimals',
+    )
   const client = clientFor(settings.clients, request.from.chainId)
   // The LayerZero fee is wrapped from the source token, which only Tempo's fee wrapper does.
   if (!isTempo(client))
@@ -524,10 +549,17 @@ async function stargateStatus(
   { signal }: Readonly<{ signal: AbortSignal }>,
 ): Promise<CrossChainStatus> {
   const hash = operation.reference
-  // The hash is saved before broadcasting, so without one nothing was sent.
-  if (hash === undefined) return { status: 'refunded' }
-  if (!hash32.test(hash)) return { status: 'actionRequired' }
   const client = clientFor(settings.clients, operation.request.from.chainId)
+  const { validBefore } = operation.quote.data as StargateQuoteData
+  /** Whether the source chain is well past the send's validity, so it can no longer land. */
+  const expired = async () => {
+    const head = await getBlock(client).catch(() => undefined)
+    return head !== undefined && head.timestamp > BigInt(validBefore + droppedAfterSeconds)
+  }
+  // The hash is saved before broadcasting, so without one nothing was sent yet; a live submitter
+  // can still sign and send until the quote expires.
+  if (hash === undefined) return (await expired()) ? { status: 'refunded' } : { status: 'pending' }
+  if (!hash32.test(hash)) return { status: 'actionRequired' }
   let receipt: Awaited<ReturnType<typeof getTransactionReceipt>> | undefined
   try {
     receipt = await getTransactionReceipt(client, { hash: hash as Hex })
@@ -536,14 +568,9 @@ async function stargateStatus(
     if (!(cause instanceof TransactionReceiptNotFoundError)) return { status: 'pending' }
   }
   if (receipt?.status === 'reverted') return { status: 'refunded' }
-  if (receipt === undefined) {
-    const { validBefore } = operation.quote.data as StargateQuoteData
-    const head = await getBlock(client).catch(() => undefined)
-    // A send the chain is well past the validity of, with no receipt, can no longer land.
-    return head !== undefined && head.timestamp > BigInt(validBefore + droppedAfterSeconds)
-      ? { status: 'refunded' }
-      : { status: 'pending' }
-  }
+  // A send the chain is well past the validity of, with no receipt, can no longer land.
+  if (receipt === undefined)
+    return (await expired()) ? { status: 'refunded' } : { status: 'pending' }
   let response: Response
   try {
     // Called without a receiver: browser and Workers fetch rejects any `this` but the global.

@@ -244,6 +244,18 @@ describe('options', () => {
       'Stargate balance must be a boolean or a function',
     ],
     ['a non-function fetch', { fetch: 'fetch' }, 'Stargate fetch must be a function'],
+    ...[
+      '',
+      '/scan',
+      'ftp://scan.test',
+      'scan.test',
+      1,
+      { toString: () => 'https://scan.test' },
+    ].map((scanUrl): [string, Record<string, unknown>, string] => [
+      `the scan URL ${JSON.stringify(scanUrl)}`,
+      { scanUrl },
+      'Stargate scanUrl must be an absolute HTTP(S) URL',
+    ]),
     ...(
       [
         ['a non-object', null],
@@ -288,6 +300,7 @@ describe('options', () => {
     expect(() => stargateRoute({ ...valid, quoteTtlSeconds: 1 })).not.toThrow()
     const endpointIds = Object.assign(Object.create(null), { [base.id]: dstEid })
     expect(() => stargateRoute({ ...valid, endpointIds })).not.toThrow()
+    expect(() => stargateRoute({ ...valid, scanUrl: 'http://127.0.0.1:8080/' })).not.toThrow()
   })
 
   test('tracks delivery on LayerZero Scan by default', async () => {
@@ -481,6 +494,16 @@ describe('quote', () => {
     ).rejects.toStrictEqual(
       error('Stargate route declined: the destination chain is not configured'),
     )
+  })
+
+  test('declines tokens with different decimals before reading', async () => {
+    const f = setup()
+    await expect(
+      f.route.quote(request({ to: { ...request().to, decimals: 18 } })),
+    ).rejects.toStrictEqual(
+      error('Stargate route declined: the source and destination tokens have different decimals'),
+    )
+    expect(f.log).toEqual([])
   })
 
   test('declines a source chain other than Tempo', async () => {
@@ -888,12 +911,23 @@ describe('status', () => {
     body: { data: [{ status: { name: status }, ...extra }] },
   })
 
-  test('reports a send with no saved hash as refunded: it was never broadcast', async () => {
+  test.each<[string, bigint, boolean, string]>([
+    ['while a live submitter may still send it', BigInt(now + 25 + 60), false, 'pending'],
+    [
+      'once its validity has passed: it was never broadcast',
+      BigInt(now + 25 + 61),
+      false,
+      'refunded',
+    ],
+    ['while the chain head cannot be read', BigInt(now + 1_000), true, 'pending'],
+  ])('reports a send with no saved hash %s', async (_name, blockTime, failBlock, expected) => {
     const f = setup()
     const quote = await f.route.quote(request())
+    Object.assign(f.oftState, { blockTime, failBlock })
     await expect(f.route.status(operation(quote, undefined), { signal })).resolves.toEqual({
-      status: 'refunded',
+      status: expected,
     })
+    expect(f.fetch).not.toHaveBeenCalled()
   })
 
   test.each(['stargate:1', `0x${'ab'.repeat(32)}0`, `00x${'ab'.repeat(32)}`])(
@@ -955,6 +989,10 @@ describe('status', () => {
     ['a stored payload', scanned('PAYLOAD_STORED'), 'actionRequired'],
     ['failed', scanned('FAILED'), 'actionRequired'],
     ['blocked', scanned('BLOCKED'), 'actionRequired'],
+    ['burned by the application', scanned('APPLICATION_BURNED'), 'actionRequired'],
+    ['skipped by the application', scanned('APPLICATION_SKIPPED'), 'actionRequired'],
+    ['an unresolvable command', scanned('UNRESOLVABLE_COMMAND'), 'actionRequired'],
+    ['a malformed command', scanned('MALFORMED_COMMAND'), 'actionRequired'],
   ])('reports a landed send %s on LayerZero Scan', async (_name, scan, expected) => {
     const { f, op, hash } = await landed()
     if (scan) f.scans.set(hash, scan)
