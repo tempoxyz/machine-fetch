@@ -815,7 +815,13 @@ The default `guarantees` trusts no calldata from the quote. It loads the deposit
 chain name for each chain from Relay's `/chains` registry, once per route, and rebuilds every source
 call locally. The registry request has its own ten-second timeout and no caller's signal, so one
 cancelled lookup never fails another; a cancelled caller stops waiting, leaving no listener on its
-signal, and a failed load is retried by the next lookup.
+signal, and a failed load is retried by the next lookup. `depositories` pins the depository the
+application trusts for any chain, by chain ID; an invalid pin throws
+`Errors.InvalidConfigurationError` at creation. A lookup for a pinned chain whose registry entry
+names another depository, compared case-insensitively, rejects with `Funder.FundingError`, so a
+changed or tampered registry cannot redirect an approval or deposit. Because the order's payment
+details must name the looked-up depository, an order paying any other is refused too. Unpinned
+chains use the registry's depository.
 
 - A contract deposit has at most one ERC-20 `approve` of exactly the quoted input to the
   registry's depository, followed by exactly one `depositErc20` from the `from` owner of the source
@@ -828,6 +834,14 @@ signal, and a failed load is retried by the next lookup.
 - With `useDepositAddress`, the quote is exactly one ERC-20 `transfer` of the quoted input to its
   single-use deposit address. No order exists to bind delivery; the address is trusted from Relay.
 - Every step is a transaction on the source chain from the `from` owner with no native value.
+
+With `balance`, `quote` reads the `from` owner's balance of the source asset after parsing and
+before `guarantees`, so no gas is estimated for a deposit that would revert. `true` reads it
+through the source client, and a function reads it itself. A balance below the quoted input rejects
+with `Funder.SourceBalanceError`, carrying the quoted input as `required` and the balance as
+`held`; gas is not included. A reading that is not a non-negative bigint rejects with
+`Funder.FundingError`. `balance` must be a boolean or a function, and `true` needs `clients`;
+otherwise creation throws `Errors.InvalidConfigurationError`. It defaults to `false`.
 
 Any mismatch rejects the quote with `Funder.FundingError`. The limits are the quoted input as
 `maxAmountIn`, an expiry, and one `gas` fee, not included in `maxAmountIn`. The quote never outlives the request deadline or the

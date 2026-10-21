@@ -1,4 +1,5 @@
-import { FundingError, InvalidConfigurationError } from '../core/errors.js'
+import type { Address } from 'viem'
+import { FundingError, InvalidConfigurationError, SourceBalanceError } from '../core/errors.js'
 import { immutableSnapshot } from '../core/immutable.js'
 import { isRecord } from '../core/validate.js'
 import type {
@@ -10,6 +11,7 @@ import type {
 import type { EvmClient } from '../interfaces/evm.js'
 import {
   clientsOf,
+  depositoriesOf,
   type RelayViem,
   relayChains,
   viemBalance,
@@ -99,6 +101,23 @@ export type RelayProtocolRouteOptions = Readonly<{
   /** Request a strict single-use deposit address; unsupported origins reject the quote. */
   useDepositAddress?: boolean | undefined
   /**
+   * Relay depository addresses the application trusts, by chain ID. A chain listed here is used
+   * only while Relay's `/chains` registry names the same depository for it, so a changed or
+   * tampered registry cannot redirect an approval or a deposit; an order paying any other
+   * depository is refused too. Unlisted chains use the registry's depository. Applies to contract
+   * deposits; deposit-address quotes read no registry.
+   * @default {}
+   */
+  depositories?: Readonly<Record<number, Address>> | undefined
+  /**
+   * Reads the funding account's balance of the source asset before a quote is returned, and
+   * refuses the quote with `Funder.SourceBalanceError` when it holds less than the quoted input,
+   * rather than sign a deposit that reverts. `true` reads it through the source chain's client
+   * in `clients`; a function reads it itself, in atomic units. Gas is not included.
+   * @default false
+   */
+  balance?: boolean | ((account: EvmTokenAccount) => bigint | Promise<bigint>) | undefined
+  /**
    * Validate executable source debits, gas maxima, and quote validity before submission.
    * @default verifies the steps against a recomputed Relay order and bounds gas with the source client
    */
@@ -174,12 +193,20 @@ export function relayProtocolRoute(
     throw new InvalidConfigurationError(
       'Relay Protocol needs Viem clients, or guarantees and submit callbacks',
     )
+  if (
+    options.balance !== undefined &&
+    typeof options.balance !== 'boolean' &&
+    typeof options.balance !== 'function'
+  )
+    throw new InvalidConfigurationError('Relay Protocol balance must be a boolean or a function')
+  if (options.balance === true && options.clients === undefined)
+    throw new InvalidConfigurationError('Relay Protocol balance: true needs Viem clients')
   const clients = clientsOf(options.clients ?? {})
   const fetch = options.fetch ?? globalThis.fetch
   const url = (options.url ?? 'https://api.relay.link').replace(/\/$/, '')
   const viem: RelayViem = Object.freeze({
     clients,
-    chains: relayChains(fetch, url),
+    chains: relayChains(fetch, url, depositoriesOf(options.depositories)),
     fetch,
     url,
     useDepositAddress: options.useDepositAddress === true,
@@ -188,11 +215,17 @@ export function relayProtocolRoute(
   const guarantees = options.guarantees?.bind(options) ?? viemGuarantees.bind(undefined, viem)
   const submit = options.submit?.bind(options) ?? viemSubmit.bind(undefined, viem)
   const quoteOptions: RelayQuoteOptions = Object.freeze({ ...options, fetch, url })
+  const sourceBalance =
+    options.balance === true
+      ? (account: EvmTokenAccount) => viemBalance(viem, account)
+      : options.balance || undefined
   return Object.freeze({
     name: options.name ?? 'relay-protocol',
     executionMode: 'bounded',
     async quote(request) {
       const { quote, amountIn, reference } = await fetchRelayQuote(quoteOptions, request)
+      // Before guarantees: estimating gas for a deposit the account cannot cover would revert.
+      if (sourceBalance) await assertSourceBalance(sourceBalance, request, amountIn)
       const limits = limitsOf(await guarantees({ quote, request }))
       // The funder validates these bounds against the quote and policy before claiming.
       return immutableSnapshot({
@@ -221,6 +254,24 @@ export function relayProtocolRoute(
             viemDelivered(viem, input),
         }),
   })
+}
+
+/** Refuses a quote whose input the funding account does not hold, before anything is signed. */
+async function assertSourceBalance(
+  read: (account: EvmTokenAccount) => bigint | Promise<bigint>,
+  request: CrossChainRequest,
+  amountIn: bigint,
+): Promise<void> {
+  const held: unknown = await read(request.from)
+  if (typeof held !== 'bigint' || held < 0n)
+    throw new FundingError('Relay Protocol source balance must be a non-negative bigint')
+  if (held < amountIn)
+    throw new SourceBalanceError(
+      { network: request.from.network, asset: request.from.asset, required: amountIn, held },
+      {
+        message: `Relay Protocol deposit needs ${amountIn} atomic units of ${request.from.asset}; the funding account holds ${held}`,
+      },
+    )
 }
 
 async function fetchRelayQuote(

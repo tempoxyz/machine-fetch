@@ -1767,6 +1767,23 @@ type Options = Readonly<{
     /** Request a strict single-use deposit address; unsupported origins reject the quote. */
     useDepositAddress?: boolean | undefined;
     /**
+     * Relay depository addresses the application trusts, by chain ID. A chain listed here is used
+     * only while Relay's `/chains` registry names the same depository for it, so a changed or
+     * tampered registry cannot redirect an approval or a deposit; an order paying any other
+     * depository is refused too. Unlisted chains use the registry's depository. Applies to contract
+     * deposits; deposit-address quotes read no registry.
+     * @default {}
+     */
+    depositories?: Readonly<Record<number, Address>> | undefined;
+    /**
+     * Reads the funding account's balance of the source asset before a quote is returned, and
+     * refuses the quote with `Funder.SourceBalanceError` when it holds less than the quoted input,
+     * rather than sign a deposit that reverts. `true` reads it through the source chain's client
+     * in `clients`; a function reads it itself, in atomic units. Gas is not included.
+     * @default false
+     */
+    balance?: boolean | ((account: Evm.TokenAccount) => bigint | Promise<bigint>) | undefined;
+    /**
      * Validate executable source debits, gas maxima, and quote validity before submission.
      * @default verifies the steps against a recomputed Relay order and bounds gas with the source client
      */
