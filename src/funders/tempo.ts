@@ -1,7 +1,15 @@
 import { type Address, getAddress } from 'viem'
 import { pathusd, type Token, usdce } from 'viem/tokens'
-import { FundingError, InvalidConfigurationError } from '../core/errors.js'
+import { failureCause } from '../core/concurrent.js'
+import {
+  FundingError,
+  FundingLimitError,
+  InvalidConfigurationError,
+  NoRouteError,
+  SourceBalanceError,
+} from '../core/errors.js'
 import { addSlippage } from '../core/policy.js'
+import { availableReceipt } from '../core/receipt.js'
 import {
   assetKey,
   isEvmAddress,
@@ -10,6 +18,7 @@ import {
   isTokenDecimals,
 } from '../core/validate.js'
 import type { Funder, PaymentPreparation } from '../interfaces/funder.js'
+import type { PaymentRequirement } from '../interfaces/payment.js'
 
 /** Tokens trusted and swapped from on every Tempo chain Viem lists them for. */
 const defaultTokens: readonly Token[] = [pathusd, usdce]
@@ -43,7 +52,41 @@ export type TempoAutoSwap =
        * later), and auto-swap is disabled when none qualifies.
        */
       spendLimit?: SpendLimit | undefined
+      /**
+       * Reads the payer's balance of a Tempo token, in atomic units. With it, a payer that holds
+       * the requested token is not offered a swap, and the payment gets an `available` receipt;
+       * otherwise only inputs it holds at least the swap's maximum input of, the payment amount
+       * plus `maxSlippageBps`, are offered (`fallback: false`). When no input qualifies, `prepare`
+       * rejects before signing with `Funder.NoRouteError`, whose cause holds one refusal per
+       * input: `Funder.SourceBalanceError` when the payer holds too little, else
+       * `Funder.FundingLimitError` with `setting: 'spendLimit'` when `spendLimit` is too low.
+       * Without it, a `spendLimit` that rules out every input disables the swap instead, because
+       * the payer may already hold the requested token.
+       */
+      balance?: TokenBalance | undefined
+      /**
+       * Return `true` to leave the payment to another settlement the method supports, such as a
+       * machine token Mppx tries first: auto-swap is disabled for it, and no balance or limit is
+       * read. Called before any other read, for every payment the funder would prepare.
+       */
+      defer?: DeferSwap | undefined
     }>
+
+/** Balance of a Tempo token held by one payment's payer, in atomic units. */
+export type TokenBalance = (
+  input: Readonly<{
+    network: string
+    token: Address
+    /** The account that will sign the payment, when the host supplied it. */
+    payer?: string | undefined
+  }>,
+) => bigint | Promise<bigint>
+
+/** Whether another settlement takes a payment, so the Tempo funder must not swap for it. */
+export type DeferSwap = (
+  requirement: PaymentRequirement,
+  context: Readonly<{ payer?: string | undefined }>,
+) => boolean | Promise<boolean>
 
 /** Remaining spendable amount of a Tempo token for one payment's signer. */
 export type SpendLimit = (
@@ -104,12 +147,19 @@ export const autoSwapDisabled: PaymentPreparation<TempoContext> = tempoContext(f
 export function tempoFunder(autoSwap: TempoAutoSwap = true): Funder<TempoContext> {
   if (typeof autoSwap !== 'boolean' && !isRecord(autoSwap))
     throw new InvalidConfigurationError('autoSwap must be a boolean or an options object')
-  // A boolean has no `tokens` or `spendLimit`, so this reads the configured ones or undefined.
-  const { tokens: configured, spendLimit } = autoSwap as Exclude<TempoAutoSwap, boolean>
+  // A boolean has no options, so this reads the configured ones or undefined.
+  const {
+    tokens: configured,
+    spendLimit,
+    balance,
+    defer,
+  } = autoSwap as Exclude<TempoAutoSwap, boolean>
   if (configured !== undefined && !Array.isArray(configured))
     throw new InvalidConfigurationError('autoSwap tokens must be an array')
-  if (spendLimit !== undefined && typeof spendLimit !== 'function')
-    throw new InvalidConfigurationError('autoSwap spendLimit must be a function')
+  for (const [name, reader] of Object.entries({ spendLimit, balance, defer }))
+    if (reader !== undefined && typeof reader !== 'function')
+      throw new InvalidConfigurationError(`autoSwap ${name} must be a function`)
+  const readers = { spendLimit, balance, defer }
   const known = trustedTokens([...(configured ?? []), ...defaultTokens])
   const find = (network: string, asset: string) => known.get(assetKey({ network, asset }))
   return Object.freeze({
@@ -158,45 +208,136 @@ export function tempoFunder(autoSwap: TempoAutoSwap = true): Funder<TempoContext
       )
         return autoSwapDisabled
       const slippage = policy.maxSlippageBps / 100
-      if (!spendLimit)
+      if (!spendLimit && !balance && !defer)
         return tempoContext(Object.freeze({ tokenIn: Object.freeze(tokenIn), slippage }))
-      // The approve and the DEX's pull each spend up to the maximum input.
-      const budget = 2n * addSlippage(requirement.amount, policy.maxSlippageBps)
-      return spendable(spendLimit, tokenIn, budget, { network: requested.network, payer }).then(
-        (eligible) => {
-          signal.throwIfAborted()
-          return eligible.length === 0
-            ? autoSwapDisabled
-            : tempoContext(
-                Object.freeze({ tokenIn: Object.freeze(eligible), slippage, fallback: false }),
-              )
-        },
-      )
+      return guardedSwap(readers, {
+        requirement,
+        requested: requested.address,
+        tokenIn,
+        maxSlippageBps: policy.maxSlippageBps,
+        signal,
+        payer,
+      })
     },
   })
 }
 
-/** The inputs, in order, whose remaining spend covers `budget`; read concurrently. */
-async function spendable(
-  spendLimit: SpendLimit,
-  tokens: readonly Address[],
-  budget: bigint,
-  { network, payer }: Readonly<{ network: string; payer: string | undefined }>,
-): Promise<Address[]> {
-  const limits = await Promise.all(
-    tokens.map((token) =>
-      spendLimit({ network, token, ...(payer === undefined ? {} : { payer }) }),
+type Readers = Readonly<{
+  spendLimit: SpendLimit | undefined
+  balance: TokenBalance | undefined
+  defer: DeferSwap | undefined
+}>
+
+/**
+ * Auto-swap context after the configured readers: deferred, unneeded, limited to the inputs the
+ * payer holds and may spend, or refused with why each input was skipped.
+ */
+async function guardedSwap(
+  { spendLimit, balance, defer }: Readers,
+  swap: Readonly<{
+    requirement: PaymentRequirement
+    requested: Address
+    tokenIn: readonly Address[]
+    maxSlippageBps: number
+    signal: AbortSignal
+    payer: string | undefined
+  }>,
+): Promise<PaymentPreparation<TempoContext>> {
+  const { requirement, signal, payer } = swap
+  const { network } = requirement
+  const who = payer === undefined ? {} : { payer }
+  if (defer) {
+    const deferred: unknown = await defer(requirement, who)
+    if (typeof deferred !== 'boolean')
+      throw new FundingError('Tempo auto-swap defer must return a boolean')
+    signal.throwIfAborted()
+    if (deferred) return autoSwapDisabled
+  }
+  const held = (token: Address) => readBalance(balance as TokenBalance, { network, token, ...who })
+  if (balance && (await held(swap.requested)) >= requirement.amount) {
+    signal.throwIfAborted()
+    return Object.freeze({
+      context: autoSwapDisabled.context,
+      funding: availableReceipt(network, swap.requested, requirement.amount),
+    })
+  }
+  // The swap spends at most this of its input; its approve and the DEX's pull each count against
+  // a signer's spending limit.
+  const maxAmountIn = addSlippage(requirement.amount, swap.maxSlippageBps)
+  const budget = 2n * maxAmountIn
+  const [balances, limits] = await Promise.all([
+    Promise.all(swap.tokenIn.map((token) => (balance ? held(token) : undefined))),
+    Promise.all(
+      swap.tokenIn.map((token) =>
+        spendLimit ? readLimit(spendLimit, { network, token, ...who }) : undefined,
+      ),
     ),
-  )
-  return tokens.filter((_token, index) => {
-    const limit: unknown = limits[index]
-    if (limit === undefined) return true
-    if (typeof limit !== 'bigint' || limit < 0n)
-      throw new FundingError(
-        'Tempo auto-swap spendLimit must return a non-negative bigint or undefined',
+  ])
+  signal.throwIfAborted()
+  const eligible: Address[] = []
+  const refusals: FundingError[] = []
+  for (const [index, token] of swap.tokenIn.entries()) {
+    const owned = balances[index]
+    const limit = limits[index]
+    // Stryker disable next-line ConditionalExpression: undefined < bigint is false, so the guard only narrows
+    if (owned !== undefined && owned < maxAmountIn)
+      refusals.push(
+        new SourceBalanceError(
+          { network, asset: token, required: maxAmountIn, held: owned },
+          {
+            message: `Tempo auto-swap from ${token} needs up to ${maxAmountIn} atomic units; the payer holds ${owned}`,
+          },
+        ),
       )
-    return limit >= budget
-  })
+    // Stryker disable next-line ConditionalExpression: undefined < bigint is false, so the guard only narrows
+    else if (limit !== undefined && limit < budget)
+      refusals.push(
+        new FundingLimitError(
+          { network, asset: token, required: budget, limit, setting: 'spendLimit' },
+          {
+            message: `Tempo auto-swap from ${token} needs ${budget} atomic units of its spending limit; ${limit} remains`,
+          },
+        ),
+      )
+    else eligible.push(token)
+  }
+  if (eligible.length > 0)
+    return tempoContext(
+      Object.freeze({
+        tokenIn: Object.freeze(eligible),
+        slippage: swap.maxSlippageBps / 100,
+        // Filtered inputs are an allowlist; Mppx would otherwise append its own defaults.
+        ...(spendLimit || balance ? { fallback: false as const } : {}),
+      }),
+    )
+  // Without a balance reader the payer may already hold the requested token: pay from it.
+  if (!balance) return autoSwapDisabled
+  throw new NoRouteError(
+    `No Tempo auto-swap input can fund ${requirement.amount} atomic units of ${swap.requested}`,
+    { cause: failureCause(refusals, 'Tempo auto-swap input refusals') },
+  )
+}
+
+async function readBalance(
+  balance: TokenBalance,
+  input: Parameters<TokenBalance>[0],
+): Promise<bigint> {
+  const held: unknown = await balance(input)
+  if (typeof held !== 'bigint' || held < 0n)
+    throw new FundingError('Tempo auto-swap balance must return a non-negative bigint')
+  return held
+}
+
+async function readLimit(
+  spendLimit: SpendLimit,
+  input: Parameters<SpendLimit>[0],
+): Promise<bigint | undefined> {
+  const limit: unknown = await spendLimit(input)
+  if (limit !== undefined && (typeof limit !== 'bigint' || limit < 0n))
+    throw new FundingError(
+      'Tempo auto-swap spendLimit must return a non-negative bigint or undefined',
+    )
+  return limit as bigint | undefined
 }
 
 /** Trusted tokens keyed by network and address, in priority order; earlier tokens win. */

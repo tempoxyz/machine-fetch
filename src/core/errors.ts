@@ -159,11 +159,15 @@ export type RefusalAmounts = Readonly<{
   required: bigint
 }>
 
+/** Which setting bounds a {@link FundingLimitError}. */
+export type FundingLimitSetting = 'maxFundingSpend' | 'spendLimit'
+
 /**
- * A route's quote would debit more of one asset than `maxFundingSpend` allows for it, so it was
- * refused before anything was signed. `required` is the route's maximum debit of `asset`, fees and
- * gas included, which is the smallest ceiling under which the quote could run; `limit` is the
- * ceiling it exceeded, zero for an asset with no `maxFundingSpend` entry.
+ * Funding would debit more of one asset than a limit allows, so it was refused before anything was
+ * signed. With `setting: 'maxFundingSpend'`, a route's quote exceeds that policy ceiling: `required`
+ * is its maximum debit of `asset`, fees and gas included, and `limit` the ceiling, zero for an
+ * asset with no entry. With `setting: 'spendLimit'`, a Tempo auto-swap input's remaining signer
+ * spending limit, `limit`, is below the `required` budget of the swap's approve and pull.
  */
 export class FundingLimitError extends FundingError {
   override readonly name: string = 'Funder.FundingLimitError'
@@ -172,12 +176,19 @@ export class FundingLimitError extends FundingError {
   readonly required: bigint
   /** The ceiling `required` exceeds, in atomic units of `asset`. */
   readonly limit: bigint
+  /**
+   * The setting that set `limit`: policy `maxFundingSpend`, or the signer's remaining spending
+   * limit that an auto-swap `spendLimit` reader returned, such as an access key's.
+   */
+  readonly setting: FundingLimitSetting
 
   constructor(
-    amounts: RefusalAmounts & Readonly<{ limit: bigint }>,
+    amounts: RefusalAmounts &
+      Readonly<{ limit: bigint; setting?: FundingLimitSetting | undefined }>,
     options: MachineFetchErrorOptions &
       Readonly<{ message?: string | undefined; hint?: string | undefined }> = {},
   ) {
+    const setting = amounts.setting ?? 'maxFundingSpend'
     super(
       options.message ??
         `Funding needs ${amounts.required} atomic units of ${amounts.asset} on ${amounts.network}, above the ${amounts.limit} allowed`,
@@ -185,13 +196,16 @@ export class FundingLimitError extends FundingError {
         ...options,
         hint:
           options.hint ??
-          'Raise `maxFundingSpend` for `error.asset` to at least `error.required`, or skip the request.',
+          (setting === 'spendLimit'
+            ? "Raise the signer's spending limit for `error.asset` to at least `error.required`, or hold the payment token."
+            : 'Raise `maxFundingSpend` for `error.asset` to at least `error.required`, or skip the request.'),
       },
     )
     this.network = amounts.network
     this.asset = amounts.asset
     this.required = amounts.required
     this.limit = amounts.limit
+    this.setting = setting
   }
 }
 

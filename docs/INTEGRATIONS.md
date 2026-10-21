@@ -76,6 +76,24 @@ autoSwap: {
 ```
 
 Fees the key pays in the same token count against that limit too, so leave headroom.
+
+Add `balance` to offer only inputs the wallet holds enough of, and to refuse a payment none of them
+can fund before anything is signed. `defer` leaves a payment to another settlement, such as a
+machine token Mppx pays first:
+
+```ts
+autoSwap: {
+  tokens: [ousd],
+  spendLimit,
+  balance: ({ token }) =>
+    Actions.token.getBalance(client, { token, account: account.address }).then(({ amount }) => amount),
+  defer: (requirement) => machineTokenCovers(requirement),
+},
+```
+
+The refusal is a `Funder.NoRouteError` whose cause says why each input was skipped:
+`Funder.cheapestRefusal(error, Funder.SourceBalanceError)` names the top-up needed, and a
+`Funder.FundingLimitError` with `setting: 'spendLimit'` names the key limit to raise.
 [Access key example](https://github.com/tempoxyz/machine-fetch/blob/main/examples/swap-with-key-limit/client.ts).
 
 For a local or custom Tempo chain, declare its tokens with Viem's `defineToken`, giving each a

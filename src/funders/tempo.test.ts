@@ -1,7 +1,14 @@
 import { type Address, getAddress } from 'viem'
 import { defineToken, type Token } from 'viem/tokens'
 import { describe, expect, expectTypeOf, test, vi } from 'vitest'
-import { FundingError, InvalidConfigurationError } from '../core/errors.js'
+import {
+  cheapestRefusal,
+  FundingError,
+  FundingLimitError,
+  InvalidConfigurationError,
+  NoRouteError,
+  SourceBalanceError,
+} from '../core/errors.js'
 import type { FundContext, Funder, PaymentPreparation } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
 import type { ResolvedPaymentPolicy } from '../interfaces/policy.js'
@@ -433,6 +440,201 @@ describe('access key spending limits', () => {
   test.each([null, 'limit', {}])('rejects a spendLimit of %o', (spendLimit) => {
     expect(() => tempoFunder({ spendLimit: spendLimit as never })).toThrow(
       new InvalidConfigurationError('autoSwap spendLimit must be a function'),
+    )
+  })
+})
+
+describe('balances, refusals, and deferral', () => {
+  // 100 at the default 100 bps slippage is at most 101 of an input, and 202 of a spending limit.
+  const maxAmountIn = 101n
+  const payer = '0x00000000000000000000000000000000000000aa'
+  const holding = (balances: Readonly<Record<string, bigint>>) =>
+    vi.fn(({ token }: { token: Address }) => balances[token] ?? 0n)
+  const limited = (limits: Readonly<Record<string, bigint | undefined>>) =>
+    vi.fn(({ token }: { token: Address }) => limits[token])
+  const allowlist = (tokenIn: readonly Address[]) => ({
+    context: { autoSwap: { tokenIn, slippage: 1, fallback: false } },
+  })
+  const short = (token: Address, held: bigint) =>
+    new SourceBalanceError(
+      { network: requirement.network, asset: token, required: maxAmountIn, held },
+      {
+        message: `Tempo auto-swap from ${token} needs up to 101 atomic units; the payer holds ${held}`,
+      },
+    )
+  const overLimit = (token: Address, limit: bigint) =>
+    new FundingLimitError(
+      { network: requirement.network, asset: token, required: 202n, limit, setting: 'spendLimit' },
+      {
+        message: `Tempo auto-swap from ${token} needs 202 atomic units of its spending limit; ${limit} remains`,
+      },
+    )
+  const noInput = (cause: unknown) =>
+    new NoRouteError(`No Tempo auto-swap input can fund 100 atomic units of ${pathUsd}`, { cause })
+  const rejection = (work: unknown) => Promise.resolve(work).catch((error: unknown) => error)
+
+  test.each([100n, 101n])('reports %s of the requested token as available', async (held) => {
+    const balance = holding({ [pathUsd]: held })
+    const spendLimit = limited({})
+    const prepared = await tempoFunder({ tokens: [token(ousd)], balance, spendLimit }).prepare(
+      requirement,
+      { ...context(), payer },
+    )
+    expect(prepared).toStrictEqual({
+      context: { autoSwap: false },
+      funding: { status: 'available', network: requirement.network, asset: pathUsd, amount: 100n },
+    })
+    expect(prepared?.context).toBe(autoSwapDisabled.context)
+    expect(Object.isFrozen(prepared)).toBe(true)
+    expect(balance.mock.calls.map(([input]) => input)).toStrictEqual([
+      { network: requirement.network, token: pathUsd, payer },
+    ])
+    expect(spendLimit).not.toHaveBeenCalled()
+  })
+
+  test('offers only the inputs the payer holds the maximum input of, as an allowlist', async () => {
+    const balance = holding({ [pathUsd]: 99n, [ousd]: maxAmountIn - 1n, [tempoUsdc]: maxAmountIn })
+    const prepared = await tempoFunder({ tokens: [token(ousd)], balance }).prepare(
+      requirement,
+      context(),
+    )
+    expect(prepared).toStrictEqual(allowlist([tempoUsdc]))
+    expect(isTempoContext(prepared?.context)).toBe(true)
+    expect(balance.mock.calls.map(([input]) => input)).toStrictEqual([
+      { network: requirement.network, token: pathUsd },
+      { network: requirement.network, token: ousd },
+      { network: requirement.network, token: tempoUsdc },
+    ])
+  })
+
+  test('offers only inputs that pass both the balance and the spending limit', async () => {
+    const balance = holding({ [ousd]: maxAmountIn, [tempoUsdc]: maxAmountIn })
+    const spendLimit = limited({ [ousd]: 201n, [tempoUsdc]: undefined })
+    await expect(
+      tempoFunder({ tokens: [token(ousd)], balance, spendLimit }).prepare(requirement, context()),
+    ).resolves.toStrictEqual(allowlist([tempoUsdc]))
+  })
+
+  test('refuses before signing with why each input was skipped', async () => {
+    const balance = holding({ [ousd]: 100n, [tempoUsdc]: 5_000n })
+    const spendLimit = limited({ [ousd]: 0n, [tempoUsdc]: 201n })
+    const error = await rejection(
+      tempoFunder({ tokens: [token(ousd)], balance, spendLimit }).prepare(requirement, context()),
+    )
+    // A short balance is reported over a low limit: the input could not be swapped either way.
+    const causes = [short(ousd, 100n), overLimit(tempoUsdc, 201n)]
+    expect(error).toStrictEqual(
+      noInput(new AggregateError(causes, 'Tempo auto-swap input refusals')),
+    )
+    expect((error as Error).cause).toStrictEqual(
+      new AggregateError(causes, 'Tempo auto-swap input refusals'),
+    )
+    expect(cheapestRefusal(error)).toStrictEqual(overLimit(tempoUsdc, 201n))
+    expect(cheapestRefusal(error)?.hint).toBe(
+      "Raise the signer's spending limit for `error.asset` to at least `error.required`, or hold the payment token.",
+    )
+  })
+
+  test('keeps a sole refusal as the cause', async () => {
+    const error = await rejection(
+      tempoFunder({ balance: holding({ [tempoUsdc]: 7n }) }).prepare(requirement, context()),
+    )
+    expect(error).toStrictEqual(noInput(short(tempoUsdc, 7n)))
+    expect((error as Error).cause).toStrictEqual(short(tempoUsdc, 7n))
+  })
+
+  test.each([-1n, 1, undefined, '100'])('rejects a balance of %s', async (held) => {
+    const balance = vi.fn(() => held as never)
+    await expect(tempoFunder({ balance }).prepare(requirement, context())).rejects.toStrictEqual(
+      new FundingError('Tempo auto-swap balance must return a non-negative bigint'),
+    )
+  })
+
+  test('rejects when a balance cannot be read', async () => {
+    const cause = new Error('RPC down')
+    const balance = vi.fn(() => Promise.reject(cause))
+    await expect(tempoFunder({ balance }).prepare(requirement, context())).rejects.toBe(cause)
+  })
+
+  test.each([1, 2])(
+    'never returns context after cancellation during balance read %s',
+    async (n) => {
+      const controller = new AbortController()
+      const reason = new Error('cancelled')
+      let reads = 0
+      const balance = vi.fn(() => {
+        if (++reads === n) controller.abort(reason)
+        // The first read is the requested token: covered when cancelled there, else short.
+        return n === 1 ? 100n : reads === 1 ? 0n : maxAmountIn
+      })
+      await expect(
+        tempoFunder({ balance }).prepare(requirement, { ...context(), signal: controller.signal }),
+      ).rejects.toBe(reason)
+    },
+  )
+
+  test('leaves a deferred payment to the other settlement, reading nothing', async () => {
+    const defer = vi.fn(() => true)
+    const balance = holding({})
+    const spendLimit = limited({})
+    await expect(
+      tempoFunder({ defer, balance, spendLimit }).prepare(requirement, { ...context(), payer }),
+    ).resolves.toBe(autoSwapDisabled)
+    expect(defer).toHaveBeenCalledWith(requirement, { payer })
+    expect(balance).not.toHaveBeenCalled()
+    expect(spendLimit).not.toHaveBeenCalled()
+  })
+
+  test('swaps as configured when the other settlement declines', async () => {
+    const defer = vi.fn(async () => false)
+    await expect(
+      tempoFunder({ tokens: [token(ousd)], defer }).prepare(requirement, context()),
+    ).resolves.toStrictEqual(swap([ousd, tempoUsdc]))
+    expect(defer).toHaveBeenCalledWith(requirement, {})
+    const balance = holding({ [tempoUsdc]: maxAmountIn })
+    await expect(
+      tempoFunder({ defer, balance }).prepare(requirement, context()),
+    ).resolves.toStrictEqual(allowlist([tempoUsdc]))
+  })
+
+  test.each([1, 'yes', undefined])('rejects a deferral of %s', async (deferred) => {
+    const defer = vi.fn(() => deferred as never)
+    await expect(tempoFunder({ defer }).prepare(requirement, context())).rejects.toStrictEqual(
+      new FundingError('Tempo auto-swap defer must return a boolean'),
+    )
+  })
+
+  test('never returns context after cancellation during the deferral', async () => {
+    const controller = new AbortController()
+    const reason = new Error('cancelled')
+    const defer = vi.fn(() => {
+      controller.abort(reason)
+      return true
+    })
+    await expect(
+      tempoFunder({ defer }).prepare(requirement, { ...context(), signal: controller.signal }),
+    ).rejects.toBe(reason)
+  })
+
+  test('keeps refusing maxFundingSpend before deferring', () => {
+    const defer = vi.fn(() => true)
+    expect(() =>
+      tempoFunder({ defer }).prepare(
+        requirement,
+        context({
+          maxFundingSpend: [{ network: requirement.network, asset: pathUsd, amount: 1n }],
+        }),
+      ),
+    ).toThrow(InvalidConfigurationError)
+    expect(defer).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    ['balance', { balance: 'held' }],
+    ['defer', { defer: {} }],
+  ])('rejects a %s that is not a function', (name, options) => {
+    expect(() => tempoFunder(options as never)).toThrow(
+      new InvalidConfigurationError(`autoSwap ${name} must be a function`),
     )
   })
 })

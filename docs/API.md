@@ -160,12 +160,13 @@ class FundingError extends Errors.BaseError {
 
 #### `class Funder.FundingLimitError`
 
-A route's quote would debit more of one asset than `maxFundingSpend` allows for it, so it was refused before anything was signed. `required` is the route's maximum debit of `asset`, fees and gas included, which is the smallest ceiling under which the quote could run; `limit` is the ceiling it exceeded, zero for an asset with no `maxFundingSpend` entry.
+Funding would debit more of one asset than a limit allows, so it was refused before anything was signed. With `setting: 'maxFundingSpend'`, a route's quote exceeds that policy ceiling: `required` is its maximum debit of `asset`, fees and gas included, and `limit` the ceiling, zero for an asset with no entry. With `setting: 'spendLimit'`, a Tempo auto-swap input's remaining signer spending limit, `limit`, is below the `required` budget of the swap's approve and pull.
 
 ```ts
 class FundingLimitError extends Funder.FundingError {
   constructor(amounts: Funder.RefusalAmounts & Readonly<{
         limit: bigint;
+        setting?: Funder.LimitSetting | undefined;
     }>, options?: Errors.Options & Readonly<{
         message?: string | undefined;
         hint?: string | undefined;
@@ -174,6 +175,7 @@ class FundingLimitError extends Funder.FundingError {
   readonly limit: bigint;
   readonly network: string;
   readonly required: bigint;
+  readonly setting: Funder.LimitSetting;
 }
 ```
 
@@ -366,6 +368,14 @@ type InsufficientFundsErrorType = Funder.InsufficientFundsError & {
 };
 ```
 
+#### `Funder.LimitSetting`
+
+Which setting bounds a `Funder.FundingLimitError`.
+
+```ts
+type LimitSetting = 'maxFundingSpend' | 'spendLimit';
+```
+
 #### `Funder.NoRouteErrorType`
 
 `Funder.NoRouteError` narrowed by `name`.
@@ -519,7 +529,48 @@ type AutoSwap = boolean | Readonly<{
      * later), and auto-swap is disabled when none qualifies.
      */
     spendLimit?: MachineFetch.AutoSwapSpendLimit | undefined;
+    /**
+     * Reads the payer's balance of a Tempo token, in atomic units. With it, a payer that holds
+     * the requested token is not offered a swap, and the payment gets an `available` receipt;
+     * otherwise only inputs it holds at least the swap's maximum input of, the payment amount
+     * plus `maxSlippageBps`, are offered (`fallback: false`). When no input qualifies, `prepare`
+     * rejects before signing with `Funder.NoRouteError`, whose cause holds one refusal per
+     * input: `Funder.SourceBalanceError` when the payer holds too little, else
+     * `Funder.FundingLimitError` with `setting: 'spendLimit'` when `spendLimit` is too low.
+     * Without it, a `spendLimit` that rules out every input disables the swap instead, because
+     * the payer may already hold the requested token.
+     */
+    balance?: MachineFetch.AutoSwapBalance | undefined;
+    /**
+     * Return `true` to leave the payment to another settlement the method supports, such as a
+     * machine token Mppx tries first: auto-swap is disabled for it, and no balance or limit is
+     * read. Called before any other read, for every payment the funder would prepare.
+     */
+    defer?: MachineFetch.AutoSwapDefer | undefined;
 }>;
+```
+
+#### `MachineFetch.AutoSwapBalance`
+
+Balance of a Tempo token held by one payment's payer, in atomic units.
+
+```ts
+type AutoSwapBalance = (input: Readonly<{
+    network: string;
+    token: Address;
+    /** The account that will sign the payment, when the host supplied it. */
+    payer?: string | undefined;
+}>) => bigint | Promise<bigint>;
+```
+
+#### `MachineFetch.AutoSwapDefer`
+
+Whether another settlement takes a payment, so the Tempo funder must not swap for it.
+
+```ts
+type AutoSwapDefer = (requirement: Payment.Requirement, context: Readonly<{
+    payer?: string | undefined;
+}>) => boolean | Promise<boolean>;
 ```
 
 #### `MachineFetch.AutoSwapSpendLimit`
