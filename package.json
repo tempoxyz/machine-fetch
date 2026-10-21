@@ -1,6 +1,6 @@
 {
   "name": "machine-fetch",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Fetch with automatic machine-payment funding for MPP and x402 clients.",
   "type": "module",
   "license": "MIT",

@@ -1,5 +1,15 @@
 # machine-fetch
 
+## 0.3.2
+
+### Patch Changes
+
+- 49099ad: Budget an access key's spending limit for Tempo auto-swap. `autoSwap: { spendLimit }` reads the signer's remaining limit per input; because a swap's `approve` and the DEX's pull of the input each count against an access key, an input is offered only when its limit covers twice the maximum input. Ineligible inputs are dropped and the context asks Mppx 0.13.6+ to swap only from the rest (`fallback: false`), so a key that covers the input once no longer passes and then reverts in simulation.
+- 6b91f4b: Give cross-chain funding a 300-second default deadline instead of the 30-second policy default, which bridges routinely outlast. A funder may declare `defaultDeadlineSeconds` for payments whose policy leaves `deadlineSeconds` unset; an explicit policy deadline still wins. `CrossChainFunder.create` takes `deadlineSeconds` (default 300), which also bounds `ensureBalance` and `recover` without their own.
+- b3c427f: Let `recover` confirm a cross-chain delivery a payment already spent. `CrossChain.Status` takes optional `destinationTxs`, and `CrossChainFunder.create` a `delivered` reader (defaulting to the first route's): once the named transactions transferred at least the operation's `amountOut` to the destination owner, recovery accepts it without the balance. Payment funding still needs the balance and now says when the operation delivered but the balance no longer covers the payment. `RelayProtocolRoute` reports Relay's destination hashes and, with `clients`, reads delivered amounts from their `Transfer` logs.
+- b3c427f: Keep reading the destination balance after a cross-chain route reports `completed`, every `pollIntervalMs` until the funding deadline, instead of once. Relay and LayerZero report success before Base's RPC shows the transfer, which surfaced delivered bridges as `FundingRecoveryError`. Rejected reads are retried; a malformed reading still fails at once.
+- cb0aefa: Make a crash between broadcast and the saved reference reconcilable. `CrossChain.Route.submit` now receives `saveReference(reference)`, which persists a reference known before broadcasting, such as a signed transaction's hash, on the operation, so `status` can find the submission even if the process dies before `submit` returns.
+
 ## 0.3.1
 
 ### Patch Changes
