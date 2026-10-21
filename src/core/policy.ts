@@ -18,6 +18,9 @@ const defaults = {
 /** Longest funding deadline; also keeps every derived timer far below the setTimeout limit. */
 const maxDeadlineSeconds = 86_400
 
+/** Resolved policies whose `deadlineSeconds` is the default, so a funder may apply its own. */
+const defaultedDeadlines = new WeakSet<object>()
+
 /** Bounds human-readable policy input before decimal expansion. */
 const maxDecimalAmountLength = 1_024
 
@@ -56,21 +59,35 @@ export function resolvePolicy(options: PaymentPolicy = {}): ResolvedPaymentPolic
     resolved.maxSlippageBps > 10_000
   )
     throw new InvalidConfigurationError('maxSlippageBps must be an integer from 0 to 10000')
-  if (
-    !Number.isInteger(resolved.deadlineSeconds) ||
-    resolved.deadlineSeconds <= 0 ||
-    resolved.deadlineSeconds > maxDeadlineSeconds
-  )
-    throw new InvalidConfigurationError(
-      `deadlineSeconds must be an integer from 1 to ${maxDeadlineSeconds}`,
-    )
+  assertDeadlineSeconds(resolved.deadlineSeconds, 'deadlineSeconds')
   if (typeof resolved.sameCurrencyOnly !== 'boolean')
     throw new InvalidConfigurationError('sameCurrencyOnly must be a boolean')
   if (resolved.maxPayment !== undefined)
     if (isAssetLimits(resolved.maxPayment)) assertAssetLimits(resolved.maxPayment, 'maxPayment')
     else assertMoney(resolved.maxPayment)
   if (resolved.maxFundingSpend) assertAssetLimits(resolved.maxFundingSpend, 'maxFundingSpend')
+  if (options.deadlineSeconds === undefined) defaultedDeadlines.add(resolved)
   return resolved
+}
+
+/**
+ * Applies a funder's own default deadline to a policy that left `deadlineSeconds` unset. An
+ * explicit deadline always wins, so a caller can still shorten cross-chain funding.
+ */
+export function withDefaultDeadline(
+  policy: ResolvedPaymentPolicy,
+  deadlineSeconds: number | undefined,
+): ResolvedPaymentPolicy {
+  if (deadlineSeconds === undefined || !defaultedDeadlines.has(policy)) return policy
+  return immutableSnapshot({ ...policy, deadlineSeconds })
+}
+
+/** Rejects a deadline that is not an integer from 1 to 86400 seconds. */
+export function assertDeadlineSeconds(value: unknown, name: string): void {
+  if (!Number.isInteger(value) || (value as number) <= 0 || (value as number) > maxDeadlineSeconds)
+    throw new InvalidConfigurationError(
+      `${name} must be an integer from 1 to ${maxDeadlineSeconds}`,
+    )
 }
 
 /**

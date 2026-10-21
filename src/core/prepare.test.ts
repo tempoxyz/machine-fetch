@@ -167,6 +167,11 @@ describe('planPayment', () => {
       funder: { name: 'wallet', resolve: (value) => value, prepare: () => undefined },
       keys: ['name', 'enforcesFundingSpend', 'resolve', 'prepare'],
     },
+    {
+      name: 'a funder with a default deadline',
+      funder: { name: 'bridge', defaultDeadlineSeconds: 300, prepare: () => undefined },
+      keys: ['name', 'enforcesFundingSpend', 'defaultDeadlineSeconds', 'prepare'],
+    },
   ])('snapshots only the contract fields of $name', async ({ funder, keys }) => {
     const paymentPlan = await planPayment(requirement, {
       funders: [{ ...funder, extra: true } as Funder],
@@ -512,6 +517,58 @@ describe('opaque plans', () => {
     await expect(fundPayment(paymentPlan)).resolves.toStrictEqual({ funding: receipt })
     expect(prepare).toHaveBeenCalledTimes(2)
   })
+})
+
+describe('funder default deadlines', () => {
+  const bridge = (prepare: Funder['prepare'], defaultDeadlineSeconds?: unknown): Funder =>
+    ({ name: 'bridge', defaultDeadlineSeconds, prepare }) as Funder
+
+  test.each<{
+    name: string
+    policy: { deadlineSeconds?: number }
+    seconds: number | undefined
+    expected: number
+  }>([
+    { name: 'its default when policy sets none', policy: {}, seconds: 300, expected: 300 },
+    {
+      name: 'an explicit policy deadline over its default',
+      policy: { deadlineSeconds: 45 },
+      seconds: 300,
+      expected: 45,
+    },
+    { name: 'the policy default without its own', policy: {}, seconds: undefined, expected: 30 },
+  ])('gives a funder $name', async ({ policy, seconds, expected }) => {
+    const prepare = vi.fn<Funder['prepare']>(() => undefined)
+    const paymentPlan = await planPayment(requirement, {
+      ...policy,
+      funders: [bridge(prepare, seconds)],
+    })
+    await fundPayment(paymentPlan)
+    expect(prepare.mock.calls[0]?.[1].policy).toStrictEqual({
+      ...paymentPlan.policy,
+      deadlineSeconds: expected,
+    })
+    expect(Object.isFrozen(prepare.mock.calls[0]?.[1].policy)).toBe(true)
+  })
+
+  test('applies the default on the shared payment pipeline', async () => {
+    const prepare = vi.fn<Funder['prepare']>(() => undefined)
+    await createBeforePayment({ funders: [bridge(prepare, 120)] })(requirement, context())
+    expect(prepare.mock.calls[0]?.[1].policy.deadlineSeconds).toBe(120)
+  })
+
+  test.each([0, 86_401, 1.5, Number.NaN, '300', null])(
+    'rejects a default deadline of %s when funders are captured',
+    async (seconds) => {
+      const prepare = vi.fn()
+      const error = configuration('defaultDeadlineSeconds must be an integer from 1 to 86400')
+      await expect(
+        planPayment(requirement, { funders: [bridge(prepare, seconds)] }),
+      ).rejects.toStrictEqual(error)
+      expect(() => createBeforePayment({ funders: [bridge(prepare, seconds)] })).toThrow(error)
+      expect(prepare).not.toHaveBeenCalled()
+    },
+  )
 })
 
 describe('fundPayment', () => {

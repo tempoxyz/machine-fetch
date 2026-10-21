@@ -1,7 +1,12 @@
 import { failureCause, settleConcurrent } from '../core/concurrent.js'
 import { FundingError, InvalidConfigurationError, NoRouteError } from '../core/errors.js'
 import { immutableSnapshot } from '../core/immutable.js'
-import { addSlippage, resolvePolicy } from '../core/policy.js'
+import {
+  addSlippage,
+  assertDeadlineSeconds,
+  resolvePolicy,
+  withDefaultDeadline,
+} from '../core/policy.js'
 import { acquiredReceipt, availableReceipt } from '../core/receipt.js'
 import { neverAborted, nowSeconds, untilDeadline, withTimeout } from '../core/time.js'
 import {
@@ -33,6 +38,8 @@ import { recoveryError, type Settlement, settleOperation } from './operation.js'
 const defaultConcurrency = 4
 const defaultTimeoutMs = 10_000
 const defaultPollIntervalMs = 1_000
+/** Bridges routinely take tens of seconds to deliver, well past the 30-second policy default. */
+const defaultDeadlineSeconds = 300
 
 /** Validated, frozen configuration shared by every operation of one funder. */
 type Settings = Readonly<{
@@ -44,6 +51,7 @@ type Settings = Readonly<{
   concurrency: number
   timeoutMs: number
   pollIntervalMs: number
+  deadlineSeconds: number
 }>
 
 /** One funding operation after its identity and policy are fixed. */
@@ -104,9 +112,12 @@ export function crossChainFunder(options: CrossChainFunderOptions): CrossChainFu
   return Object.freeze({
     name: 'cross-chain',
     enforcesFundingSpend: true,
+    defaultDeadlineSeconds: settings.deadlineSeconds,
     async recover(operationId, recovery = {}) {
       assertOperationId(operationId)
-      const { deadlineSeconds } = resolvePolicy({ deadlineSeconds: recovery.deadlineSeconds })
+      const { deadlineSeconds } = resolvePolicy({
+        deadlineSeconds: recovery.deadlineSeconds ?? settings.deadlineSeconds,
+      })
       return beforeDeadline(
         nowSeconds() + deadlineSeconds,
         operationId,
@@ -137,7 +148,7 @@ export function crossChainFunder(options: CrossChainFunderOptions): CrossChainFu
       // Replenishment is not a payment, so a payment ceiling here would be silently meaningless.
       if (Object.hasOwn(topUp, 'maxPayment'))
         throw new InvalidConfigurationError('ensureBalance cannot include maxPayment')
-      const policy = resolvePolicy(topUp)
+      const policy = withDefaultDeadline(resolvePolicy(topUp), settings.deadlineSeconds)
       const signal = topUp.signal ?? neverAborted
       signal.throwIfAborted()
       // An existing operation must be reconciled even if an unrelated deposit raised the balance.
@@ -171,7 +182,9 @@ export function crossChainFunder(options: CrossChainFunderOptions): CrossChainFu
       // Funds delivered to an account that will not sign the payment cannot pay for it.
       if (!isPayer(context.payer, to.owner))
         throw new InvalidConfigurationError('Cross-chain destination account is not the payer')
-      return fund(requirement, context.policy, context.operationId, context.signal)
+      // Core applies the funder's default deadline too; a direct call with resolved policy gets it here.
+      const policy = withDefaultDeadline(context.policy, settings.deadlineSeconds)
+      return fund(requirement, policy, context.operationId, context.signal)
     },
   })
 }
@@ -402,6 +415,8 @@ function settingsOf(options: CrossChainFunderOptions): Settings {
     throw new InvalidConfigurationError('A durable operation store is required')
   if (options.pollIntervalMs !== undefined && !isPositive(options.pollIntervalMs))
     throw new InvalidConfigurationError('pollIntervalMs must be positive')
+  if (options.deadlineSeconds !== undefined)
+    assertDeadlineSeconds(options.deadlineSeconds, 'deadlineSeconds')
   if (!Array.isArray(routes) || routes.length === 0)
     throw new InvalidConfigurationError('At least one trusted cross-chain route is required')
   assertQuoteOptions(options)
@@ -437,6 +452,7 @@ function settingsOf(options: CrossChainFunderOptions): Settings {
     concurrency: options.concurrency ?? defaultConcurrency,
     timeoutMs: options.timeoutMs ?? defaultTimeoutMs,
     pollIntervalMs: options.pollIntervalMs ?? defaultPollIntervalMs,
+    deadlineSeconds: options.deadlineSeconds ?? defaultDeadlineSeconds,
   })
 }
 

@@ -838,14 +838,20 @@ describe('recovery failures', () => {
   )
 
   test.each([
-    { name: 'the default deadline', recovery: {}, seconds: 30 },
-    { name: 'an explicit deadline', recovery: { deadlineSeconds: 2 }, seconds: 2 },
-  ])('bounds hung storage reads with $name', async ({ recovery, seconds }) => {
+    { name: 'the default deadline', recovery: {}, options: {}, seconds: 300 },
+    { name: "the funder's deadline", recovery: {}, options: { deadlineSeconds: 45 }, seconds: 45 },
+    {
+      name: 'an explicit deadline',
+      recovery: { deadlineSeconds: 2 },
+      options: { deadlineSeconds: 45 },
+      seconds: 2,
+    },
+  ])('bounds hung storage reads with $name', async ({ recovery, options, seconds }) => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-10-08T00:00:00Z'))
     const f = setup()
     const get = vi.fn(() => new Promise<undefined>(() => undefined))
-    const funder = crossChainFunder({ ...f.options, operations: { ...f.store, get } })
+    const funder = crossChainFunder({ ...f.options, ...options, operations: { ...f.store, get } })
     const settled = vi.fn()
     const failure = rejectionOf(funder.recover('operation', recovery)).finally(settled)
     await vi.advanceTimersByTimeAsync(seconds * 1000 - 1)

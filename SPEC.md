@@ -315,7 +315,7 @@ which funders receive as `Funder.Context['policy']`. Any invalid value, or a lef
 | `maxFundingSpend` | a list of per-asset `Policy.AssetAmount` ceilings | none |
 | `sameCurrencyOnly` | a boolean | `true` |
 | `maxSlippageBps` | an integer from 0 to 10000 | `100` |
-| `deadlineSeconds` | an integer from 1 to 86400 | `30` |
+| `deadlineSeconds` | an integer from 1 to 86400 | `30`, or the matching funder's `defaultDeadlineSeconds` |
 
 A `Policy.Money` ceiling needs a non-empty `currency` and an `amount` in the display grammar below. Every
 `Policy.AssetAmount` entry needs a non-empty `network` and `asset` and a non-negative bigint `amount`; two
@@ -338,6 +338,12 @@ entries for the same asset on the same network are rejected. A bare bigint `maxP
 
 Every payment, with or without a ceiling, must have a non-negative `amount` and, when present,
 `decimals` that is an integer from 0 to 255; otherwise it is rejected with `Policy.InvalidPaymentError`.
+
+A funder may declare `defaultDeadlineSeconds`, an integer from 1 to 86400; any other value throws
+`Errors.InvalidConfigurationError` when funders are captured. When policy leaves `deadlineSeconds`
+unset, that funder receives its own default in `Funder.Context['policy']` instead of 30; an explicit
+policy deadline always wins. `Payment.plan` still reports the resolved policy. `CrossChainFunder`
+declares 300 seconds, because bridges routinely outlast 30.
 
 `maxFundingSpend`, `sameCurrencyOnly`, `maxSlippageBps`, and `deadlineSeconds` are funding controls
 passed to funders. The included EVM funder enforces the last three; custom funders are responsible
@@ -645,6 +651,10 @@ that route. Quotes are revalidated after collection and immediately before execu
 live quote is executed once; execution never falls through to another route because submission can
 be ambiguous. The destination balance is then independently verified.
 
+The whole operation is bounded by the policy's `deadlineSeconds` when it sets one, else by the
+funder's `deadlineSeconds` option, an integer from 1 to 86400 that defaults to 300 seconds; an
+invalid value throws `Errors.InvalidConfigurationError` at creation.
+
 ### Resumable relay funding
 
 Every `CrossChain.Route` uses `quote`, `submit`, and `status`, and every cross-chain funder requires
@@ -707,7 +717,8 @@ from an arbitrary external provider.
 
 `CrossChainFunder.create(...).ensureBalance(options)` explicitly replenishes the configured `to` account.
 With no existing operation and a balance at least `minimum`, it does nothing. Otherwise it obtains
-the shortfall to `target`, using the same funding machinery and its own flat `Policy.Funding` fields; a
+the shortfall to `target`, using the same funding machinery and its own flat `Policy.Funding` fields,
+with the funder's `deadlineSeconds` when they set none; a
 `maxPayment` key is rejected with `Errors.InvalidConfigurationError`. Callers
 schedule it; the library starts no background worker. Reuse its ID for recovery only; each new
 replenishment needs a new ID. Limits apply per operation, not as a cumulative wallet budget.
@@ -716,7 +727,7 @@ Separate operations do not reserve wallet balances.
 `CrossChainFunder.create(...).recover(operationId, options?)` reconciles a saved operation without a payment
 challenge. It validates the configured endpoints, polls the saved route, and independently verifies
 destination balance. It never quotes, claims, submits, or creates a payment credential. The default
-recovery deadline is 30 seconds and includes storage lookup. Cancellation is checked before lookup
+recovery deadline is the funder's `deadlineSeconds` and includes storage lookup. Cancellation is checked before lookup
 and after it completes; a late storage response cannot restart provider polling. Unknown IDs fail
 explicitly. Failed or invalid destination balance reads after submission or during recovery raise
 `Funder.FundingRecoveryError` with the original cause.
