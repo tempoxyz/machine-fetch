@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'vitest'
 import {
+  cheapestRefusal,
   DisposedError,
   FundingError,
+  FundingLimitError,
   FundingRecoveryError,
   InsufficientFundsError,
   InvalidConfigurationError,
@@ -12,6 +14,7 @@ import {
   NoRouteError,
   OperationStoreError,
   PaymentPolicyError,
+  SourceBalanceError,
 } from './errors.js'
 
 type ErrorClass = abstract new (...args: never[]) => MachineFetchError
@@ -27,6 +30,8 @@ const classes: readonly ErrorClass[] = [
   FundingError,
   NoRouteError,
   InsufficientFundsError,
+  FundingLimitError,
+  SourceBalanceError,
   FundingRecoveryError,
   OperationStoreError,
 ]
@@ -34,6 +39,14 @@ const classes: readonly ErrorClass[] = [
 const docs = 'Docs: https://github.com/tempoxyz/machine-fetch#typed-errors'
 const cause = new Error('upstream secret')
 const recoveryMessage = 'Funding state is ambiguous; reconcile operation op-1 before retrying'
+const usdc = { network: 'eip155:4217', asset: '0x20c0' }
+const limitMessage = 'Funding needs 7 atomic units of 0x20c0 on eip155:4217, above the 5 allowed'
+const limitHint =
+  'Raise `maxFundingSpend` for `error.asset` to at least `error.required`, or skip the request.'
+const balanceMessage =
+  'Funding needs 7 atomic units of 0x20c0 on eip155:4217; the funding account holds 2'
+const balanceHint =
+  'Top up the funding account with `error.required - error.held` of `error.asset`, then retry.'
 
 const cases: readonly {
   name: string
@@ -90,6 +103,20 @@ const cases: readonly {
     ancestors: [FundingError, MachineFetchError],
     shortMessage: 'failed',
     hint: "Top up one of the funder's input tokens.",
+  },
+  {
+    name: 'Funder.FundingLimitError',
+    create: (options) => new FundingLimitError({ ...usdc, required: 7n, limit: 5n }, options),
+    ancestors: [FundingError, MachineFetchError],
+    shortMessage: limitMessage,
+    hint: limitHint,
+  },
+  {
+    name: 'Funder.SourceBalanceError',
+    create: (options) => new SourceBalanceError({ ...usdc, required: 7n, held: 2n }, options),
+    ancestors: [InsufficientFundsError, FundingError, MachineFetchError],
+    shortMessage: balanceMessage,
+    hint: balanceHint,
   },
   {
     name: 'Funder.FundingRecoveryError',
@@ -225,6 +252,90 @@ describe('errors', () => {
     expect(error.shortMessage).toBe(expected.shortMessage)
     expect(error.cause).toBe(expected.cause)
     expect(error.hint).toBe('Reconcile `error.operationId` before retrying.')
+  })
+
+  test('InsufficientFundsError takes a hint', () => {
+    expect(new InsufficientFundsError('short', { hint: 'Add USDC.' }).hint).toBe('Add USDC.')
+  })
+
+  test.each([
+    {
+      name: 'FundingLimitError',
+      create: (options?: { message?: string; hint?: string }) =>
+        new FundingLimitError({ ...usdc, required: 7n, limit: 5n }, options),
+      fields: { ...usdc, required: 7n, limit: 5n },
+      shortMessage: limitMessage,
+      hint: limitHint,
+    },
+    {
+      name: 'SourceBalanceError',
+      create: (options?: { message?: string; hint?: string }) =>
+        new SourceBalanceError({ ...usdc, required: 7n, held: 2n }, options),
+      fields: { ...usdc, required: 7n, held: 2n },
+      shortMessage: balanceMessage,
+      hint: balanceHint,
+    },
+  ])('$name carries its amounts and takes a message and hint', (expected) => {
+    const error = expected.create()
+    expect(error).toMatchObject({ ...expected.fields, shortMessage: expected.shortMessage })
+    expect(error.hint).toBe(expected.hint)
+    const custom = expected.create({ message: 'Route declined', hint: 'Do this.' })
+    expect(custom).toMatchObject({ ...expected.fields, shortMessage: 'Route declined' })
+    expect(custom.hint).toBe('Do this.')
+  })
+
+  describe('cheapestRefusal', () => {
+    const limit = (required: bigint) => new FundingLimitError({ ...usdc, required, limit: 1n })
+    const short = (required: bigint) => new SourceBalanceError({ ...usdc, required, held: 0n })
+    const noRoute = (...causes: unknown[]) =>
+      new NoRouteError('none', {
+        cause: causes.length === 1 ? causes[0] : new AggregateError(causes, 'quotes'),
+      })
+
+    test('returns undefined without a refusal', () => {
+      for (const error of [undefined, 'failed', new Error('failed'), noRoute(new Error('x'))])
+        expect(cheapestRefusal(error)).toBeUndefined()
+    })
+
+    test('finds the error itself, a cause, and aggregated causes at any depth', () => {
+      const own = limit(3n)
+      expect(cheapestRefusal(own)).toBe(own)
+      const nested = short(4n)
+      expect(cheapestRefusal(noRoute(new FundingError('wrapped', { cause: nested })))).toBe(nested)
+      const deep = limit(2n)
+      const error = noRoute(limit(5n), new AggregateError([new Error('x'), deep], 'inner'))
+      expect(cheapestRefusal(error)).toBe(deep)
+    })
+
+    test('prefers a limit refusal over a balance refusal needing less', () => {
+      const cheapLimit = limit(9n)
+      const error = noRoute(short(1n), limit(10n), cheapLimit)
+      expect(cheapestRefusal(error)).toBe(cheapLimit)
+    })
+
+    test('narrows to one kind of refusal', () => {
+      const least = short(2n)
+      const error = noRoute(limit(1n), short(3n), least)
+      expect(cheapestRefusal(error, SourceBalanceError)).toBe(least)
+      expect(cheapestRefusal(error, FundingLimitError)?.required).toBe(1n)
+      expect(cheapestRefusal(noRoute(short(1n)), FundingLimitError)).toBeUndefined()
+      expect(cheapestRefusal(noRoute(short(1n)), undefined)?.required).toBe(1n)
+    })
+
+    test('keeps the first of equal refusals', () => {
+      const first = short(2n)
+      expect(cheapestRefusal(noRoute(first, short(2n)))).toBe(first)
+      const firstLimit = limit(2n)
+      expect(cheapestRefusal(noRoute(firstLimit, limit(2n)))).toBe(firstLimit)
+    })
+
+    test('visits each error once, even in a cycle', () => {
+      const refusal = limit(4n)
+      const loop = new FundingError('loop', { cause: refusal })
+      Object.defineProperty(refusal, 'cause', { value: loop })
+      const twice = new AggregateError([refusal, refusal], 'twice')
+      expect(cheapestRefusal(twice)).toBe(refusal)
+    })
   })
 
   describe('walk', () => {

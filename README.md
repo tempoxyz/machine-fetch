@@ -228,13 +228,15 @@ Every failure has its own class with a namespaced `name`, in the style of viem a
 | `Policy.InvalidPaymentError` | untouched | The server sent a challenge that cannot be evaluated |
 | `Funder.NoRouteError` | untouched | Add a funder or route for the payment token |
 | `Funder.InsufficientFundsError` | untouched | Top up one of the funder's input tokens |
+| `Funder.SourceBalanceError` | untouched | Top up the funding account with `required - held` of `asset` |
+| `Funder.FundingLimitError` | untouched | Raise `maxFundingSpend` for `asset` to at least `required` |
 | `Funder.FundingError` | untouched | Retry under the same operation ID |
 | `Funder.FundingRecoveryError` | may have moved | Reconcile `error.operationId` before retrying |
 | `Errors.OperationStoreError` | unknown | Fix the store, then retry under the same operation ID |
 | `Errors.InvalidConfigurationError` | untouched | Fix the options or API usage |
 | `MachineFetch.DisposedError` | untouched | Create a new client |
 
-`Policy.LimitExceededError` and `Policy.InvalidPaymentError` share the `Policy.PaymentPolicyError` base; the funding errors share `Funder.FundingError`. Each function's `ErrorType`, such as `Payment.plan.ErrorType`, lists the errors it can raise, narrowed by `name`.
+`Policy.LimitExceededError` and `Policy.InvalidPaymentError` share the `Policy.PaymentPolicyError` base; the funding errors share `Funder.FundingError`. A `Funder.NoRouteError` keeps each route's refusal as its `cause`; `Funder.cheapestRefusal(error)` returns the `FundingLimitError` or `SourceBalanceError` needing the least, so an application can name the fix. Each function's `ErrorType`, such as `Payment.plan.ErrorType`, lists the errors it can raise, narrowed by `name`.
 
 ```ts
 import { Funder, Policy } from 'machine-fetch'

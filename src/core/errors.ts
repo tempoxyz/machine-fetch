@@ -138,9 +138,130 @@ export class NoRouteError extends FundingError {
 export class InsufficientFundsError extends FundingError {
   override readonly name: string = 'Funder.InsufficientFundsError'
 
-  constructor(shortMessage: string, options: MachineFetchErrorOptions = {}) {
-    super(shortMessage, { ...options, hint: "Top up one of the funder's input tokens." })
+  constructor(
+    shortMessage: string,
+    options: MachineFetchErrorOptions & Readonly<{ hint?: string | undefined }> = {},
+  ) {
+    super(shortMessage, {
+      ...options,
+      hint: options.hint ?? "Top up one of the funder's input tokens.",
+    })
   }
+}
+
+/** The amounts a route refusal reports, in atomic units of `asset` on `network`. */
+export type RefusalAmounts = Readonly<{
+  /** Network of the debited asset. */
+  network: string
+  /** The debited asset. */
+  asset: string
+  /** What funding through the refusing route needs of `asset`, in atomic units. */
+  required: bigint
+}>
+
+/**
+ * A route's quote would debit more of one asset than `maxFundingSpend` allows for it, so it was
+ * refused before anything was signed. `required` is the route's maximum debit of `asset`, fees and
+ * gas included, which is the smallest ceiling under which the quote could run; `limit` is the
+ * ceiling it exceeded, zero for an asset with no `maxFundingSpend` entry.
+ */
+export class FundingLimitError extends FundingError {
+  override readonly name: string = 'Funder.FundingLimitError'
+  readonly network: string
+  readonly asset: string
+  readonly required: bigint
+  /** The ceiling `required` exceeds, in atomic units of `asset`. */
+  readonly limit: bigint
+
+  constructor(
+    amounts: RefusalAmounts & Readonly<{ limit: bigint }>,
+    options: MachineFetchErrorOptions &
+      Readonly<{ message?: string | undefined; hint?: string | undefined }> = {},
+  ) {
+    super(
+      options.message ??
+        `Funding needs ${amounts.required} atomic units of ${amounts.asset} on ${amounts.network}, above the ${amounts.limit} allowed`,
+      {
+        ...options,
+        hint:
+          options.hint ??
+          'Raise `maxFundingSpend` for `error.asset` to at least `error.required`, or skip the request.',
+      },
+    )
+    this.network = amounts.network
+    this.asset = amounts.asset
+    this.required = amounts.required
+    this.limit = amounts.limit
+  }
+}
+
+/**
+ * The funding account holds less of the source asset than a route's quote would debit, so the
+ * route refused it before signing a transaction that would revert. `required` is the debit before
+ * gas; `held` is the balance read.
+ */
+export class SourceBalanceError extends InsufficientFundsError {
+  override readonly name: string = 'Funder.SourceBalanceError'
+  readonly network: string
+  readonly asset: string
+  readonly required: bigint
+  /** What the funding account holds of `asset`, in atomic units. */
+  readonly held: bigint
+
+  constructor(
+    amounts: RefusalAmounts & Readonly<{ held: bigint }>,
+    options: MachineFetchErrorOptions &
+      Readonly<{ message?: string | undefined; hint?: string | undefined }> = {},
+  ) {
+    super(
+      options.message ??
+        `Funding needs ${amounts.required} atomic units of ${amounts.asset} on ${amounts.network}; the funding account holds ${amounts.held}`,
+      {
+        ...options,
+        hint:
+          options.hint ??
+          'Top up the funding account with `error.required - error.held` of `error.asset`, then retry.',
+      },
+    )
+    this.network = amounts.network
+    this.asset = amounts.asset
+    this.required = amounts.required
+    this.held = amounts.held
+  }
+}
+
+/** A refusal that reports what funding needed. */
+export type FundingRefusal = FundingLimitError | SourceBalanceError
+
+/**
+ * The refusal needing the least among `error` and its causes, breadth first through `cause` and
+ * `AggregateError.errors`; limit refusals win over balance refusals unless `type` narrows them.
+ */
+export function cheapestRefusal<refusal extends FundingRefusal = FundingRefusal>(
+  error: unknown,
+  type?: (abstract new (...args: never[]) => refusal) | undefined,
+): refusal | undefined {
+  const found: FundingRefusal[] = []
+  const seen = new Set<unknown>()
+  const queue = [error]
+  while (queue.length > 0) {
+    const current = queue.shift()
+    if (!(current instanceof Error) || seen.has(current)) continue
+    seen.add(current)
+    if (current instanceof FundingLimitError || current instanceof SourceBalanceError)
+      found.push(current)
+    // Stryker disable next-line ArrayDeclaration: non-Error entries are skipped, so filler changes nothing
+    queue.push(current.cause, ...(current instanceof AggregateError ? current.errors : []))
+  }
+  const least = (candidates: readonly FundingRefusal[]) =>
+    candidates.reduce<FundingRefusal | undefined>(
+      (best, candidate) => (!best || candidate.required < best.required ? candidate : best),
+      undefined,
+    )
+  if (type) return least(found.filter((refusal) => refusal instanceof type)) as refusal | undefined
+  return (least(found.filter((refusal) => refusal instanceof FundingLimitError)) ?? least(found)) as
+    | refusal
+    | undefined
 }
 
 /** Funding may have moved assets; reconcile `operationId` before retrying under a new one. */
@@ -198,6 +319,10 @@ export type NoRouteErrorType = NoRouteError & { name: 'Funder.NoRouteError' }
 export type InsufficientFundsErrorType = InsufficientFundsError & {
   name: 'Funder.InsufficientFundsError'
 }
+/** {@link FundingLimitError} narrowed by `name`. */
+export type FundingLimitErrorType = FundingLimitError & { name: 'Funder.FundingLimitError' }
+/** {@link SourceBalanceError} narrowed by `name`. */
+export type SourceBalanceErrorType = SourceBalanceError & { name: 'Funder.SourceBalanceError' }
 /** {@link FundingRecoveryError} narrowed by `name`. */
 export type FundingRecoveryErrorType = FundingRecoveryError & {
   name: 'Funder.FundingRecoveryError'
@@ -217,6 +342,8 @@ export type MachineFetchErrorType =
   | FundingErrorType
   | NoRouteErrorType
   | InsufficientFundsErrorType
+  | FundingLimitErrorType
+  | SourceBalanceErrorType
   | FundingRecoveryErrorType
   | OperationStoreErrorType
 

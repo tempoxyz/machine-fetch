@@ -372,6 +372,8 @@ MachineFetchError
 ├── FundingError
 │   ├── NoRouteError
 │   ├── InsufficientFundsError
+│   │   └── SourceBalanceError
+│   ├── FundingLimitError
 │   └── FundingRecoveryError
 └── OperationStoreError
 ```
@@ -393,12 +395,23 @@ with the error itself, that `match` accepts.
 | `MachineFetch.DisposedError` | A disposed wrapper or x402 binding is called. |
 | `Errors.InvalidConfigurationError` | Policy, funder, route, store, or adapter options are invalid, or an API is misused, such as an empty operation ID, a forged plan, or a second x402 binding. |
 | `Policy.InvalidPaymentError` | A challenge is malformed (amount, network, chain ID, or decimals), or a currency `maxPayment` lacks matching metadata from a resolving funder. |
-| `Policy.LimitExceededError` | The payment exceeds `maxPayment`, or its asset has no `maxPayment` entry. Funding over `maxFundingSpend` makes quotes ineligible and raises `Funder.NoRouteError` instead. |
+| `Policy.LimitExceededError` | The payment exceeds `maxPayment`, or its asset has no `maxPayment` entry. Funding over `maxFundingSpend` makes quotes ineligible and raises `Funder.NoRouteError` instead, with a `Funder.FundingLimitError` for each refused quote among its causes. |
 | `Funder.FundingError` | Funding failed before any funds could have moved. |
 | `Funder.NoRouteError` | No trusted route can acquire the payment asset; `cause` preserves one quote failure or aggregates several. |
 | `Funder.InsufficientFundsError` | `EvmFunder.create` finds no configured input with spendable balance. Cross-chain funders do not read the source balance; a route that cannot fund fails its quote. |
+| `Funder.SourceBalanceError` | A route refused a quote because the funding account holds less of the source asset than it debits, before signing. Carries `network`, `asset`, `required` (the debit before gas), and `held`. Raised by routes and reported among `Funder.NoRouteError` causes. |
+| `Funder.FundingLimitError` | A quote's maximum debit of one asset exceeds its `maxFundingSpend` ceiling, so it was refused before signing. Carries `network`, `asset`, `required` (the debit, fees and gas included), and `limit` (zero for an asset with no entry). Reported among `Funder.NoRouteError` causes. |
 | `Funder.FundingRecoveryError` | Funds may have moved; reconcile `operationId` before retrying. |
 | `Errors.OperationStoreError` | A store could not be created, or a read or write failed, such as a corrupt record, a conflicting reference, or an I/O or quota error; `cause` is the original error. |
+
+`Funder.cheapestRefusal(error, type?)` searches an error and its causes, breadth first through
+`cause` and every `AggregateError`'s `errors`, for `Funder.FundingLimitError` and
+`Funder.SourceBalanceError` refusals, and returns the one with the smallest `required`, the first
+found on a tie. Without `type`, a limit refusal wins over any balance refusal, because its route
+quoted and passed the route's own checks. With `type`, only that class is considered. It returns
+undefined when no refusal is found. Routes and custom funders should raise these two classes, rather
+than a plain `Funder.FundingError`, whenever they know the amounts, so applications can report the
+fix.
 
 Policy errors occur before any funds move. Custom funders throw `Funder.FundingError` directly, with
 an optional `hint`, when funding failed before any funds could have moved. Funders and routes must raise `Funder.FundingRecoveryError` whenever funds may have
@@ -681,7 +694,10 @@ without `maxFundingSpend`. Terminal status may report actual input and output am
 `maxFundingSpend` caps the maximum debit in each asset for one funding operation. The input maximum
 and all additional fees are summed per network and asset; included fees are not added twice. Every
 debited asset needs a ceiling. No exchange rate or gas price is inferred. Quotes missing accounting
-are ineligible when a cap is configured. Payment-only `maxPayment` remains independent.
+are ineligible when a cap is configured. Payment-only `maxPayment` remains independent. A
+well-formed bounded quote over a ceiling is refused with a `Funder.FundingLimitError` for the first
+asset over its ceiling, the source asset first and then fees in quote order, which joins the other
+route failures in the `Funder.NoRouteError` cause.
 
 Before submitting, the orchestrator atomically claims and persists the operation ID, route,
 requirement key, request, and validated quote. Only the successful claimant may submit. It saves

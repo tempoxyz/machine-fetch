@@ -58,6 +58,9 @@ type BoundPaymentClient = Readonly<{
 }>;
 
 // @public
+const cheapestRefusal: <refusal extends FundingRefusal = FundingRefusal>(error: unknown, type?: (abstract new (...args: never[]) => refusal) | undefined) => refusal | undefined;
+
+// @public
 const create: <const methods extends Mppx.Methods, const transport extends Transport.AnyTransport = Transport.Transport>(options: create.Options<methods, transport>) => MachineFetch_2;
 
 // @public (undocumented)
@@ -125,18 +128,25 @@ type FundContext = PaymentContext & Readonly<{
 declare namespace Funder {
     export {
         FundingErrorType,
+        FundingLimitErrorType,
         FundingRecoveryErrorType,
+        FundingRefusal as Refusal,
         InsufficientFundsErrorType,
         NoRouteErrorType,
+        RefusalAmounts,
+        SourceBalanceErrorType,
         FundingError,
+        FundingLimitError,
         FundingRecoveryError,
         InsufficientFundsError,
         NoRouteError,
+        SourceBalanceError,
         AcquiredReceipt,
         AvailableReceipt,
         FundContext as Context,
         Funder_2 as Funder,
-        FundingReceipt as Receipt
+        FundingReceipt as Receipt,
+        cheapestRefusal
     }
 }
 export { Funder }
@@ -171,6 +181,30 @@ type FundingErrorType = FundingError & {
 };
 
 // @public
+class FundingLimitError extends FundingError {
+    constructor(amounts: RefusalAmounts & Readonly<{
+        limit: bigint;
+    }>, options?: MachineFetchErrorOptions & Readonly<{
+        message?: string | undefined;
+        hint?: string | undefined;
+    }>);
+    // (undocumented)
+    readonly asset: string;
+    readonly limit: bigint;
+    // (undocumented)
+    readonly name: string;
+    // (undocumented)
+    readonly network: string;
+    // (undocumented)
+    readonly required: bigint;
+}
+
+// @public
+type FundingLimitErrorType = FundingLimitError & {
+    name: 'Funder.FundingLimitError';
+};
+
+// @public
 type FundingPolicy = Readonly<{
     maxFundingSpend?: readonly AssetAmount[] | undefined;
     sameCurrencyOnly?: boolean | undefined;
@@ -199,13 +233,18 @@ type FundingRecoveryErrorType = FundingRecoveryError & {
 };
 
 // @public
+type FundingRefusal = FundingLimitError | SourceBalanceError;
+
+// @public
 type GlobalErrorType<name extends string = 'Error'> = Error & {
     name: name;
 };
 
 // @public
 class InsufficientFundsError extends FundingError {
-    constructor(shortMessage: string, options?: MachineFetchErrorOptions);
+    constructor(shortMessage: string, options?: MachineFetchErrorOptions & Readonly<{
+        hint?: string | undefined;
+    }>);
     // (undocumented)
     readonly name: string;
 }
@@ -301,7 +340,7 @@ type MachineFetchErrorOptions = Readonly<{
 }>;
 
 // @public
-type MachineFetchErrorType = DisposedErrorType | InvalidConfigurationErrorType | InvalidPaymentErrorType | LimitExceededErrorType | FundingErrorType | NoRouteErrorType | InsufficientFundsErrorType | FundingRecoveryErrorType | OperationStoreErrorType;
+type MachineFetchErrorType = DisposedErrorType | InvalidConfigurationErrorType | InvalidPaymentErrorType | LimitExceededErrorType | FundingErrorType | NoRouteErrorType | InsufficientFundsErrorType | FundingLimitErrorType | SourceBalanceErrorType | FundingRecoveryErrorType | OperationStoreErrorType;
 
 // @public
 type MachineFetchRequestInit = globalThis.RequestInit & {
@@ -452,6 +491,37 @@ declare namespace Policy {
     }
 }
 export { Policy }
+
+// @public
+type RefusalAmounts = Readonly<{
+    network: string;
+    asset: string;
+    required: bigint;
+}>;
+
+// @public
+class SourceBalanceError extends InsufficientFundsError {
+    constructor(amounts: RefusalAmounts & Readonly<{
+        held: bigint;
+    }>, options?: MachineFetchErrorOptions & Readonly<{
+        message?: string | undefined;
+        hint?: string | undefined;
+    }>);
+    // (undocumented)
+    readonly asset: string;
+    readonly held: bigint;
+    // (undocumented)
+    readonly name: string;
+    // (undocumented)
+    readonly network: string;
+    // (undocumented)
+    readonly required: bigint;
+}
+
+// @public
+type SourceBalanceErrorType = SourceBalanceError & {
+    name: 'Funder.SourceBalanceError';
+};
 
 // @public
 type SpendLimit = (input: Readonly<{

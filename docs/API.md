@@ -77,7 +77,7 @@ type BaseErrorType = Errors.BaseError & {
 Every error machine-fetch raises, discriminated by `name`. A paid request can also reject with upstream errors from Fetch, the protocol client, or a funder, so keep a default branch.
 
 ```ts
-type ErrorType = MachineFetch.DisposedErrorType | Errors.InvalidConfigurationErrorType | Policy.InvalidPaymentErrorType | Policy.LimitExceededErrorType | Funder.FundingErrorType | Funder.NoRouteErrorType | Funder.InsufficientFundsErrorType | Funder.FundingRecoveryErrorType | Errors.OperationStoreErrorType;
+type ErrorType = MachineFetch.DisposedErrorType | Errors.InvalidConfigurationErrorType | Policy.InvalidPaymentErrorType | Policy.LimitExceededErrorType | Funder.FundingErrorType | Funder.NoRouteErrorType | Funder.InsufficientFundsErrorType | Funder.FundingLimitErrorType | Funder.SourceBalanceErrorType | Funder.FundingRecoveryErrorType | Errors.OperationStoreErrorType;
 ```
 
 #### `Errors.GlobalErrorType`
@@ -129,6 +129,23 @@ type Options = Readonly<{
 
 The funder interface, its receipts, and the errors funders raise. A funder acquires the payment asset when the wallet does not hold it.
 
+#### `Funder.cheapestRefusal`
+
+The refusal needing the least among `error` and its causes, searched breadth first through `cause` and every `AggregateError`'s `errors`, such as the route quotes a `Funder.NoRouteError` preserves. Pass `type` to consider only `Funder.FundingLimitError`s or only `Funder.SourceBalanceError`s. Without it, a `Funder.FundingLimitError` wins over any `Funder.SourceBalanceError`: its route quoted and passed the route's own checks, so raising the limit to its `required` lets it run. Ties go to the refusal found first; undefined means no route reported what it needed.
+
+```ts
+try {
+  await fetchPaid(url, { operationId })
+} catch (error) {
+  const limit = Funder.cheapestRefusal(error, Funder.FundingLimitError)
+  if (limit) console.log(`Raise maxFundingSpend to ${limit.required} of ${limit.asset}`)
+}
+```
+
+```ts
+const cheapestRefusal: <refusal extends Funder.Refusal = Funder.Refusal>(error: unknown, type?: (abstract new (...args: never[]) => refusal) | undefined) => refusal | undefined
+```
+
 #### `class Funder.FundingError`
 
 A funder could not prepare the required asset, and no funds moved. Custom funders throw it directly, optionally with their own `hint`.
@@ -138,6 +155,25 @@ class FundingError extends Errors.BaseError {
   constructor(shortMessage: string, options?: Errors.Options & Readonly<{
         hint?: string | undefined;
     }>);
+}
+```
+
+#### `class Funder.FundingLimitError`
+
+A route's quote would debit more of one asset than `maxFundingSpend` allows for it, so it was refused before anything was signed. `required` is the route's maximum debit of `asset`, fees and gas included, which is the smallest ceiling under which the quote could run; `limit` is the ceiling it exceeded, zero for an asset with no `maxFundingSpend` entry.
+
+```ts
+class FundingLimitError extends Funder.FundingError {
+  constructor(amounts: Funder.RefusalAmounts & Readonly<{
+        limit: bigint;
+    }>, options?: Errors.Options & Readonly<{
+        message?: string | undefined;
+        hint?: string | undefined;
+    }>);
+  readonly asset: string;
+  readonly limit: bigint;
+  readonly network: string;
+  readonly required: bigint;
 }
 ```
 
@@ -162,7 +198,9 @@ The configured account does not have enough spendable balance.
 
 ```ts
 class InsufficientFundsError extends Funder.FundingError {
-  constructor(shortMessage: string, options?: Errors.Options);
+  constructor(shortMessage: string, options?: Errors.Options & Readonly<{
+        hint?: string | undefined;
+    }>);
 }
 ```
 
@@ -173,6 +211,25 @@ No trusted route could acquire the required asset; `cause` preserves quote failu
 ```ts
 class NoRouteError extends Funder.FundingError {
   constructor(shortMessage: string, options?: Errors.Options);
+}
+```
+
+#### `class Funder.SourceBalanceError`
+
+The funding account holds less of the source asset than a route's quote would debit, so the route refused it before signing a transaction that would revert. `required` is the debit before gas; `held` is the balance read.
+
+```ts
+class SourceBalanceError extends Funder.InsufficientFundsError {
+  constructor(amounts: Funder.RefusalAmounts & Readonly<{
+        held: bigint;
+    }>, options?: Errors.Options & Readonly<{
+        message?: string | undefined;
+        hint?: string | undefined;
+    }>);
+  readonly asset: string;
+  readonly held: bigint;
+  readonly network: string;
+  readonly required: bigint;
 }
 ```
 
@@ -279,6 +336,16 @@ type FundingErrorType = Funder.FundingError & {
 };
 ```
 
+#### `Funder.FundingLimitErrorType`
+
+`Funder.FundingLimitError` narrowed by `name`.
+
+```ts
+type FundingLimitErrorType = Funder.FundingLimitError & {
+    name: 'Funder.FundingLimitError';
+};
+```
+
 #### `Funder.FundingRecoveryErrorType`
 
 `Funder.FundingRecoveryError` narrowed by `name`.
@@ -315,6 +382,39 @@ Evidence that a payment asset was already available or acquired.
 
 ```ts
 type Receipt = Funder.AvailableReceipt | Funder.AcquiredReceipt;
+```
+
+#### `Funder.Refusal`
+
+A refusal that reports what funding needed.
+
+```ts
+type Refusal = Funder.FundingLimitError | Funder.SourceBalanceError;
+```
+
+#### `Funder.RefusalAmounts`
+
+The amounts a route refusal reports, in atomic units of `asset` on `network`.
+
+```ts
+type RefusalAmounts = Readonly<{
+    /** Network of the debited asset. */
+    network: string;
+    /** The debited asset. */
+    asset: string;
+    /** What funding through the refusing route needs of `asset`, in atomic units. */
+    required: bigint;
+}>;
+```
+
+#### `Funder.SourceBalanceErrorType`
+
+`Funder.SourceBalanceError` narrowed by `name`.
+
+```ts
+type SourceBalanceErrorType = Funder.SourceBalanceError & {
+    name: 'Funder.SourceBalanceError';
+};
 ```
 
 ### `MachineFetch`
