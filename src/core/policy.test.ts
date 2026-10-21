@@ -8,7 +8,13 @@ import {
   LimitExceededError,
   type PaymentPolicyError,
 } from './errors.js'
-import { addSlippage, assertRequirement, parseUnits, resolvePolicy } from './policy.js'
+import {
+  addSlippage,
+  assertRequirement,
+  parseUnits,
+  resolvePolicy,
+  withDefaultDeadline,
+} from './policy.js'
 
 const evmAsset = `0x${'ab'.repeat(20)}`
 const evmChecksum = `0x${'AB'.repeat(20)}`
@@ -51,6 +57,37 @@ function thrown(run: () => unknown): unknown {
 function untyped(policy: Record<string, unknown>): PaymentPolicy {
   return policy as PaymentPolicy
 }
+
+describe('withDefaultDeadline', () => {
+  test.each<{ name: string; policy: PaymentPolicy; seconds: number | undefined; expected: number }>(
+    [
+      { name: 'an unset deadline', policy: {}, seconds: 300, expected: 300 },
+      {
+        name: 'an explicitly undefined deadline',
+        policy: { deadlineSeconds: undefined },
+        seconds: 300,
+        expected: 300,
+      },
+      { name: 'an explicit deadline', policy: { deadlineSeconds: 30 }, seconds: 300, expected: 30 },
+      { name: 'no funder default', policy: {}, seconds: undefined, expected: 30 },
+    ],
+  )('applies a funder default only to $name', ({ policy, seconds, expected }) => {
+    const resolved = resolvePolicy(policy)
+    const applied = withDefaultDeadline(resolved, seconds)
+    expect(applied).toStrictEqual({ ...resolved, deadlineSeconds: expected })
+    expect(Object.isFrozen(applied)).toBe(true)
+    if (expected === resolved.deadlineSeconds) expect(applied).toBe(resolved)
+  })
+
+  test('never treats a copy of a resolved policy as defaulted', () => {
+    expect(withDefaultDeadline({ ...resolvePolicy() }, 300).deadlineSeconds).toBe(30)
+  })
+
+  test('applies to a policy once', () => {
+    const applied = withDefaultDeadline(resolvePolicy(), 300)
+    expect(withDefaultDeadline(applied, 60)).toBe(applied)
+  })
+})
 
 describe('resolvePolicy', () => {
   test('resolves defaults without adding optional limits', () => {

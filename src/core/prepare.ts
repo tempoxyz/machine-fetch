@@ -9,7 +9,12 @@ import type {
 import type { PaymentPolicy, ResolvedPaymentPolicy } from '../interfaces/policy.js'
 import { InvalidConfigurationError, LimitExceededError } from './errors.js'
 import { immutableSnapshot } from './immutable.js'
-import { assertRequirement, resolvePolicy } from './policy.js'
+import {
+  assertDeadlineSeconds,
+  assertRequirement,
+  resolvePolicy,
+  withDefaultDeadline,
+} from './policy.js'
 import { neverAborted } from './time.js'
 import { assertOperationId, assertPayer, canonicalIdentifier } from './validate.js'
 
@@ -121,7 +126,12 @@ async function fund<context>(
     throw new InvalidConfigurationError('Funder does not enforce maxFundingSpend')
   const prepared = await funder.prepare(
     requirement,
-    Object.freeze({ operationId, policy, signal, ...(payer === undefined ? {} : { payer }) }),
+    Object.freeze({
+      operationId,
+      policy: withDefaultDeadline(policy, funder.defaultDeadlineSeconds),
+      signal,
+      ...(payer === undefined ? {} : { payer }),
+    }),
   )
   signal.throwIfAborted()
   return prepared
@@ -177,9 +187,13 @@ function funderSnapshots<context>(
   return Object.freeze(
     funders.map((funder) => {
       const resolve = funder.resolve?.bind(funder)
+      const { defaultDeadlineSeconds } = funder
+      if (defaultDeadlineSeconds !== undefined)
+        assertDeadlineSeconds(defaultDeadlineSeconds, 'defaultDeadlineSeconds')
       return Object.freeze({
         name: funder.name,
         enforcesFundingSpend: funder.enforcesFundingSpend === true,
+        ...(defaultDeadlineSeconds === undefined ? {} : { defaultDeadlineSeconds }),
         ...(resolve ? { resolve } : {}),
         prepare: funder.prepare.bind(funder),
       })

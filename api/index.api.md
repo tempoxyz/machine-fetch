@@ -144,6 +144,7 @@ export { Funder }
 type Funder_2<context = never> = Readonly<{
     name: string;
     enforcesFundingSpend?: boolean | undefined;
+    defaultDeadlineSeconds?: number | undefined;
     resolve?: ((requirement: PaymentRequirement) => PaymentRequirement | undefined | Promise<PaymentRequirement | undefined>) | undefined;
     prepare(requirement: PaymentRequirement, context: FundContext): PaymentPreparation<context> | undefined | Promise<PaymentPreparation<context> | undefined>;
 }>;

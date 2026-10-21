@@ -249,6 +249,14 @@ type Funder<context = never> = Readonly<{
     /** Declares that preparation enforces every configured `maxFundingSpend` ceiling. */
     enforcesFundingSpend?: boolean | undefined;
     /**
+     * Funding deadline, an integer from 1 to 86400 seconds, that this funder receives in
+     * `context.policy.deadlineSeconds` when policy leaves `deadlineSeconds` unset. An explicit policy
+     * deadline always wins. Declare it when funding routinely outlasts the policy default, as
+     * cross-chain delivery does.
+     * @default the policy default, 30
+     */
+    defaultDeadlineSeconds?: number | undefined;
+    /**
      * Return undefined to decline, or enrich missing metadata while preserving the selected payment.
      * Funders are tried in order; omitting resolve makes this funder a catch-all.
      */
@@ -1006,6 +1014,14 @@ type Options = Readonly<{
     operations: CrossChain.OperationStore;
     /** Status polling interval. @default 1000 */
     pollIntervalMs?: number | undefined;
+    /**
+     * Funding deadline in seconds, an integer from 1 to 86400, for payments whose policy leaves
+     * `deadlineSeconds` unset, and for `ensureBalance` and `recover` without one. Bridges routinely
+     * outlast the 30-second policy default, so an explicit policy deadline applies to cross-chain
+     * funding only when set.
+     * @default 300
+     */
+    deadlineSeconds?: number | undefined;
 }>;
 ```
 
@@ -1016,7 +1032,10 @@ Payment funding plus explicit, independently budgeted balance replenishment.
 ```ts
 type CrossChainFunder = Funder.Funder & Readonly<{
     ensureBalance(options: CrossChainFunder.EnsureBalanceOptions): Promise<Funder.Receipt | undefined>;
-    /** Reconciles an existing operation without quoting or submitting again. */
+    /**
+     * Reconciles an existing operation without quoting or submitting again, within
+     * `deadlineSeconds`, which defaults to the funder's own.
+     */
     recover(operationId: string, options?: Readonly<{
         signal?: AbortSignal | undefined;
         deadlineSeconds?: number | undefined;

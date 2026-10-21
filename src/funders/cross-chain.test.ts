@@ -284,6 +284,11 @@ describe('configuration', () => {
       options: { routes },
       error: configuration('At least one trusted cross-chain route is required'),
     })),
+    ...[0, 86_401, 1.5, Number.NaN, '300'].map((deadlineSeconds) => ({
+      name: `deadline ${deadlineSeconds}`,
+      options: { deadlineSeconds },
+      error: configuration('deadlineSeconds must be an integer from 1 to 86400'),
+    })),
     {
       name: 'zero concurrency',
       options: { concurrency: 0 },
@@ -546,12 +551,39 @@ describe('receipts and operation identity', () => {
     })
   })
 
-  test('bounds funding by the policy deadline', async () => {
+  test.each([
+    {
+      name: 'an explicit policy deadline',
+      policy: { deadlineSeconds: 7 },
+      options: {},
+      seconds: 7,
+    },
+    {
+      name: 'an explicit policy deadline over its own',
+      policy: { deadlineSeconds: 30 },
+      options: { deadlineSeconds: 60 },
+      seconds: 30,
+    },
+    { name: 'its 300-second default when policy sets none', policy: {}, options: {}, seconds: 300 },
+    {
+      name: 'its configured deadline when policy sets none',
+      policy: {},
+      options: { deadlineSeconds: 60 },
+      seconds: 60,
+    },
+  ])('bounds funding by $name', async ({ policy, options, seconds }) => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-10-01T00:00:00Z'))
-    const f = setup()
-    await f.funder.prepare(requirement, context({ policy: resolvePolicy({ deadlineSeconds: 7 }) }))
-    expect(f.quote.mock.calls[0]?.[0].deadline).toBe(Date.now() / 1000 + 7)
+    const f = setup({}, options)
+    await f.funder.prepare(requirement, context({ policy: resolvePolicy(policy) }))
+    expect(f.quote.mock.calls[0]?.[0].deadline).toBe(Date.now() / 1000 + seconds)
+  })
+
+  test.each([
+    { options: {}, seconds: 300 },
+    { options: { deadlineSeconds: 60 }, seconds: 60 },
+  ])('declares a default deadline of $seconds seconds', ({ options, seconds }) => {
+    expect(setup({}, options).funder.defaultDeadlineSeconds).toBe(seconds)
   })
 
   test('keys operations by every payment term, normalizing EVM identifiers', async () => {
@@ -1060,6 +1092,22 @@ describe('explicit balance replenishment', () => {
       requirementKey: balanceKey(target),
       request: { operationId: 'top-up', amountOut: target - balance },
     })
+  })
+
+  test.each([
+    { name: 'the funder default', options: {}, overrides: {}, seconds: 300 },
+    {
+      name: 'an explicit deadline',
+      options: { deadlineSeconds: 60 },
+      overrides: { deadlineSeconds: 9 },
+      seconds: 9,
+    },
+  ])('bounds replenishment by $name', async ({ options, overrides, seconds }) => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-10-01T00:00:00Z'))
+    const f = setup({}, options)
+    await f.funder.ensureBalance(topUp(overrides))
+    expect(f.quote.mock.calls[0]?.[0].deadline).toBe(Date.now() / 1000 + seconds)
   })
 
   test('reports an available receipt when the balance arrives before quoting', async () => {

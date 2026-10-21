@@ -153,6 +153,14 @@ export type CrossChainFunderOptions = Readonly<{
   operations: CrossChainOperationStore
   /** Status polling interval. @default 1000 */
   pollIntervalMs?: number | undefined
+  /**
+   * Funding deadline in seconds, an integer from 1 to 86400, for payments whose policy leaves
+   * `deadlineSeconds` unset, and for `ensureBalance` and `recover` without one. Bridges routinely
+   * outlast the 30-second policy default, so an explicit policy deadline applies to cross-chain
+   * funding only when set.
+   * @default 300
+   */
+  deadlineSeconds?: number | undefined
 }>
 
 /**
@@ -172,7 +180,10 @@ export type EnsureBalanceOptions = Readonly<{
 export type CrossChainFunder = Funder &
   Readonly<{
     ensureBalance(options: EnsureBalanceOptions): Promise<FundingReceipt | undefined>
-    /** Reconciles an existing operation without quoting or submitting again. */
+    /**
+     * Reconciles an existing operation without quoting or submitting again, within
+     * `deadlineSeconds`, which defaults to the funder's own.
+     */
     recover(
       operationId: string,
       options?:

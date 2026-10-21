@@ -146,7 +146,7 @@ MachineFetch.create({
   methods,
   maxPayment: { amount: '0.25', currency: 'USD' },  // or [Evm.amount({ token, chainId, amount })]
   maxSlippageBps: 50,                                // default 100
-  deadlineSeconds: 30,                               // default 30
+  deadlineSeconds: 30,                               // default 30; cross-chain 300
 })
 ```
 

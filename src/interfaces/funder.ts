@@ -65,6 +65,14 @@ export type Funder<context = never> = Readonly<{
   /** Declares that preparation enforces every configured `maxFundingSpend` ceiling. */
   enforcesFundingSpend?: boolean | undefined
   /**
+   * Funding deadline, an integer from 1 to 86400 seconds, that this funder receives in
+   * `context.policy.deadlineSeconds` when policy leaves `deadlineSeconds` unset. An explicit policy
+   * deadline always wins. Declare it when funding routinely outlasts the policy default, as
+   * cross-chain delivery does.
+   * @default the policy default, 30
+   */
+  defaultDeadlineSeconds?: number | undefined
+  /**
    * Return undefined to decline, or enrich missing metadata while preserving the selected payment.
    * Funders are tried in order; omitting resolve makes this funder a catch-all.
    */
