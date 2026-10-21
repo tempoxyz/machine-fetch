@@ -20,12 +20,12 @@ import {
   tempoChain,
 } from '../../test/fixtures/relay.js'
 import {
-  cheapestRefusal,
   FundingError,
   InvalidConfigurationError,
   NoRouteError,
   SourceBalanceError,
 } from '../core/errors.js'
+import { cheapestRefusal } from '../core/refusals.js'
 import { crossChainFunder } from '../funders/cross-chain.js'
 import type {
   BoundedCrossChainQuote,
