@@ -1,5 +1,55 @@
 # machine-fetch
 
+## 0.4.0
+
+### Minor Changes
+
+- 52fc48d: Report why routes refused to fund, with the amounts. `Funder.FundingLimitError` names the asset
+  whose maximum debit exceeded `maxFundingSpend`, with `required` and `limit`;
+  `Funder.SourceBalanceError`, an `InsufficientFundsError`, names the source asset a route found
+  short, with `required` and `held`. Cross-chain funding now records a `FundingLimitError` for each
+  bounded quote over a ceiling among the `NoRouteError` causes, where it previously dropped the quote
+  without a cause. `Funder.cheapestRefusal(error, type?)` returns the refusal needing the least, so an
+  application can tell the user which limit to raise or how much to add.
+- 52f0326: Rank cross-chain routes by what they cost in the source asset: `amountIn` plus every `provider` fee
+  in the source asset that is not `includedInAmountIn`. Ranking used `amountIn` alone, so a route
+  with a separate flat fee, such as Stargate's LayerZero messaging fee, could win while debiting more.
+  Gas maxima and fees in other assets still do not count. A route that declares its provider fee
+  outside `amountIn` may now lose to one it used to beat.
+- 0e90bdb: Add two `RelayProtocolRoute.create` options. `depositories` pins the Relay depository the
+  application trusts, by chain ID: a `/chains` registry entry naming another one is refused, and so is
+  an order paying another one. `balance` (`true` to read through the source client, or a function)
+  reads the funding account's balance of the source asset before gas is estimated, and refuses a
+  quote it cannot cover, input and source-token gas together, with `Funder.SourceBalanceError`,
+  rather than sign a deposit that reverts. Pins are checked before any callback, so they also hold
+  with custom `guarantees` and `submit`.
+- ec03ce3: Add `machine-fetch/stargate`: `StargateRoute.create`, a bounded cross-chain route from Tempo through
+  Stargate's OFT that signs with Viem clients, a sibling of `RelayProtocolRoute`. It sizes the amount
+  sent with `quoteOFT` so the receipt covers the exact output, wraps LayerZero's messaging fee into
+  LZD, sends the five calls in one expiring Tempo transaction paying fees in the source token, saves
+  the signed transaction's hash before broadcasting, treats a reverted or dropped source transaction
+  as refunded, and tracks delivery through LayerZero Scan, reporting `destinationTxs`. `balance`
+  refuses a send the Tempo account cannot cover with `Funder.SourceBalanceError` before signing.
+  `StargateRoute.tempoUsdce` configures USDC.e on Tempo mainnet to native USDC on Base.
+- 52fc48d: Add `balance` and `defer` to the Tempo `autoSwap` options, next to `spendLimit`. `balance` reads the
+  payer's token balances: a payer that holds the requested token gets an `available` receipt and no
+  swap, only inputs it holds the maximum input of are offered, and a payment no input can fund is
+  refused before signing with a `Funder.NoRouteError` whose cause says why each input was skipped, a
+  `Funder.SourceBalanceError` or a `Funder.FundingLimitError` with `setting: 'spendLimit'`. `defer`
+  returns `true` to leave a payment to another settlement, such as a machine token. `FundingLimitError`
+  gains `setting`, which defaults to `'maxFundingSpend'`.
+
+### Patch Changes
+
+- 75a86da: Follow up the unreleased refusal, ranking, and Tempo auto-swap changes. `Funder.cheapestRefusal`
+  takes an optional `asset` and never compares amounts in different assets, which have unrelated
+  units. `Payment.fund.ErrorType` lists `Funder.SourceBalanceErrorType` and
+  `Funder.FundingLimitErrorType`, which custom funders may throw. Tempo auto-swap compares an input's
+  balance and spending limit in that input's own decimals, offers an input in another currency
+  unchecked rather than bound it at parity, and reports cancellation over a malformed `defer` answer.
+  Funders report route failures in route order rather than completion order. A provider fee outside `amountIn` is documented as the quoted fee, which ranks the
+  route.
+
 ## 0.3.2
 
 ### Patch Changes
