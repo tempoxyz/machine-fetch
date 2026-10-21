@@ -4,6 +4,7 @@
 
 ```ts
 
+import { Address } from 'viem';
 import { Mppx } from 'mppx/client';
 import { Token } from 'viem/tokens';
 import { Transport } from 'mppx/client';
@@ -253,6 +254,7 @@ declare namespace MachineFetch {
     export {
         DisposedErrorType,
         DisposedError,
+        SpendLimit as AutoSwapSpendLimit,
         TempoAutoSwap as AutoSwap,
         FundingCompleteEvent,
         MachineFetch_2 as MachineFetch,
@@ -451,8 +453,16 @@ declare namespace Policy {
 export { Policy }
 
 // @public
+type SpendLimit = (input: Readonly<{
+    network: string;
+    token: Address;
+    payer?: string | undefined;
+}>) => bigint | undefined | Promise<bigint | undefined>;
+
+// @public
 type TempoAutoSwap = boolean | Readonly<{
     tokens?: readonly Token[] | undefined;
+    spendLimit?: SpendLimit | undefined;
 }>;
 
 // (No @packageDocumentation comment for this package)

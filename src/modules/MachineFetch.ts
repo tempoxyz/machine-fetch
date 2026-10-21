@@ -11,7 +11,10 @@ import type * as Errors from './Errors.js'
 
 export type { DisposedErrorType } from '../core/errors.js'
 export { DisposedError } from '../core/errors.js'
-export type { TempoAutoSwap as AutoSwap } from '../funders/tempo.js'
+export type {
+  SpendLimit as AutoSwapSpendLimit,
+  TempoAutoSwap as AutoSwap,
+} from '../funders/tempo.js'
 export type {
   FundingCompleteEvent,
   MachineFetch,

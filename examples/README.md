@@ -11,6 +11,7 @@ pnpm test:e2e
 | --- | --- |
 | [Tempo swap + payment](./swap-and-pay/client.ts) | `pnpm example:swap-and-pay` |
 | [Spending limits](./swap-with-limits/) | `pnpm example:swap-with-limits` |
+| [Access key spending limits](./swap-with-key-limit/) | `pnpm example:swap-with-key-limit` |
 | [Uniswap + x402](./swap-x402/client.ts) | `pnpm example:swap-x402` |
 | [Cross-chain + x402](./cross-chain-swap/client.ts) | `pnpm example:cross-chain-swap` |
 

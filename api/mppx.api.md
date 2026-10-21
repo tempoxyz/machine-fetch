@@ -4,6 +4,7 @@
 
 ```ts
 
+import { Address } from 'viem';
 import type { Challenge } from 'mppx';
 import { Mppx } from 'mppx/client';
 import { Token } from 'viem/tokens';

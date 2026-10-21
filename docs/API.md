@@ -400,7 +400,31 @@ type AutoSwap = boolean | Readonly<{
      * @default []
      */
     tokens?: readonly Token[] | undefined;
+    /**
+     * Reads how much of an input token the signer may still spend, in atomic units, or
+     * `undefined` when it is unrestricted: an access key's remaining spending limit, such as
+     * from Viem's `Actions.accessKey.getRemainingLimit`. A swap's `approve` of the DEX and the
+     * DEX's pull of the input each count against that limit, so an input is offered only when it
+     * covers twice the swap's maximum input, the payment amount plus `maxSlippageBps`. A key with
+     * less passes a single-spend check and then reverts in simulation. With this set, the
+     * context asks Mppx to swap only from the inputs offered (`fallback: false`, Mppx 0.13.6 and
+     * later), and auto-swap is disabled when none qualifies.
+     */
+    spendLimit?: MachineFetch.AutoSwapSpendLimit | undefined;
 }>;
+```
+
+#### `MachineFetch.AutoSwapSpendLimit`
+
+Remaining spendable amount of a Tempo token for one payment's signer.
+
+```ts
+type AutoSwapSpendLimit = (input: Readonly<{
+    network: string;
+    token: Address;
+    /** The account that will sign the payment, when the host supplied it. */
+    payer?: string | undefined;
+}>) => bigint | undefined | Promise<bigint | undefined>;
 ```
 
 #### `MachineFetch.DisposedErrorType`

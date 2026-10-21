@@ -61,6 +61,23 @@ immediately before signing, so set them here and not on the `tempo` method. The 
 works because these tokens resolve trusted currency and decimals; a Tempo payment in another token
 is rejected rather than compared using challenge metadata. `autoSwap: false` never swaps.
 
+When an access key signs, its spending limit pays for both the swap's `approve` of the DEX and the
+DEX's pull of the input, so it needs twice the input. Pass `spendLimit` with the key's remaining
+limit, and inputs it cannot cover are never offered:
+
+```ts
+autoSwap: {
+  tokens: [ousd],
+  spendLimit: ({ token }) =>
+    Actions.accessKey
+      .getRemainingLimit(client, { account: account.address, accessKey: account, token })
+      .then(({ remaining }) => remaining),
+},
+```
+
+Fees the key pays in the same token count against that limit too, so leave headroom.
+[Access key example](https://github.com/tempoxyz/machine-fetch/blob/main/examples/swap-with-key-limit/client.ts).
+
 For a local or custom Tempo chain, declare its tokens with Viem's `defineToken`, giving each a
 `currency`. For an existing Mppx client, use
 `MachineFetch.from(MppxFetch.client(client, options), { funders, maxPayment })`, which keeps auto-swap.
