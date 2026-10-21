@@ -929,7 +929,10 @@ Fields every route-bound exact-output quote carries.
 
 ```ts
 type QuoteBase = Readonly<{
-    /** Quoted input in atomic units of the source asset. */
+    /**
+     * Quoted input in atomic units of the source asset. Routes are ranked by it plus the quote's
+     * `provider` fees in the source asset that are not `includedInAmountIn`.
+     */
     amountIn: bigint;
     /** Opaque provider-owned quote data; execution must independently validate it. */
     data?: unknown;

@@ -405,16 +405,31 @@ async function selectQuote(
   // Quotes may expire while slower routes finish. The first configured route wins ties.
   const selected = results
     .filter(({ quote }) => validQuote(quote, request))
-    .reduce<Candidate | undefined>(
-      (best, candidate) =>
-        !best || candidate.quote.amountIn < best.quote.amountIn ? candidate : best,
+    .map((candidate) => ({ candidate, cost: sourceCost(candidate.quote, request) }))
+    .reduce<{ candidate: Candidate; cost: bigint } | undefined>(
+      (best, next) => (!best || next.cost < best.cost ? next : best),
       undefined,
-    )
+    )?.candidate
   if (!selected)
     throw new NoRouteError('No trusted cross-chain route can fund the payment', {
       cause: failureCause(failures, 'Cross-chain quote failures'),
     })
   return selected
+}
+
+/**
+ * What a quote costs in the source asset, which ranks routes: its input plus every provider fee in
+ * the source asset that is not already part of it. Gas fees are maxima rather than estimates, and
+ * fees in other assets have no exchange rate, so neither counts.
+ */
+function sourceCost(quote: CrossChainQuote, request: CrossChainRequest): bigint {
+  const source = assetKey(request.from)
+  // Guarantees were validated, so `fees` is absent only on a provider-managed estimate.
+  // Stryker disable next-line ArrayDeclaration: a non-fee entry has no provider kind, so it is filtered out
+  const fees = (quote as Partial<BoundedCrossChainQuote>).fees ?? []
+  return fees
+    .filter((fee) => fee.kind === 'provider' && !fee.includedInAmountIn && assetKey(fee) === source)
+    .reduce((total, fee) => total + fee.amount, quote.amountIn)
 }
 
 function validQuote(quote: unknown, request: CrossChainRequest): quote is CrossChainQuote {

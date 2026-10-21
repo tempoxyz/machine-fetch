@@ -647,8 +647,11 @@ routes receive exact output, slippage, deadline, `from`, `to`, abort signal, and
 
 All routes are quoted independently with at most `concurrency` active calls (default four) and a
 per-route timeout (default ten seconds). A route rejection, timeout, or malformed quote affects only
-that route. Quotes are revalidated after collection and immediately before execution. The cheapest
-live quote is executed once; execution never falls through to another route because submission can
+that route. Quotes are revalidated after collection and immediately before execution. Routes are ranked by
+cost in the source asset: a quote's `amountIn` plus every `provider` fee in the source asset that
+is not `includedInAmountIn`. Gas fees are maxima rather than estimates, and fees in other assets
+have no exchange rate, so neither counts; the first configured route wins a tie. The cheapest live
+quote is executed once; execution never falls through to another route because submission can
 be ambiguous. The destination balance is then independently verified.
 
 The whole operation is bounded by the policy's `deadlineSeconds` when it sets one, else by the

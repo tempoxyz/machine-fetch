@@ -654,6 +654,108 @@ describe('quote selection', () => {
     expect(submit).toHaveBeenCalledOnce()
   })
 
+  const providerFee = (amount: bigint, changes: Partial<CrossChainFee> = {}): CrossChainFee => ({
+    network: from.network,
+    asset: from.asset,
+    amount,
+    kind: 'provider',
+    includedInAmountIn: false,
+    ...changes,
+  })
+  test.each<{
+    name: string
+    fees?: readonly CrossChainFee[] | undefined
+    executionMode?: 'provider-managed'
+    first?: 'flat' | 'fee'
+    selected: 'flat' | 'fee'
+  }>([
+    { name: 'a provider fee outside its input', fees: [providerFee(6n)], selected: 'flat' },
+    {
+      name: 'a provider fee outside its input, listed first',
+      fees: [providerFee(6n)],
+      first: 'fee',
+      selected: 'flat',
+    },
+    {
+      name: 'a provider fee still below the other input',
+      fees: [providerFee(4n)],
+      selected: 'fee',
+    },
+    {
+      name: 'provider fees summing above the other input',
+      fees: [providerFee(3n), providerFee(3n)],
+      selected: 'flat',
+    },
+    {
+      name: 'a provider fee in the source asset in another letter case',
+      fees: [providerFee(6n, { asset: ousdUpper })],
+      selected: 'flat',
+    },
+    { name: 'an equal total, listed first', fees: [providerFee(5n)], selected: 'flat' },
+    {
+      name: 'an equal total, listed second',
+      fees: [providerFee(5n)],
+      first: 'fee',
+      selected: 'fee',
+    },
+    {
+      name: 'a provider fee already in its input',
+      fees: [providerFee(6n, { includedInAmountIn: true })],
+      selected: 'fee',
+    },
+    {
+      name: 'a gas fee, which is a maximum',
+      fees: [providerFee(6n, { kind: 'gas' })],
+      selected: 'fee',
+    },
+    {
+      name: 'a provider fee in another asset',
+      fees: [providerFee(6n, { asset: gas })],
+      selected: 'fee',
+    },
+    {
+      name: 'a provider-managed estimate without fees',
+      fees: undefined,
+      executionMode: 'provider-managed',
+      selected: 'fee',
+    },
+    {
+      name: 'a provider-managed estimate with a provider fee',
+      fees: [providerFee(6n)],
+      executionMode: 'provider-managed',
+      selected: 'flat',
+    },
+  ])(
+    'ranks by input plus source provider fees: $name',
+    async ({ fees, executionMode, first = 'flat', selected }) => {
+      const submitted: string[] = []
+      const route = (name: 'flat' | 'fee') =>
+        quoting(
+          name,
+          (request) =>
+            name === 'flat'
+              ? quote(request, { amountIn: 100n, maxAmountIn: 100n, fees: [] })
+              : quote(request, { amountIn: 95n, maxAmountIn: 95n, fees }),
+          {
+            ...(name === 'fee' && executionMode ? { executionMode } : {}),
+            submit: () => {
+              submitted.push(name)
+              return { reference: name }
+            },
+          },
+        )
+      const funder = crossChainFunder({
+        ...fundingState(),
+        from,
+        to,
+        routes: first === 'flat' ? [route('flat'), route('fee')] : [route('fee'), route('flat')],
+        balance: fundedAfterQuote(),
+      })
+      await funder.prepare(requirement, context())
+      expect(submitted).toEqual([selected])
+    },
+  )
+
   test('submits the first cheapest route for any quote order', async () => {
     await fc.assert(
       fc.asyncProperty(
