@@ -8,7 +8,7 @@ import {
   withDefaultDeadline,
 } from '../core/policy.js'
 import { acquiredReceipt, availableReceipt } from '../core/receipt.js'
-import { neverAborted, nowSeconds, untilDeadline, withTimeout } from '../core/time.js'
+import { neverAborted, nowSeconds, sleep, untilDeadline, withTimeout } from '../core/time.js'
 import {
   assertQuoteOptions,
   assetKey,
@@ -64,6 +64,15 @@ type Attempt = Readonly<{
   signal: AbortSignal
 }>
 
+/** Where a confirmation stands: the operation, its provider completion, and its time budget. */
+type Confirmation = Readonly<{
+  operation: CrossChainOperation
+  settlement: Settlement
+  requiredBalance: bigint
+  deadline: number
+  signal: AbortSignal
+}>
+
 type Candidate = Readonly<{ quote: CrossChainQuote; route: CrossChainRoute }>
 
 /**
@@ -96,7 +105,11 @@ export function crossChainFunder(options: CrossChainFunderOptions): CrossChainFu
       const existing = await lookup(settings, operationId, signal)
       if (existing)
         return Object.freeze({
-          funding: await reconcile(settings, existing, requirementKey, requirement.amount, signal),
+          funding: await reconcile(settings, existing, requirementKey, {
+            requiredBalance: requirement.amount,
+            deadline,
+            signal,
+          }),
         })
       return acquire(settings, {
         requirement,
@@ -118,22 +131,16 @@ export function crossChainFunder(options: CrossChainFunderOptions): CrossChainFu
       const { deadlineSeconds } = resolvePolicy({
         deadlineSeconds: recovery.deadlineSeconds ?? settings.deadlineSeconds,
       })
-      return beforeDeadline(
-        nowSeconds() + deadlineSeconds,
-        operationId,
-        recovery.signal,
-        async (signal) => {
-          const operation = await lookup(settings, operationId, signal)
-          if (!operation) throw new FundingError('Unknown funding operation')
-          return reconcile(
-            settings,
-            operation,
-            operation.requirementKey,
-            operation.request.amountOut,
-            signal,
-          )
-        },
-      )
+      const deadline = nowSeconds() + deadlineSeconds
+      return beforeDeadline(deadline, operationId, recovery.signal, async (signal) => {
+        const operation = await lookup(settings, operationId, signal)
+        if (!operation) throw new FundingError('Unknown funding operation')
+        return reconcile(settings, operation, operation.requirementKey, {
+          requiredBalance: operation.request.amountOut,
+          deadline,
+          signal,
+        })
+      })
     },
     async ensureBalance(topUp) {
       const { minimum, target, operationId } = topUp
@@ -208,9 +215,9 @@ async function reconcile(
   settings: Settings,
   operation: CrossChainOperation,
   requirementKey: string,
-  requiredBalance: bigint,
-  signal: AbortSignal,
+  bounds: Readonly<{ requiredBalance: bigint; deadline: number; signal: AbortSignal }>,
 ): Promise<AcquiredReceipt> {
+  const { signal } = bounds
   assertOperation(operation, requirementKey, settings)
   const route = settings.routes.find((route) => route.name === operation.route)
   if (!route) throw recoveryError(operation.id, operation.reference)
@@ -222,7 +229,7 @@ async function reconcile(
     submit: false,
     pollIntervalMs: settings.pollIntervalMs,
   })
-  return confirm(settings, operation, settlement, requiredBalance, signal)
+  return confirm(settings, { ...bounds, operation, settlement })
 }
 
 /** Quotes every route for the destination shortfall, then claims and settles the cheapest. */
@@ -268,42 +275,65 @@ async function acquire(settings: Settings, attempt: Attempt): Promise<PaymentPre
     pollIntervalMs: settings.pollIntervalMs,
   })
   return Object.freeze({
-    funding: await confirm(settings, operation, settlement, requirement.amount, signal),
+    funding: await confirm(settings, {
+      operation,
+      settlement,
+      requiredBalance: requirement.amount,
+      deadline: attempt.deadline,
+      signal,
+    }),
   })
 }
 
-/** Accepts provider completion only once the destination balance independently covers the need. */
-async function confirm(
-  settings: Settings,
-  operation: CrossChainOperation,
-  settlement: Settlement,
-  requiredBalance: bigint,
-  signal: AbortSignal,
-): Promise<AcquiredReceipt> {
+/**
+ * Accepts provider completion only once the destination balance independently covers the need.
+ * Providers report completion before every destination RPC node shows the transfer, so the balance
+ * is polled until the deadline; a read that rejects, such as from a lagging node, is retried.
+ */
+async function confirm(settings: Settings, confirmation: Confirmation): Promise<AcquiredReceipt> {
   const { from, to } = settings
+  const { operation, settlement, requiredBalance, deadline, signal } = confirmation
   const { reference } = settlement
-  signal.throwIfAborted()
-  let balance: bigint
-  try {
-    balance = await readBalance(settings.balance, to)
-  } catch (cause) {
-    throw recoveryError(operation.id, reference, { cause })
+  let failure: Readonly<{ cause: unknown }> | undefined
+  while (true) {
+    signal.throwIfAborted()
+    let balance: unknown
+    try {
+      balance = await settings.balance(to)
+      failure = undefined
+    } catch (cause) {
+      failure = { cause }
+    }
+    if (failure === undefined) {
+      // A malformed reading is a broken reader, not a lagging chain, so it is never retried.
+      if (typeof balance !== 'bigint' || balance < 0n)
+        throw recoveryError(operation.id, reference, {
+          cause: new FundingError('Destination balance must be a non-negative bigint'),
+        })
+      if (balance >= requiredBalance)
+        return acquiredReceipt({
+          route: operation.route,
+          input: {
+            network: from.network,
+            asset: from.asset,
+            quotedAmount: operation.quote.amountIn,
+            amount: settlement.amountIn,
+          },
+          output: { network: to.network, asset: to.asset, amount: operation.request.amountOut },
+          reference,
+        })
+    }
+    // Stop while there is still time to report the reference, rather than at the deadline itself.
+    if (untilDeadline(deadline) <= settings.pollIntervalMs)
+      throw recoveryError(
+        operation.id,
+        reference,
+        failure ?? {
+          message: `Cross-chain confirmation did not acquire the required balance; reconcile operation ${operation.id} before retrying`,
+        },
+      )
+    await sleep(settings.pollIntervalMs, signal)
   }
-  if (balance < requiredBalance)
-    throw recoveryError(operation.id, reference, {
-      message: `Cross-chain confirmation did not acquire the required balance; reconcile operation ${operation.id} before retrying`,
-    })
-  return acquiredReceipt({
-    route: operation.route,
-    input: {
-      network: from.network,
-      asset: from.asset,
-      quotedAmount: operation.quote.amountIn,
-      amount: settlement.amountIn,
-    },
-    output: { network: to.network, asset: to.asset, amount: operation.request.amountOut },
-    reference,
-  })
 }
 
 async function selectQuote(
