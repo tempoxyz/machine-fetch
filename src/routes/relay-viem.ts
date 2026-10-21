@@ -6,6 +6,7 @@ import {
   type Hex,
   hashStruct,
   parseAbi,
+  parseEventLogs,
   zeroAddress,
 } from 'viem'
 import {
@@ -537,9 +538,10 @@ export async function viemStatus(
       hashes.every((hash) => typeof hash === 'string' && hash32.test(hash)),
     'Relay Protocol success has no destination transaction',
   )
+  const destinationTxs = Object.freeze([...(hashes as Hex[])])
   const destination = operation.request.to
   const client = viem.clients[destination.chainId]
-  if (!client) return { status: 'completed' }
+  if (!client) return { status: 'completed', destinationTxs }
   let delivered = 0n
   for (const hash of hashes as Hex[]) {
     signal.throwIfAborted()
@@ -558,7 +560,26 @@ export async function viemStatus(
   const key = accountKey(destination)
   // Stryker disable next-line EqualityOperator: on equal blocks either comparison stores the same value
   if (delivered > (viem.settled.get(key) ?? 0n)) viem.settled.set(key, delivered)
-  return { status: 'completed' }
+  return { status: 'completed', destinationTxs }
+}
+
+/**
+ * Reads how much of an ERC-20 one destination transaction transferred to an account, from its
+ * receipt's `Transfer` logs. A failed transaction, a value that is not a transaction hash, and the
+ * native asset, whose transfers leave no log, count as nothing delivered.
+ */
+export async function viemDelivered(
+  viem: Pick<RelayViem, 'clients'>,
+  { account, transaction }: Readonly<{ account: EvmTokenAccount; transaction: string }>,
+): Promise<bigint> {
+  const client = clientFor(viem.clients, account.chainId)
+  if (!hash32.test(transaction) || same(account.asset, zeroAddress)) return 0n
+  const receipt = await getTransactionReceipt(client, { hash: transaction as Hex })
+  if (receipt.status !== 'success') return 0n
+  // Stryker disable next-line StringLiteral: Approval logs have no `to`, so the filter drops them anyway
+  return parseEventLogs({ abi: erc20Abi, eventName: 'Transfer', logs: receipt.logs })
+    .filter((log) => same(log.address, account.asset) && same(log.args.to, account.owner))
+    .reduce((total, log) => total + log.args.value, 0n)
 }
 
 /**

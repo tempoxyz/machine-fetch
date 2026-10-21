@@ -35,6 +35,7 @@ declare namespace CrossChain {
         CrossChainRequest as Request,
         CrossChainRoute as Route,
         CrossChainStatus as Status,
+        DeliveredReader,
         EstimatedCrossChainQuote as EstimatedQuote
     }
 }
@@ -122,6 +123,7 @@ type CrossChainRoute<quote extends CrossChainQuote = CrossChainQuote> = Readonly
         signal: AbortSignal;
     }>): CrossChainStatus | Promise<CrossChainStatus>;
     balance?: ((account: EvmTokenAccount) => bigint | Promise<bigint>) | undefined;
+    delivered?: DeliveredReader | undefined;
 }>;
 
 // @public
@@ -129,7 +131,14 @@ type CrossChainStatus = Readonly<{
     status: 'pending' | 'completed' | 'refunded' | 'actionRequired';
     amountIn?: bigint | undefined;
     amountOut?: bigint | undefined;
+    destinationTxs?: readonly string[] | undefined;
 }>;
+
+// @public
+type DeliveredReader = (input: Readonly<{
+    account: EvmTokenAccount;
+    transaction: string;
+}>) => bigint | Promise<bigint>;
 
 // @public
 type EnsureBalanceOptions = Readonly<{

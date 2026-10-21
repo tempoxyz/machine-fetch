@@ -23,6 +23,7 @@ import type {
   CrossChainQuote,
   CrossChainRequest,
   CrossChainRoute,
+  DeliveredReader,
   EvmTokenAccount,
 } from '../interfaces/cross-chain.js'
 import type { AcquiredReceipt, PaymentPreparation } from '../interfaces/funder.js'
@@ -41,6 +42,7 @@ type Settings = Readonly<{
   routes: readonly CrossChainRoute[]
   store: CrossChainFunderOptions['operations']
   balance(account: EvmTokenAccount): bigint | Promise<bigint>
+  delivered: DeliveredReader | undefined
   concurrency: number
   timeoutMs: number
   pollIntervalMs: number
@@ -63,6 +65,8 @@ type Confirmation = Readonly<{
   requiredBalance: bigint
   deadline: number
   signal: AbortSignal
+  /** Whether named destination transactions confirm delivery without the balance (recovery). */
+  acceptDelivery: boolean
 }>
 
 type Candidate = Readonly<{ quote: CrossChainQuote; route: CrossChainRoute }>
@@ -101,6 +105,7 @@ export function crossChainFunder(options: CrossChainFunderOptions): CrossChainFu
             requiredBalance: requirement.amount,
             deadline,
             signal,
+            acceptDelivery: false,
           }),
         })
       return acquire(settings, {
@@ -128,6 +133,7 @@ export function crossChainFunder(options: CrossChainFunderOptions): CrossChainFu
           requiredBalance: operation.request.amountOut,
           deadline,
           signal,
+          acceptDelivery: true,
         })
       })
     },
@@ -202,7 +208,7 @@ async function reconcile(
   settings: Settings,
   operation: CrossChainOperation,
   requirementKey: string,
-  bounds: Readonly<{ requiredBalance: bigint; deadline: number; signal: AbortSignal }>,
+  bounds: Omit<Confirmation, 'operation' | 'settlement'>,
 ): Promise<AcquiredReceipt> {
   const { signal } = bounds
   assertOperation(operation, requirementKey, settings)
@@ -268,6 +274,7 @@ async function acquire(settings: Settings, attempt: Attempt): Promise<PaymentPre
       requiredBalance: requirement.amount,
       deadline: attempt.deadline,
       signal,
+      acceptDelivery: false,
     }),
   })
 }
@@ -276,51 +283,95 @@ async function acquire(settings: Settings, attempt: Attempt): Promise<PaymentPre
  * Accepts provider completion only once the destination balance independently covers the need.
  * Providers report completion before every destination RPC node shows the transfer, so the balance
  * is polled until the deadline; a read that rejects, such as from a lagging node, is retried.
+ *
+ * With `acceptDelivery` (recovery), destination transactions the provider named that transferred
+ * at least the operation's output also confirm it, because a payment may already have spent the
+ * delivered balance. Payment funding still needs the balance itself.
  */
 async function confirm(settings: Settings, confirmation: Confirmation): Promise<AcquiredReceipt> {
   const { from, to } = settings
   const { operation, settlement, requiredBalance, deadline, signal } = confirmation
-  const { reference } = settlement
-  let failure: Readonly<{ cause: unknown }> | undefined
+  const { reference, destinationTxs } = settlement
+  const read = (what: string, work: () => unknown) =>
+    readAmount(what, work, operation.id, reference)
+  const receipt = () =>
+    acquiredReceipt({
+      route: operation.route,
+      input: {
+        network: from.network,
+        asset: from.asset,
+        quotedAmount: operation.quote.amountIn,
+        amount: settlement.amountIn,
+      },
+      output: { network: to.network, asset: to.asset, amount: operation.request.amountOut },
+      reference,
+    })
+  let delivered = false
   while (true) {
     signal.throwIfAborted()
-    let balance: unknown
-    try {
-      balance = await settings.balance(to)
-      failure = undefined
-    } catch (cause) {
-      failure = { cause }
+    const balance = await read('Destination balance', () => settings.balance(to))
+    if ('amount' in balance && balance.amount >= requiredBalance) return receipt()
+    let failure = 'cause' in balance ? balance : undefined
+    if (!delivered && settings.delivered && destinationTxs) {
+      const transferred = await deliveredBy(settings.delivered, to, destinationTxs, read)
+      if ('cause' in transferred) failure = transferred
+      else delivered = transferred.amount >= operation.request.amountOut
     }
-    if (failure === undefined) {
-      // A malformed reading is a broken reader, not a lagging chain, so it is never retried.
-      if (typeof balance !== 'bigint' || balance < 0n)
-        throw recoveryError(operation.id, reference, {
-          cause: new FundingError('Destination balance must be a non-negative bigint'),
-        })
-      if (balance >= requiredBalance)
-        return acquiredReceipt({
-          route: operation.route,
-          input: {
-            network: from.network,
-            asset: from.asset,
-            quotedAmount: operation.quote.amountIn,
-            amount: settlement.amountIn,
-          },
-          output: { network: to.network, asset: to.asset, amount: operation.request.amountOut },
-          reference,
-        })
-    }
+    if (delivered && confirmation.acceptDelivery) return receipt()
     // Stop while there is still time to report the reference, rather than at the deadline itself.
     if (untilDeadline(deadline) <= settings.pollIntervalMs)
-      throw recoveryError(
-        operation.id,
-        reference,
-        failure ?? {
-          message: `Cross-chain confirmation did not acquire the required balance; reconcile operation ${operation.id} before retrying`,
-        },
-      )
+      throw recoveryError(operation.id, reference, {
+        ...failure,
+        ...(delivered
+          ? {
+              message: `Cross-chain operation ${operation.id} delivered, but the destination balance did not cover the payment; reconcile operation ${operation.id} before retrying`,
+            }
+          : failure
+            ? {}
+            : {
+                message: `Cross-chain confirmation did not acquire the required balance; reconcile operation ${operation.id} before retrying`,
+              }),
+      })
     await sleep(settings.pollIntervalMs, signal)
   }
+}
+
+/** One reading, or the rejection to retry; a malformed value is a broken reader, never retried. */
+type Reading = Readonly<{ amount: bigint }> | Readonly<{ cause: unknown }>
+
+async function readAmount(
+  what: string,
+  work: () => unknown,
+  operationId: string,
+  reference: string | undefined,
+): Promise<Reading> {
+  let amount: unknown
+  try {
+    amount = await work()
+  } catch (cause) {
+    return { cause }
+  }
+  if (typeof amount !== 'bigint' || amount < 0n)
+    throw recoveryError(operationId, reference, {
+      cause: new FundingError(`${what} must be a non-negative bigint`),
+    })
+  return { amount }
+}
+
+/** What the named destination transactions transferred to the account, together. */
+async function deliveredBy(
+  delivered: DeliveredReader,
+  account: EvmTokenAccount,
+  transactions: readonly string[],
+  read: (what: string, work: () => unknown) => Promise<Reading>,
+): Promise<Reading> {
+  let total = 0n
+  for (const transaction of transactions) {
+    const reading = await read('Delivered amount', () => delivered({ account, transaction }))
+    if ('cause' in reading) return reading
+    total += reading.amount
+  }
+  return { amount: total }
 }
 
 async function selectQuote(
@@ -458,12 +509,20 @@ function settingsOf(options: CrossChainFunderOptions): Settings {
   const balance = options.balance ?? reader?.balance.bind(reader)
   if (typeof balance !== 'function')
     throw new InvalidConfigurationError('A destination balance reader is required')
+  if (options.delivered !== undefined && typeof options.delivered !== 'function')
+    throw new InvalidConfigurationError('The delivered reader must be a function')
+  const deliveryReader = routes.find(
+    (route): route is CrossChainRoute & Readonly<{ delivered: DeliveredReader }> =>
+      typeof route.delivered === 'function',
+  )
+  const delivered = options.delivered ?? deliveryReader?.delivered.bind(deliveryReader)
   return Object.freeze({
     from: accountSnapshot(options.from),
     to: accountSnapshot(options.to),
     routes: Object.freeze(routes.map(routeSnapshot)),
     store,
     balance,
+    delivered,
     concurrency: options.concurrency ?? defaultConcurrency,
     timeoutMs: options.timeoutMs ?? defaultTimeoutMs,
     pollIntervalMs: options.pollIntervalMs ?? defaultPollIntervalMs,

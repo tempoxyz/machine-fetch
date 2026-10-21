@@ -14,6 +14,8 @@ export type Settlement = Readonly<{
   reference?: string
   /** Actual source spend, when the provider reports it. */
   amountIn?: bigint
+  /** Distinct destination transactions the provider named for the delivery, if any. */
+  destinationTxs?: readonly string[]
 }>
 
 /**
@@ -55,11 +57,14 @@ export async function settleOperation(
       signal.throwIfAborted()
       const result = await route.status(operation, { signal })
       signal.throwIfAborted()
-      if (result.status === 'completed')
+      if (result.status === 'completed') {
+        const destinationTxs = transactionsOf(result.destinationTxs)
         return Object.freeze({
           ...(reference === undefined ? {} : { reference }),
           ...(typeof result.amountIn === 'bigint' ? { amountIn: result.amountIn } : {}),
+          ...(destinationTxs.length === 0 ? {} : { destinationTxs }),
         })
+      }
       if (result.status !== 'pending')
         throw new FundingError(`Cross-chain operation requires reconciliation: ${result.status}`)
       await sleep(options.pollIntervalMs, signal)
@@ -67,6 +72,22 @@ export async function settleOperation(
   } catch (cause) {
     throw recoveryError(operation.id, reference, { cause })
   }
+}
+
+/** Most destination transactions read for one delivery; a provider fills with one or a few. */
+const maxDestinationTxs = 8
+
+/**
+ * The distinct, case-insensitively deduplicated transaction hashes a provider named. A malformed
+ * list is ignored, so a route bug cannot block confirmation by balance.
+ */
+function transactionsOf(value: unknown): readonly string[] {
+  if (!Array.isArray(value) || !value.every((hash) => typeof hash === 'string' && hash.trim()))
+    return []
+  const distinct = new Map<string, string>()
+  // Stryker disable next-line MethodExpression: either case folds duplicates into one key
+  for (const hash of value as string[]) distinct.set(hash.toLowerCase(), hash)
+  return distinct.size > maxDestinationTxs ? [] : Object.freeze([...distinct.values()])
 }
 
 /** Funds may have moved for an operation; carries its provider reference when one is known. */
