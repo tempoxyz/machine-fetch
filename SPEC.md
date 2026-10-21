@@ -400,7 +400,7 @@ with the error itself, that `match` accepts.
 | `Funder.FundingError` | Funding failed before any funds could have moved. |
 | `Funder.NoRouteError` | No trusted route can acquire the payment asset; `cause` preserves one quote failure or aggregates several. |
 | `Funder.InsufficientFundsError` | `EvmFunder.create` finds no configured input with spendable balance. Cross-chain funders do not read the source balance; a route that cannot fund fails its quote. |
-| `Funder.SourceBalanceError` | A route refused a quote because the funding account holds less of the source asset than it debits, before signing. Carries `network`, `asset`, `required` (the debit before gas), and `held`. Raised by routes and reported among `Funder.NoRouteError` causes. |
+| `Funder.SourceBalanceError` | A route refused a quote because the funding account holds less of the source asset than it debits, before signing. Carries `network`, `asset`, `required` (the debit the route checked, which includes gas only when the route pays gas in that asset), and `held`. Raised by routes and reported among `Funder.NoRouteError` causes. |
 | `Funder.FundingLimitError` | A quote's maximum debit of one asset exceeds its `maxFundingSpend` ceiling (`setting: 'maxFundingSpend'`), or a Tempo auto-swap input's signer spending limit is below the swap's budget (`setting: 'spendLimit'`), so it was refused before signing. Carries `network`, `asset`, `required`, and `limit` (zero for an asset with no `maxFundingSpend` entry). Reported among `Funder.NoRouteError` causes. |
 | `Funder.FundingRecoveryError` | Funds may have moved; reconcile `operationId` before retrying. |
 | `Errors.OperationStoreError` | A store could not be created, or a read or write failed, such as a corrupt record, a conflicting reference, or an I/O or quota error; `cause` is the original error. |
@@ -828,7 +828,15 @@ The default `guarantees` trusts no calldata from the quote. It loads the deposit
 chain name for each chain from Relay's `/chains` registry, once per route, and rebuilds every source
 call locally. The registry request has its own ten-second timeout and no caller's signal, so one
 cancelled lookup never fails another; a cancelled caller stops waiting, leaving no listener on its
-signal, and a failed load is retried by the next lookup.
+signal, and a failed load is retried by the next lookup. `depositories` pins the depository the
+application trusts for any chain, by chain ID, as a plain object; any other shape, or an invalid
+pin, throws `Errors.InvalidConfigurationError` at creation. A lookup for a pinned chain whose
+registry entry names another depository, compared case-insensitively, rejects with
+`Funder.FundingError`, so a changed or tampered registry cannot redirect an approval or deposit.
+For contract deposits, `quote` looks up the pinned chains among the request's two before any
+callback runs, so the pins hold with custom `guarantees` and `submit` too. Because the default
+`guarantees` requires the order's payment details to name the looked-up depository, an order paying
+any other is refused as well. Unpinned chains use the registry's depository.
 
 - A contract deposit has at most one ERC-20 `approve` of exactly the quoted input to the
   registry's depository, followed by exactly one `depositErc20` from the `from` owner of the source
@@ -841,6 +849,17 @@ signal, and a failed load is retried by the next lookup.
 - With `useDepositAddress`, the quote is exactly one ERC-20 `transfer` of the quoted input to its
   single-use deposit address. No order exists to bind delivery; the address is trusted from Relay.
 - Every step is a transaction on the source chain from the `from` owner with no native value.
+
+With `balance`, `quote` reads the `from` owner's balance of the source asset once, after parsing
+and before `guarantees`, so no gas is estimated for a deposit that would revert. `true` reads it
+through the source client, and a function, called with the options as `this`, reads it itself. A
+balance below the quoted input rejects with `Funder.SourceBalanceError`, carrying the quoted input
+as `required` and the balance as `held`. After `guarantees`, the balance must also cover
+`maxAmountIn` plus every fee outside it charged in the source asset on the source network, such as
+Tempo gas paid in the source token, or the quote is refused the same way with that total as
+`required`. A reading that is not a non-negative bigint rejects with
+`Funder.FundingError`. `balance` must be a boolean or a function, and `true` needs `clients`;
+otherwise creation throws `Errors.InvalidConfigurationError`. It defaults to `false`.
 
 Any mismatch rejects the quote with `Funder.FundingError`. The limits are the quoted input as
 `maxAmountIn`, an expiry, and one `gas` fee, not included in `maxAmountIn`. The quote never outlives the request deadline or the

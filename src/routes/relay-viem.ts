@@ -158,8 +158,44 @@ export function clientsOf(clients: unknown): RelayClients {
   return Object.freeze({ ...(clients as RelayClients) })
 }
 
-/** Reads Relay's chain registry lazily; a failed read is retried by the next lookup. */
-export function relayChains(fetch: typeof globalThis.fetch, url: string): RelayChains {
+/** Depositories the application pins, by chain ID; a registry entry must name the same one. */
+export type RelayDepositories = ReadonlyMap<number, Address>
+
+/** Validates pinned depositories by chain ID and returns them as a map. */
+export function depositoriesOf(depositories: unknown): RelayDepositories {
+  if (depositories === undefined) return new Map()
+  // Only a plain object's own keys are pins; a Map or class instance would silently pin nothing.
+  const prototype = isRecord(depositories) ? Object.getPrototypeOf(depositories) : undefined
+  if (prototype !== Object.prototype && prototype !== null)
+    throw new InvalidConfigurationError(
+      'Relay Protocol depositories must map chain IDs to addresses',
+    )
+  const pinned = new Map<number, Address>()
+  for (const [key, address] of Object.entries(depositories as Record<string, unknown>)) {
+    const chainId = Number(key)
+    if (
+      !/^[1-9]\d*$/.test(key) ||
+      !Number.isSafeInteger(chainId) ||
+      typeof address !== 'string' ||
+      !isEvmAddress(address)
+    )
+      throw new InvalidConfigurationError(
+        'Relay Protocol depositories must map chain IDs to addresses',
+      )
+    pinned.set(chainId, address as Address)
+  }
+  return pinned
+}
+
+/**
+ * Reads Relay's chain registry lazily; a failed read is retried by the next lookup. A chain whose
+ * registry entry names a depository other than the one pinned for it is refused.
+ */
+export function relayChains(
+  fetch: typeof globalThis.fetch,
+  url: string,
+  depositories: RelayDepositories = new Map(),
+): RelayChains {
   let registry: Promise<ReadonlyMap<number, RelayChain>> | undefined
   return async (chainId, signal) => {
     signal.throwIfAborted()
@@ -184,6 +220,11 @@ export function relayChains(fetch: typeof globalThis.fetch, url: string): RelayC
     }
     const chain = loaded.get(chainId)
     if (!chain) throw new FundingError(`Relay Protocol does not list chain ${chainId}`)
+    const pinned = depositories.get(chainId)
+    if (pinned !== undefined && !same(chain.depository, pinned))
+      throw new FundingError(
+        `Relay Protocol lists depository ${chain.depository} for chain ${chainId}, not the pinned ${pinned}`,
+      )
     return chain
   }
 }

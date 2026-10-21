@@ -19,7 +19,13 @@ import {
   requestId,
   tempoChain,
 } from '../../test/fixtures/relay.js'
-import { FundingError, InvalidConfigurationError } from '../core/errors.js'
+import {
+  cheapestRefusal,
+  FundingError,
+  InvalidConfigurationError,
+  NoRouteError,
+  SourceBalanceError,
+} from '../core/errors.js'
 import { crossChainFunder } from '../funders/cross-chain.js'
 import type {
   BoundedCrossChainQuote,
@@ -28,7 +34,14 @@ import type {
 } from '../interfaces/cross-chain.js'
 import { memoryStore } from '../stores/memory.js'
 import { type RelayApiQuote, relayProtocolRoute } from './relay-protocol.js'
-import { clientsOf, relayChains, viemBalance, viemDelivered, viemStatus } from './relay-viem.js'
+import {
+  clientsOf,
+  depositoriesOf,
+  relayChains,
+  viemBalance,
+  viemDelivered,
+  viemStatus,
+} from './relay-viem.js'
 
 const now = 1_800_000_000
 const other = '0x00000000000000000000000000000000000000aa' as Address
@@ -48,6 +61,8 @@ function setup(
     useDepositAddress?: boolean
     sourceAccount?: typeof relayAccount | undefined
     withDestination?: boolean
+    depositories?: Readonly<Record<number, Address>>
+    balance?: Parameters<typeof relayProtocolRoute>[0]['balance']
   }> = {},
 ) {
   const request = options.request ?? relayRequest()
@@ -64,6 +79,8 @@ function setup(
     },
     fetch: api.fetch,
     useDepositAddress: options.useDepositAddress,
+    depositories: options.depositories,
+    balance: options.balance,
   })
   return { request, source, destination, api, route }
 }
@@ -231,6 +248,322 @@ describe('chain registry', () => {
     await expect(chains(tempo.id, signal)).rejects.toThrow(
       error(`Relay Protocol does not list chain ${tempo.id}`),
     )
+  })
+})
+
+describe('pinned depositories', () => {
+  const signal = new AbortController().signal
+
+  test('validates pins and keys them by numeric chain ID', () => {
+    expect(depositoriesOf(undefined)).toEqual(new Map())
+    expect(depositoriesOf({ [tempo.id]: depository, [base.id]: other })).toEqual(
+      new Map([
+        [tempo.id, depository],
+        [base.id, other],
+      ]),
+    )
+  })
+
+  test.each([
+    ['a non-object', null],
+    ['a string', depository],
+    ['chain ID zero', { 0: depository }],
+    ['a padded chain ID', { '04217': depository }],
+    ['a named chain', { tempo: depository }],
+    ['an unsafe chain ID', { '9007199254740993': depository }],
+    ['an exponent chain ID', { '1e3': depository }],
+    ['a non-string address', { [tempo.id]: 1 }],
+    ['an address-like object', { [tempo.id]: { toString: () => depository } }],
+    ['an invalid address', { [tempo.id]: '0x01' }],
+  ])('rejects %s', (_name, depositories) => {
+    expect(() => depositoriesOf(depositories)).toThrow(
+      new InvalidConfigurationError('Relay Protocol depositories must map chain IDs to addresses'),
+    )
+  })
+
+  test('accepts a registry entry naming the pinned depository in any letter case', async () => {
+    const pins = new Map([[tempo.id, depository.toUpperCase().replace('0X', '0x') as Address]])
+    const chains = relayChains(relayApi().fetch, 'https://relay.test', pins)
+    await expect(chains(tempo.id, signal)).resolves.toEqual({ name: 'tempo', depository })
+    await expect(chains(base.id, signal)).resolves.toEqual({ name: 'base', depository })
+  })
+
+  test('refuses a registry entry naming another depository', async () => {
+    const chains = relayChains(relayApi().fetch, 'https://relay.test', new Map([[base.id, other]]))
+    await expect(chains(tempo.id, signal)).resolves.toEqual({ name: 'tempo', depository })
+    await expect(chains(base.id, signal)).rejects.toThrow(
+      error(
+        `Relay Protocol lists depository ${depository} for chain ${base.id}, not the pinned ${other}`,
+      ),
+    )
+  })
+
+  test('quotes only while the registry agrees with the pin', async () => {
+    const pinned = setup({ depositories: { [tempo.id]: depository } })
+    await expect(pinned.route.quote(pinned.request)).resolves.toMatchObject({ amountIn: 36_014n })
+    const moved = setup({ depositories: { [tempo.id]: other } })
+    await expect(moved.route.quote(moved.request)).rejects.toThrow(
+      error(
+        `Relay Protocol lists depository ${depository} for chain ${tempo.id}, not the pinned ${other}`,
+      ),
+    )
+    expect(moved.source.sent).toEqual([])
+  })
+
+  test('refuses an order paying a depository other than the pinned one', async () => {
+    const { route, request } = setup({
+      depositories: { [tempo.id]: depository },
+      quote: (request) =>
+        edit(relayQuote(request), ['protocol', 'v2', 'paymentDetails', 'depository'], other),
+    })
+    await expect(route.quote(request)).rejects.toThrow(
+      error('Relay Protocol order pays an unexpected depository'),
+    )
+  })
+
+  test('holds pins with custom guarantees and submit, before either runs', async () => {
+    const request = relayRequest()
+    const guarantees = vi.fn(() => ({ maxAmountIn: 36_014n, fees: [], expiresAt: now + 25 }))
+    const route = relayProtocolRoute({
+      fetch: relayApi({ quote: relayQuote(request) }).fetch,
+      depositories: { [tempo.id]: other },
+      guarantees,
+      submit: () => ({ reference: 'x' }),
+    })
+    await expect(route.quote(request)).rejects.toThrow(
+      error(
+        `Relay Protocol lists depository ${depository} for chain ${tempo.id}, not the pinned ${other}`,
+      ),
+    )
+    expect(guarantees).not.toHaveBeenCalled()
+  })
+
+  test('looks up only pinned chains, and none for deposit addresses', async () => {
+    // Chain 1 is not in the registry: looking it up would fail.
+    const request = relayRequest({
+      to: { ...baseUsdcAccount(relayAccount.address), chainId: mainnet.id, network: 'eip155:1' },
+    })
+    const api = relayApi({ quote: relayQuote(request) })
+    const limits = () => ({ maxAmountIn: 36_014n, fees: [], expiresAt: now + 25 })
+    const route = relayProtocolRoute({
+      fetch: api.fetch,
+      depositories: { [tempo.id]: depository },
+      guarantees: limits,
+      submit: () => ({ reference: 'x' }),
+    })
+    await expect(route.quote(request)).resolves.toMatchObject({ maxAmountIn: 36_014n })
+    const deposit = relayApi({ quote: depositAddressQuote(relayRequest(), other) })
+    const unregistered = relayProtocolRoute({
+      fetch: deposit.fetch,
+      useDepositAddress: true,
+      depositories: { [tempo.id]: other },
+      guarantees: limits,
+      submit: () => ({ reference: 'x' }),
+    })
+    await expect(unregistered.quote(relayRequest())).resolves.toMatchObject({ amountIn: 36_014n })
+    expect(deposit.requests.some((url) => url.endsWith('/chains'))).toBe(false)
+  })
+
+  test.each([
+    ['a Map', new Map([[4217, depository]])],
+    ['a class instance', new (class Pins {})()],
+  ])('rejects pins given as %s', (_name, depositories) => {
+    expect(() => depositoriesOf(depositories)).toThrow(
+      new InvalidConfigurationError('Relay Protocol depositories must map chain IDs to addresses'),
+    )
+  })
+
+  test('accepts pins on a null-prototype object', () => {
+    const pins = Object.assign(Object.create(null), { [tempo.id]: depository })
+    expect(depositoriesOf(pins)).toEqual(new Map([[tempo.id, depository]]))
+  })
+
+  test('rejects invalid pins when the route is created', () => {
+    expect(() =>
+      relayProtocolRoute({ clients: {}, depositories: { [tempo.id]: '0x01' as Address } }),
+    ).toThrow(
+      new InvalidConfigurationError('Relay Protocol depositories must map chain IDs to addresses'),
+    )
+  })
+})
+
+describe('source balance', () => {
+  const short = (held: bigint) =>
+    new SourceBalanceError(
+      { network: 'eip155:4217', asset: ousd, required: 36_014n, held },
+      {
+        message: `Relay Protocol deposit needs 36014 atomic units of ${ousd}; the funding account holds ${held}`,
+      },
+    )
+
+  test('refuses a deposit the source client reads as uncovered, before estimating gas', async () => {
+    const { route, request, source } = setup({
+      balance: true,
+      quote: (request) => relayQuote(request, 36_014n, { gas: [undefined, undefined] }),
+    })
+    source.state.balance = 36_013n
+    const refusal = await Promise.resolve(route.quote(request)).catch((failure: unknown) => failure)
+    expect(refusal).toStrictEqual(short(36_013n))
+    expect(refusal).toMatchObject({ required: 36_014n, held: 36_013n, network: 'eip155:4217' })
+    const methods = source.calls.map(({ method }) => method)
+    expect(methods).toContain('eth_call')
+    expect(methods).not.toContain('eth_estimateGas')
+  })
+
+  test('refuses a deposit whose Tempo gas the source token cannot also cover', async () => {
+    const { route, request, source } = setup({ balance: true })
+    // The chain charges fees in the source token: 36_014 of input and 4_850 of declared gas.
+    source.state.balance = 40_863n
+    await expect(route.quote(request)).rejects.toStrictEqual(
+      new SourceBalanceError(
+        { network: 'eip155:4217', asset: ousd, required: 40_864n, held: 40_863n },
+        {
+          message: `Relay Protocol deposit needs 40864 atomic units of ${ousd}, gas included; the funding account holds 40863`,
+        },
+      ),
+    )
+    source.state.balance = 40_864n
+    await expect(route.quote(request)).resolves.toMatchObject({ maxAmountIn: 36_014n })
+  })
+
+  test('counts only gas charged in the source asset, outside the input', async () => {
+    const request = relayRequest()
+    const fee = (changes: Record<string, unknown>) => ({
+      kind: 'gas' as const,
+      network: request.from.network,
+      asset: request.from.asset.toUpperCase().replace('0X', '0x'),
+      amount: 10n,
+      includedInAmountIn: false,
+      ...changes,
+    })
+    const route = relayProtocolRoute({
+      fetch: relayApi({ quote: relayQuote(request) }).fetch,
+      balance: () => 36_024n,
+      guarantees: () => ({
+        maxAmountIn: 36_014n,
+        fees: [
+          fee({}),
+          fee({ includedInAmountIn: true }),
+          fee({ asset: other }),
+          fee({ network: 'eip155:1' }),
+        ],
+        expiresAt: now + 25,
+      }),
+      submit: () => ({ reference: 'x' }),
+    })
+    await expect(route.quote(request)).resolves.toMatchObject({ maxAmountIn: 36_014n })
+  })
+
+  test('never adds native gas to the source token balance', async () => {
+    const request = relayRequest({
+      from: { ...baseUsdcAccount(relayAccount.address), chainId: mainnet.id, network: 'eip155:1' },
+      to: tempoOusdAccount(relayAccount.address),
+    })
+    const source = fakeChain(mainnet, { account: relayAccount })
+    source.state.balance = 36_014n
+    const registry = relayChainsBody()
+    registry.chains.push({ id: 1, protocol: { v2: { chainId: 'ethereum', depository } } })
+    const route = relayProtocolRoute({
+      clients: { [mainnet.id]: source.client },
+      fetch: relayApi({ quote: relayQuote(request), chains: registry }).fetch,
+      balance: true,
+    })
+    await expect(route.quote(request)).resolves.toMatchObject({ maxAmountIn: 36_014n })
+  })
+
+  test('calls a balance method with its options as this', async () => {
+    const request = relayRequest()
+    const options = {
+      held: 0n,
+      fetch: relayApi({ quote: relayQuote(request) }).fetch,
+      balance(this: { held: bigint }) {
+        return this.held
+      },
+      guarantees: () => ({ maxAmountIn: 36_014n, fees: [], expiresAt: now + 25 }),
+      submit: () => ({ reference: 'x' }),
+    }
+    await expect(relayProtocolRoute(options).quote(request)).rejects.toStrictEqual(short(0n))
+  })
+
+  test.each([false, undefined])('reads no balance with balance %s', async (balance) => {
+    const { route, request, source } = setup({ balance })
+    await expect(route.quote(request)).resolves.toMatchObject({ amountIn: 36_014n })
+    expect(source.calls.map(({ method }) => method)).not.toContain('eth_call')
+  })
+
+  test('reads through a balance function with the source account', async () => {
+    const read = vi.fn(() => 1n)
+    const { route, request } = setup({ balance: read })
+    await expect(route.quote(request)).rejects.toStrictEqual(short(1n))
+    expect(read).toHaveBeenCalledWith(request.from)
+  })
+
+  test('reads through a balance function without clients', async () => {
+    const request = relayRequest()
+    const route = relayProtocolRoute({
+      fetch: relayApi({ quote: relayQuote(request) }).fetch,
+      balance: async () => 0n,
+      guarantees: () => ({ maxAmountIn: 36_014n, fees: [], expiresAt: now + 25 }),
+      submit: () => ({ reference: 'x' }),
+    })
+    await expect(route.quote(request)).rejects.toStrictEqual(short(0n))
+  })
+
+  test.each([-1n, 1, undefined])('rejects a malformed balance %s', async (held) => {
+    const { route, request } = setup({ balance: () => held as bigint })
+    await expect(route.quote(request)).rejects.toStrictEqual(
+      error('Relay Protocol source balance must be a non-negative bigint'),
+    )
+  })
+
+  test.each<[string, Parameters<typeof relayProtocolRoute>[0], string]>([
+    [
+      'a balance that is neither a boolean nor a function',
+      { clients: {}, balance: 'yes' as never },
+      'Relay Protocol balance must be a boolean or a function',
+    ],
+    [
+      'balance: true without clients',
+      { balance: true, guarantees: () => ({}) as never, submit: () => ({ reference: 'x' }) },
+      'Relay Protocol balance: true needs Viem clients',
+    ],
+  ])('rejects %s', (_name, options, message) => {
+    expect(() => relayProtocolRoute(options)).toThrow(new InvalidConfigurationError(message))
+  })
+
+  test('reaches the funder as a refusal it can report', async () => {
+    const { route, request, source } = setup({ balance: true })
+    source.state.balance = 10n
+    const funder = crossChainFunder({
+      from: request.from,
+      to: request.to,
+      routes: [route],
+      operations: memoryStore(),
+      balance: () => 0n,
+    })
+    const failure = await Promise.resolve(
+      funder.prepare(
+        {
+          protocol: 'x402',
+          method: 'exact',
+          intent: 'charge',
+          network: request.to.network,
+          asset: request.to.asset,
+          amount: request.amountOut,
+        },
+        {
+          operationId: request.operationId,
+          signal: new AbortController().signal,
+          policy: {
+            sameCurrencyOnly: true,
+            maxSlippageBps: request.maxSlippageBps,
+            deadlineSeconds: 30,
+          },
+        },
+      ),
+    ).catch((rejection: unknown) => rejection)
+    expect(failure).toBeInstanceOf(NoRouteError)
+    expect(cheapestRefusal(failure)).toStrictEqual(short(10n))
   })
 })
 

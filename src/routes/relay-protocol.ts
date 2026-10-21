@@ -1,6 +1,7 @@
-import { FundingError, InvalidConfigurationError } from '../core/errors.js'
+import type { Address } from 'viem'
+import { FundingError, InvalidConfigurationError, SourceBalanceError } from '../core/errors.js'
 import { immutableSnapshot } from '../core/immutable.js'
-import { isRecord } from '../core/validate.js'
+import { assetKey, isRecord } from '../core/validate.js'
 import type {
   BoundedCrossChainQuote,
   CrossChainRequest,
@@ -10,6 +11,7 @@ import type {
 import type { EvmClient } from '../interfaces/evm.js'
 import {
   clientsOf,
+  depositoriesOf,
   type RelayViem,
   relayChains,
   viemBalance,
@@ -99,6 +101,26 @@ export type RelayProtocolRouteOptions = Readonly<{
   /** Request a strict single-use deposit address; unsupported origins reject the quote. */
   useDepositAddress?: boolean | undefined
   /**
+   * Relay depository addresses the application trusts, by chain ID, as a plain object. A chain
+   * listed here is used only while Relay's `/chains` registry names the same depository for it, so
+   * a changed or tampered registry cannot redirect an approval or a deposit. `quote` checks the
+   * pins before any callback runs, so they hold with custom `guarantees` and `submit`; the default
+   * `guarantees` also refuses an order paying any other depository. Unlisted chains use the
+   * registry's depository. Applies to contract deposits; deposit-address quotes read no registry.
+   * @default {}
+   */
+  depositories?: Readonly<Record<number, Address>> | undefined
+  /**
+   * Reads the funding account's balance of the source asset before a quote is returned, and
+   * refuses the quote with `Funder.SourceBalanceError` when it holds less than the quoted input,
+   * before gas is estimated, or less than `maxAmountIn` plus the fees `guarantees` charges in the
+   * source asset, such as Tempo gas paid in the source token, rather than sign a deposit that
+   * reverts. `true` reads it through the source chain's client in `clients`; a function, called
+   * with these options as `this`, reads it itself, in atomic units.
+   * @default false
+   */
+  balance?: boolean | ((account: EvmTokenAccount) => bigint | Promise<bigint>) | undefined
+  /**
    * Validate executable source debits, gas maxima, and quote validity before submission.
    * @default verifies the steps against a recomputed Relay order and bounds gas with the source client
    */
@@ -174,12 +196,21 @@ export function relayProtocolRoute(
     throw new InvalidConfigurationError(
       'Relay Protocol needs Viem clients, or guarantees and submit callbacks',
     )
+  if (
+    options.balance !== undefined &&
+    typeof options.balance !== 'boolean' &&
+    typeof options.balance !== 'function'
+  )
+    throw new InvalidConfigurationError('Relay Protocol balance must be a boolean or a function')
+  if (options.balance === true && options.clients === undefined)
+    throw new InvalidConfigurationError('Relay Protocol balance: true needs Viem clients')
   const clients = clientsOf(options.clients ?? {})
+  const pinned = depositoriesOf(options.depositories)
   const fetch = options.fetch ?? globalThis.fetch
   const url = (options.url ?? 'https://api.relay.link').replace(/\/$/, '')
   const viem: RelayViem = Object.freeze({
     clients,
-    chains: relayChains(fetch, url),
+    chains: relayChains(fetch, url, pinned),
     fetch,
     url,
     useDepositAddress: options.useDepositAddress === true,
@@ -188,12 +219,35 @@ export function relayProtocolRoute(
   const guarantees = options.guarantees?.bind(options) ?? viemGuarantees.bind(undefined, viem)
   const submit = options.submit?.bind(options) ?? viemSubmit.bind(undefined, viem)
   const quoteOptions: RelayQuoteOptions = Object.freeze({ ...options, fetch, url })
+  const sourceBalance =
+    options.balance === true
+      ? (account: EvmTokenAccount) => viemBalance(viem, account)
+      : typeof options.balance === 'function'
+        ? options.balance.bind(options)
+        : undefined
   return Object.freeze({
     name: options.name ?? 'relay-protocol',
     executionMode: 'bounded',
     async quote(request) {
       const { quote, amountIn, reference } = await fetchRelayQuote(quoteOptions, request)
+      // Pins hold whatever signs: a registry that disagrees refuses the quote before any callback.
+      if (!viem.useDepositAddress)
+        await Promise.all(
+          [request.from.chainId, request.to.chainId]
+            .filter((chainId) => pinned.has(chainId))
+            .map((chainId) => viem.chains(chainId, request.signal)),
+        )
+      const held = sourceBalance ? await readSourceBalance(sourceBalance, request) : undefined
+      // Before guarantees: estimating gas for a deposit the account cannot cover would revert.
+      assertCovers(request, held, amountIn, '')
       const limits = limitsOf(await guarantees({ quote, request }))
+      // Then with the gas the guarantees charge in the source asset, which the same balance pays.
+      assertCovers(
+        request,
+        held,
+        limits.maxAmountIn + sourceFees(limits, request),
+        ', gas included',
+      )
       // The funder validates these bounds against the quote and policy before claiming.
       return immutableSnapshot({
         amountIn,
@@ -221,6 +275,45 @@ export function relayProtocolRoute(
             viemDelivered(viem, input),
         }),
   })
+}
+
+/** The funding account's balance of the source asset, checked to be a non-negative bigint. */
+async function readSourceBalance(
+  read: (account: EvmTokenAccount) => bigint | Promise<bigint>,
+  request: CrossChainRequest,
+): Promise<bigint> {
+  const held: unknown = await read(request.from)
+  if (typeof held !== 'bigint' || held < 0n)
+    throw new FundingError('Relay Protocol source balance must be a non-negative bigint')
+  return held
+}
+
+/**
+ * Refuses a quote whose debit the funding account does not hold, before anything is signed; an
+ * unread balance refuses nothing.
+ */
+function assertCovers(
+  request: CrossChainRequest,
+  held: bigint | undefined,
+  required: bigint,
+  what: string,
+): void {
+  // Stryker disable next-line ConditionalExpression: undefined < bigint is false, so the guard only narrows
+  if (held !== undefined && held < required)
+    throw new SourceBalanceError(
+      { network: request.from.network, asset: request.from.asset, required, held },
+      {
+        message: `Relay Protocol deposit needs ${required} atomic units of ${request.from.asset}${what}; the funding account holds ${held}`,
+      },
+    )
+}
+
+/** Fees outside the input that the source account pays in the source asset, such as Tempo gas. */
+function sourceFees(limits: RelayProtocolLimits, request: CrossChainRequest): bigint {
+  const source = assetKey(request.from)
+  return limits.fees
+    .filter((fee) => !fee.includedInAmountIn && assetKey(fee) === source)
+    .reduce((total, fee) => total + fee.amount, 0n)
 }
 
 async function fetchRelayQuote(
