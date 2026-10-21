@@ -156,6 +156,9 @@ function setup(overrides: Partial<CrossChainRoute<BoundedCrossChainQuote>> = {})
 /** Balance poll interval for tests that wait out a deadline on fake timers. */
 const slowPoll = 1_000
 
+/** The deadline a cross-chain funder applies when the policy leaves it unset. */
+const crossChainDeadlineSeconds = 300
+
 /** Fake timers on a whole second, so a deadline in seconds is exactly that many seconds away. */
 function fakeClock(): void {
   vi.useFakeTimers()
@@ -170,7 +173,7 @@ function fakeClock(): void {
 async function rejectsAtDeadline(
   work: () => unknown,
   expected: unknown,
-  seconds = policy.deadlineSeconds,
+  seconds = crossChainDeadlineSeconds,
 ): Promise<void> {
   const settled = vi.fn()
   const result = rejectionOf(work()).finally(settled)
@@ -952,8 +955,8 @@ describe('recovery failures', () => {
             ? funder.recover('operation')
             : funder.prepare(requirement, context()),
         )
-        // The recovery default deadline is 30 seconds; a failing read is retried until then.
-        await vi.advanceTimersByTimeAsync(30_000)
+        // A failing read is retried until the cross-chain default deadline.
+        await vi.advanceTimersByTimeAsync(crossChainDeadlineSeconds * 1000)
         await rejectsExactly(result, reconcile(cause, 'transfer-id'))
       }
       expect(f.submit).toHaveBeenCalledOnce()
