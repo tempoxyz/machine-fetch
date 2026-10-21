@@ -91,47 +91,51 @@ function setup(
   const log: string[] = []
   const raw: Hex[] = []
   const quoted: bigint[] = []
-  const transport = custom({
-    async request({ method, params }: { method: string; params: unknown }) {
-      const [first] = (params ?? []) as [Record<string, unknown> | string | undefined]
-      log.push(method)
-      if (method === 'eth_call') {
-        const { data } = first as { to: Address; data: Hex }
-        const call = decodeFunctionData({ abi: [...stargateAbi, ...erc20Abi], data })
-        if (call.functionName === 'quoteOFT') {
-          const [send] = call.args as readonly [{ amountLD: bigint }]
-          quoted.push(send.amountLD)
-          return encodeFunctionResult({
-            abi: stargateAbi,
-            functionName: 'quoteOFT',
-            result: [
-              { minAmountLD: 1n, maxAmountLD: oftState.maxAmountLD },
-              [],
-              { amountSentLD: send.amountLD, amountReceivedLD: oftState.received(send.amountLD) },
-            ],
-          })
+  const transport = custom(
+    {
+      async request({ method, params }: { method: string; params: unknown }) {
+        const [first] = (params ?? []) as [Record<string, unknown> | string | undefined]
+        log.push(method)
+        if (method === 'eth_call') {
+          const { data } = first as { to: Address; data: Hex }
+          const call = decodeFunctionData({ abi: [...stargateAbi, ...erc20Abi], data })
+          if (call.functionName === 'quoteOFT') {
+            const [send] = call.args as readonly [{ amountLD: bigint }]
+            quoted.push(send.amountLD)
+            return encodeFunctionResult({
+              abi: stargateAbi,
+              functionName: 'quoteOFT',
+              result: [
+                { minAmountLD: 1n, maxAmountLD: oftState.maxAmountLD },
+                [],
+                { amountSentLD: send.amountLD, amountReceivedLD: oftState.received(send.amountLD) },
+              ],
+            })
+          }
+          if (call.functionName === 'quoteSend')
+            return encodeFunctionResult({
+              abi: stargateAbi,
+              functionName: 'quoteSend',
+              result: { nativeFee: oftState.nativeFee, lzTokenFee: oftState.lzTokenFee },
+            })
         }
-        if (call.functionName === 'quoteSend')
-          return encodeFunctionResult({
-            abi: stargateAbi,
-            functionName: 'quoteSend',
-            result: { nativeFee: oftState.nativeFee, lzTokenFee: oftState.lzTokenFee },
-          })
-      }
-      if (method === 'eth_sendRawTransaction') {
-        raw.push(first as Hex)
-        return oftState.sentHash ?? keccak256(first as Hex)
-      }
-      if (method === 'eth_getBlockByNumber') {
-        if (oftState.failBlock) throw new Error('Block RPC failed')
-        return {
-          ...((await source.client.request({ method, params } as never)) as object),
-          timestamp: `0x${oftState.blockTime.toString(16)}`,
+        if (method === 'eth_sendRawTransaction') {
+          raw.push(first as Hex)
+          return oftState.sentHash ?? keccak256(first as Hex)
         }
-      }
-      return source.client.request({ method, params } as never)
+        if (method === 'eth_getBlockByNumber') {
+          if (oftState.failBlock) throw new Error('Block RPC failed')
+          return {
+            ...((await source.client.request({ method, params } as never)) as object),
+            timestamp: `0x${oftState.blockTime.toString(16)}`,
+          }
+        }
+        return source.client.request({ method, params } as never)
+      },
     },
-  })
+    // Viem first asks for `eth_fillTransaction`, which the fake rejects; retrying it waits ~1 s.
+    { retryCount: 0 },
+  )
   const client = createClient({
     account: 'sourceAccount' in options ? options.sourceAccount : relayAccount,
     chain: tempoChain,

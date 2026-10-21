@@ -56,14 +56,12 @@ jobs:
       - name: Install dependencies
         uses: ./.github/actions/install-dependencies # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
 
-      - name: Build and test
-        run: pnpm run "/^(build|test)$/"
+      - name: Build package
+        run: pnpm build
 
-      - name: Check public API reports
-        run: pnpm check:api
-
-      - name: Check generated docs
-        run: pnpm check:docs
+      # Tests read src/, so they run alongside the checks of the built declarations.
+      - name: Test and check public API reports and generated docs
+        run: pnpm run "/^(test|check:api|check:docs)$/"
 
   latest-peers:
     name: Latest in-range peers
