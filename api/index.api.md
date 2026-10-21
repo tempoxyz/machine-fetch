@@ -58,7 +58,10 @@ type BoundPaymentClient = Readonly<{
 }>;
 
 // @public
-const cheapestRefusal: <refusal extends FundingRefusal = FundingRefusal>(error: unknown, type?: (abstract new (...args: never[]) => refusal) | undefined) => refusal | undefined;
+const cheapestRefusal: <refusal extends FundingRefusal = FundingRefusal>(error: unknown, type?: (abstract new (...args: never[]) => refusal) | undefined, asset?: Readonly<{
+    network: string;
+    asset: string;
+}> | undefined) => refusal | undefined;
 
 // @public
 const create: <const methods extends Mppx.Methods, const transport extends Transport.AnyTransport = Transport.Transport>(options: create.Options<methods, transport>) => MachineFetch_2;
@@ -118,7 +121,7 @@ const fund: <context = never>(plan: PaymentPlan<context>, context?: Partial<Paym
 
 // @public (undocumented)
 namespace fund {
-    type ErrorType = Errors.InvalidConfigurationErrorType | Funder.FundingErrorType | Funder.NoRouteErrorType | Funder.InsufficientFundsErrorType | Funder.FundingRecoveryErrorType | Errors.OperationStoreErrorType | Errors.GlobalErrorType;
+    type ErrorType = Errors.InvalidConfigurationErrorType | Funder.FundingErrorType | Funder.NoRouteErrorType | Funder.InsufficientFundsErrorType | Funder.SourceBalanceErrorType | Funder.FundingLimitErrorType | Funder.FundingRecoveryErrorType | Errors.OperationStoreErrorType | Errors.GlobalErrorType;
 }
 
 // @public

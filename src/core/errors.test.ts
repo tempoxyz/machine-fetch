@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'vitest'
 import {
-  cheapestRefusal,
   DisposedError,
   FundingError,
   FundingLimitError,
@@ -16,6 +15,7 @@ import {
   PaymentPolicyError,
   SourceBalanceError,
 } from './errors.js'
+import { cheapestRefusal } from './refusals.js'
 
 type ErrorClass = abstract new (...args: never[]) => MachineFetchError
 type Options = { cause?: unknown; details?: string; metaMessages?: readonly string[] }
@@ -338,6 +338,22 @@ describe('errors', () => {
       expect(cheapestRefusal(error, FundingLimitError)?.required).toBe(1n)
       expect(cheapestRefusal(noRoute(short(1n)), FundingLimitError)).toBeUndefined()
       expect(cheapestRefusal(noRoute(short(1n)), undefined)?.required).toBe(1n)
+    })
+
+    test('never compares amounts in different assets', () => {
+      const eth = { network: 'eip155:8453', asset: '0x0000000000000000000000000000000000000000' }
+      const wei = new FundingLimitError({ ...eth, required: 2n, limit: 0n })
+      const cheapUsdc = limit(5n)
+      const error = noRoute(limit(9n), wei, cheapUsdc)
+      // The first refusal names USDC, so only USDC refusals compete; 2 wei is not cheaper.
+      expect(cheapestRefusal(error)).toBe(cheapUsdc)
+      expect(cheapestRefusal(error, undefined, eth)).toBe(wei)
+      expect(cheapestRefusal(error, FundingLimitError, usdc)).toBe(cheapUsdc)
+      expect(cheapestRefusal(error, SourceBalanceError, usdc)).toBeUndefined()
+      expect(cheapestRefusal(error, undefined, { ...usdc, network: 'eip155:1' })).toBeUndefined()
+      // With no limit refusal in the asset, its balance refusal is the answer.
+      const held = short(1n)
+      expect(cheapestRefusal(noRoute(wei, held), undefined, usdc)).toBe(held)
     })
 
     test('keeps the first of equal refusals', () => {

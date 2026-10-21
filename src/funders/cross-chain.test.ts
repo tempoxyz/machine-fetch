@@ -4,7 +4,6 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import { baseUsdcAccount, tempoOusdAccount } from '../../test/fixtures/accounts.js'
 import { fundingState } from '../../test/fixtures/cross-chain.js'
 import {
-  cheapestRefusal,
   FundingError,
   FundingLimitError,
   InvalidConfigurationError,
@@ -12,6 +11,7 @@ import {
 } from '../core/errors.js'
 import { resolvePolicy } from '../core/policy.js'
 import { acquiredReceipt, availableReceipt } from '../core/receipt.js'
+import { cheapestRefusal } from '../core/refusals.js'
 import type {
   BoundedCrossChainQuote,
   CrossChainFee,

@@ -191,14 +191,13 @@ export function tempoFunder(autoSwap: TempoAutoSwap = true): Funder<TempoContext
       }
       if (autoSwap === false) return autoSwapDisabled
       const requested = find(requirement.network, requirement.asset) as TempoToken
-      const tokenIn = [...known.values()]
-        .filter(
-          (token) =>
-            token.network === requested.network &&
-            token.address !== requested.address &&
-            (!policy.sameCurrencyOnly || token.currency === requested.currency),
-        )
-        .map((token) => token.address)
+      const inputs = [...known.values()].filter(
+        (token) =>
+          token.network === requested.network &&
+          token.address !== requested.address &&
+          (!policy.sameCurrencyOnly || token.currency === requested.currency),
+      )
+      const tokenIn = inputs.map((token) => token.address)
       // Mppx appends its USD default inputs to any list, so a swap into another currency under
       // `sameCurrencyOnly` cannot be enforced. Disable swapping then, and when nothing is eligible:
       // payment uses the existing balance, and Mppx rejects a shortfall.
@@ -212,8 +211,8 @@ export function tempoFunder(autoSwap: TempoAutoSwap = true): Funder<TempoContext
         return tempoContext(Object.freeze({ tokenIn: Object.freeze(tokenIn), slippage }))
       return guardedSwap(readers, {
         requirement,
-        requested: requested.address,
-        tokenIn,
+        requested,
+        inputs,
         maxSlippageBps: policy.maxSlippageBps,
         signal,
         payer,
@@ -236,8 +235,8 @@ async function guardedSwap(
   { spendLimit, balance, defer }: Readers,
   swap: Readonly<{
     requirement: PaymentRequirement
-    requested: Address
-    tokenIn: readonly Address[]
+    requested: TempoToken
+    inputs: readonly TempoToken[]
     maxSlippageBps: number
     signal: AbortSignal
     payer: string | undefined
@@ -248,27 +247,28 @@ async function guardedSwap(
   const who = payer === undefined ? {} : { payer }
   if (defer) {
     const deferred: unknown = await defer(requirement, who)
+    // Cancellation wins over a malformed answer that arrived after it.
+    signal.throwIfAborted()
     if (typeof deferred !== 'boolean')
       throw new FundingError('Tempo auto-swap defer must return a boolean')
-    signal.throwIfAborted()
     if (deferred) return autoSwapDisabled
   }
   const held = (token: Address) => readBalance(balance as TokenBalance, { network, token, ...who })
-  if (balance && (await held(swap.requested)) >= requirement.amount) {
+  const { requested } = swap
+  if (balance && (await held(requested.address)) >= requirement.amount) {
     signal.throwIfAborted()
     return Object.freeze({
       context: autoSwapDisabled.context,
-      funding: availableReceipt(network, swap.requested, requirement.amount),
+      funding: availableReceipt(network, requested.address, requirement.amount),
     })
   }
-  // The swap spends at most this of its input; its approve and the DEX's pull each count against
-  // a signer's spending limit.
-  const maxAmountIn = addSlippage(requirement.amount, swap.maxSlippageBps)
-  const budget = 2n * maxAmountIn
+  // Mppx buys the whole payment amount, not the shortfall, so the swap spends at most this of its
+  // input, at parity in the requested token's units.
+  const maxAmountOut = addSlippage(requirement.amount, swap.maxSlippageBps)
   const [balances, limits] = await Promise.all([
-    Promise.all(swap.tokenIn.map((token) => (balance ? held(token) : undefined))),
+    Promise.all(swap.inputs.map(({ address }) => (balance ? held(address) : undefined))),
     Promise.all(
-      swap.tokenIn.map((token) =>
+      swap.inputs.map(({ address: token }) =>
         spendLimit ? readLimit(spendLimit, { network, token, ...who }) : undefined,
       ),
     ),
@@ -276,7 +276,11 @@ async function guardedSwap(
   signal.throwIfAborted()
   const eligible: Address[] = []
   const refusals: FundingError[] = []
-  for (const [index, token] of swap.tokenIn.entries()) {
+  for (const [index, input] of swap.inputs.entries()) {
+    const token = input.address
+    // In the input's own units; its approve and the DEX's pull each count against a spending limit.
+    const maxAmountIn = inUnits(maxAmountOut, requested.decimals, input.decimals)
+    const budget = 2n * maxAmountIn
     const owned = balances[index]
     const limit = limits[index]
     // Stryker disable next-line ConditionalExpression: undefined < bigint is false, so the guard only narrows
@@ -289,11 +293,17 @@ async function guardedSwap(
           },
         ),
       )
-    // Stryker disable next-line ConditionalExpression: undefined < bigint is false, so the guard only narrows
-    else if (limit !== undefined && limit < budget)
+    // An unrestricted input, with no limit, always fits.
+    else if ((limit ?? budget) < budget)
       refusals.push(
         new FundingLimitError(
-          { network, asset: token, required: budget, limit, setting: 'spendLimit' },
+          {
+            network,
+            asset: token,
+            required: budget,
+            limit: limit as bigint,
+            setting: 'spendLimit',
+          },
           {
             message: `Tempo auto-swap from ${token} needs ${budget} atomic units of its spending limit; ${limit} remains`,
           },
@@ -313,9 +323,17 @@ async function guardedSwap(
   // Without a balance reader the payer may already hold the requested token: pay from it.
   if (!balance) return autoSwapDisabled
   throw new NoRouteError(
-    `No Tempo auto-swap input can fund ${requirement.amount} atomic units of ${swap.requested}`,
+    `No Tempo auto-swap input can fund ${requirement.amount} atomic units of ${requested.address}`,
     { cause: failureCause(refusals, 'Tempo auto-swap input refusals') },
   )
+}
+
+/** `amount` in `from` decimals converted to `to` decimals, rounded up so a bound never shrinks. */
+function inUnits(amount: bigint, from: number, to: number): bigint {
+  // Stryker disable next-line EqualityOperator: equal decimals scale by one either way
+  if (to >= from) return amount * 10n ** BigInt(to - from)
+  const scale = 10n ** BigInt(from - to)
+  return (amount + scale - 1n) / scale
 }
 
 async function readBalance(

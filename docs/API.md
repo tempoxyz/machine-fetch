@@ -131,19 +131,22 @@ The funder interface, its receipts, and the errors funders raise. A funder acqui
 
 #### `Funder.cheapestRefusal`
 
-The refusal needing the least among `error` and its causes, searched breadth first through `cause` and every `AggregateError`'s `errors`, such as the route quotes a `Funder.NoRouteError` preserves. Pass `type` to consider only `Funder.FundingLimitError`s or only `Funder.SourceBalanceError`s. Without it, a `Funder.FundingLimitError` wins over any `Funder.SourceBalanceError`: its route quoted and passed the route's own checks, so raising the limit to its `required` lets it run. Ties go to the refusal found first; undefined means no route reported what it needed.
+The refusal needing the least among `error` and its causes, searched breadth first through `cause` and every `AggregateError`'s `errors`, such as the route quotes a `Funder.NoRouteError` preserves. Pass `type` to consider only `Funder.FundingLimitError`s or only `Funder.SourceBalanceError`s. Without it, a `Funder.FundingLimitError` wins over any `Funder.SourceBalanceError`: its route quoted and passed the route's own checks, so raising the limit to its `required` lets it run. Amounts in different assets are never compared: only refusals in `asset` compete, or, without it, those in the asset of the first refusal found, which for a cross-chain funder is the source asset when a route refused over it. Ties go to the refusal found first; undefined means no matching refusal was found.
 
 ```ts
 try {
   await fetchPaid(url, { operationId })
 } catch (error) {
-  const limit = Funder.cheapestRefusal(error, Funder.FundingLimitError)
+  const limit = Funder.cheapestRefusal(error, Funder.FundingLimitError, source)
   if (limit) console.log(`Raise maxFundingSpend to ${limit.required} of ${limit.asset}`)
 }
 ```
 
 ```ts
-const cheapestRefusal: <refusal extends Funder.Refusal = Funder.Refusal>(error: unknown, type?: (abstract new (...args: never[]) => refusal) | undefined) => refusal | undefined
+const cheapestRefusal: <refusal extends Funder.Refusal = Funder.Refusal>(error: unknown, type?: (abstract new (...args: never[]) => refusal) | undefined, asset?: Readonly<{
+    network: string;
+    asset: string;
+}> | undefined) => refusal | undefined
 ```
 
 #### `class Funder.FundingError`
@@ -700,7 +703,7 @@ const fund: <context = never>(plan: Payment.Plan<context>, context?: Partial<Pay
 Errors `fund` can throw.
 
 ```ts
-type ErrorType = Errors.InvalidConfigurationErrorType | Funder.FundingErrorType | Funder.NoRouteErrorType | Funder.InsufficientFundsErrorType | Funder.FundingRecoveryErrorType | Errors.OperationStoreErrorType | Errors.GlobalErrorType;
+type ErrorType = Errors.InvalidConfigurationErrorType | Funder.FundingErrorType | Funder.NoRouteErrorType | Funder.InsufficientFundsErrorType | Funder.SourceBalanceErrorType | Funder.FundingLimitErrorType | Funder.FundingRecoveryErrorType | Errors.OperationStoreErrorType | Errors.GlobalErrorType;
 ```
 
 #### `Payment.plan`
@@ -1019,7 +1022,7 @@ type EstimatedQuote = CrossChain.QuoteBase & Readonly<{
 
 #### `CrossChain.Fee`
 
-A fee maximum; included fees are already covered by maxAmountIn.
+A fee maximum; included fees are already covered by maxAmountIn. A `provider` fee outside `amountIn` is charged as quoted, so it also ranks the route; a fee that varies belongs in `amountIn` and `maxAmountIn` instead. Gas fees are maxima and do not rank routes.
 
 ```ts
 type Fee = Policy.AssetAmount & Readonly<{

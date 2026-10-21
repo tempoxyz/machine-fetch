@@ -68,6 +68,8 @@ export declare namespace fund {
     | Funder.FundingErrorType
     | Funder.NoRouteErrorType
     | Funder.InsufficientFundsErrorType
+    | Funder.SourceBalanceErrorType
+    | Funder.FundingLimitErrorType
     | Funder.FundingRecoveryErrorType
     | Errors.OperationStoreErrorType
     | Errors.GlobalErrorType

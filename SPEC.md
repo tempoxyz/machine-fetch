@@ -404,12 +404,14 @@ with the error itself, that `match` accepts.
 | `Funder.FundingRecoveryError` | Funds may have moved; reconcile `operationId` before retrying. |
 | `Errors.OperationStoreError` | A store could not be created, or a read or write failed, such as a corrupt record, a conflicting reference, or an I/O or quota error; `cause` is the original error. |
 
-`Funder.cheapestRefusal(error, type?)` searches an error and its causes, breadth first through
-`cause` and every `AggregateError`'s `errors`, for `Funder.FundingLimitError` and
+`Funder.cheapestRefusal(error, type?, asset?)` searches an error and its causes, breadth first
+through `cause` and every `AggregateError`'s `errors`, for `Funder.FundingLimitError` and
 `Funder.SourceBalanceError` refusals, and returns the one with the smallest `required`, the first
-found on a tie. Without `type`, a limit refusal wins over any balance refusal, because its route
-quoted and passed the route's own checks. With `type`, only that class is considered. It returns
-undefined when no refusal is found. Routes and custom funders should raise these two classes, rather
+found on a tie. Amounts in different assets are never compared: only refusals in `asset` (network
+and asset) compete, or, without it, those in the asset of the first refusal considered. Without
+`type`, a limit refusal wins over any balance refusal, because its route quoted and passed the
+route's own checks; with `type`, only that class is considered. It returns undefined when no
+matching refusal is found. Routes and custom funders should raise these two classes, rather
 than a plain `Funder.FundingError`, whenever they know the amounts, so applications can report the
 fix.
 
@@ -525,7 +527,9 @@ key's remaining limit, given the payment's `network`, the input `token`, and the
 host supplied one; `undefined` means unrestricted. An access key's limit pays for both the swap's
 `approve` of the DEX and the DEX's pull of the input, so a key that covers the input only once
 passes a single-spend check and then reverts in simulation. An input is therefore offered only when
-its limit covers twice the payment amount plus `maxSlippageBps`, rounded up. Limits are read
+its limit covers twice the payment amount plus `maxSlippageBps`, rounded up, converted to the
+input's decimals at parity and rounded up again. Mppx buys the whole payment amount, not the
+shortfall, so the payer's balance of the requested token does not lower it. Limits are read
 concurrently, after the eligibility rules below and only when some input is eligible. A value that
 is neither undefined nor a non-negative bigint rejects with `Funder.FundingError`, and a rejected
 read rejects the payment before signing. The context then sets `fallback: false`, so Mppx 0.13.6
@@ -539,7 +543,8 @@ It reads the payer's balance of a Tempo token, given the payment's `network`, th
 requested token. When the payer holds at least the payment amount, swapping is disabled and the
 preparation carries an `available` receipt for the payment. Otherwise the inputs' balances are read
 concurrently with their limits, and an input is offered only when the payer holds at least the
-swap's maximum input, the payment amount plus `maxSlippageBps`, rounded up. The context sets
+swap's maximum input, the payment amount plus `maxSlippageBps`, in the input's decimals as above.
+The context sets
 `fallback: false`. A value that is not a non-negative bigint rejects with `Funder.FundingError`. With
 `balance`, a payment that no input can fund is refused before signing with `Funder.NoRouteError`.
 Its `cause` holds one refusal per input, or the refusal itself for a single input: a
@@ -552,7 +557,8 @@ The object form also takes `defer`, a function or `Errors.InvalidConfigurationEr
 It receives the payment requirement and `{ payer }`, and runs before any other reader, only when
 some input is eligible. `true` leaves the payment to another settlement the method supports, such
 as a machine token Mppx tries first: swapping is disabled and nothing else is read. `false`
-continues as configured. Any other value rejects with `Funder.FundingError`. A rejected read from
+continues as configured. Cancellation while it runs rejects with the signal's reason, whatever it
+returns; any other value rejects with `Funder.FundingError`. A rejected read from
 any reader rejects the payment before signing, and cancellation during a read rejects with the
 signal's reason.
 
@@ -711,7 +717,10 @@ written by earlier versions are not reconciled by payment funding.
 complete itemized `fees`. Minimum delivery must cover the requested shortfall; overdelivery is
 allowed. Maximum input cannot exceed the quoted input plus policy slippage. Each fee identifies its
 network, asset, maximum atomic amount, kind (`provider` or `gas`), and whether it is already
-included in `maxAmountIn`. The route must validate these guarantees against executable actions.
+included in `maxAmountIn`. A `provider` fee outside `maxAmountIn` is charged as quoted, so its
+amount is both its maximum and what ranks the route; a route whose provider fee varies includes it
+in `amountIn` and `maxAmountIn` instead, where slippage bounds it. Gas fees are maxima. The route
+must validate these guarantees against executable actions.
 
 An explicitly `provider-managed` resumable route instead returns `amountOut`, `minAmountOut`, and
 `expiresAt` with an estimated `amountIn`. It remains exact-output and durable but is eligible only
