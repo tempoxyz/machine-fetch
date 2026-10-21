@@ -62,6 +62,12 @@ records that do not match the operation schema. Use `recover(operationId)` for s
 reconciliation. A route that signs before broadcasting should await `saveReference` with the
 signed transaction's hash first, so a crash after broadcast leaves a reference to reconcile.
 
+`recover` may confirm a delivery from destination transactions a route names, read through the
+application's own `delivered` reader rather than the provider. Machine-fetch verifies each
+transaction's transfer to the destination owner but cannot prove it belongs to this operation, so a
+route must name only transactions the provider attributes to it. Payment funding never accepts that
+evidence in place of the destination balance.
+
 Funding caps are per-operation, asset-denominated maximum debits, including all gas and approval
 costs. A route must validate those maxima against the transactions it signs; an estimate is not
 a bound. Missing accounting fails closed when caps are enabled. A payment client that can fund a

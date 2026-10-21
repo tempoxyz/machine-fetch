@@ -13,6 +13,7 @@ import {
   type RelayViem,
   relayChains,
   viemBalance,
+  viemDelivered,
   viemGuarantees,
   viemStatus,
   viemSubmit,
@@ -161,7 +162,7 @@ const stepShape: Shape = {
 
 /**
  * Creates a resumable Relay route. Callbacks default to Viem implementations over `clients`; a
- * route with clients also reads balances for `CrossChainFunder.create`.
+ * route with clients also reads balances and delivered amounts for `CrossChainFunder.create`.
  */
 export function relayProtocolRoute(
   options: RelayProtocolRouteOptions,
@@ -214,7 +215,11 @@ export function relayProtocolRoute(
     status: options.status?.bind(options) ?? viemStatus.bind(undefined, viem),
     ...(options.clients === undefined
       ? {}
-      : { balance: (account: EvmTokenAccount) => viemBalance(viem, account) }),
+      : {
+          balance: (account: EvmTokenAccount) => viemBalance(viem, account),
+          delivered: (input: Readonly<{ account: EvmTokenAccount; transaction: string }>) =>
+            viemDelivered(viem, input),
+        }),
   })
 }
 

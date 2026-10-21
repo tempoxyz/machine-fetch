@@ -28,7 +28,7 @@ import type {
 } from '../interfaces/cross-chain.js'
 import { memoryStore } from '../stores/memory.js'
 import { type RelayApiQuote, relayProtocolRoute } from './relay-protocol.js'
-import { clientsOf, relayChains, viemBalance, viemStatus } from './relay-viem.js'
+import { clientsOf, relayChains, viemBalance, viemDelivered, viemStatus } from './relay-viem.js'
 
 const now = 1_800_000_000
 const other = '0x00000000000000000000000000000000000000aa' as Address
@@ -912,7 +912,10 @@ describe('status', () => {
 
   test('completes once every destination receipt succeeded', async () => {
     const { viem, destination } = check({ status: 'success', txHashes: [fillHash, fillHash] })
-    await expect(viemStatus(viem, operation(), context)).resolves.toEqual({ status: 'completed' })
+    await expect(viemStatus(viem, operation(), context)).resolves.toStrictEqual({
+      status: 'completed',
+      destinationTxs: [fillHash, fillHash],
+    })
     expect(
       destination.calls.filter(({ method }) => method === 'eth_getTransactionReceipt'),
     ).toHaveLength(2)
@@ -920,7 +923,10 @@ describe('status', () => {
 
   test('completes on Relay success alone without a destination client', async () => {
     const { viem } = check({ status: 'success', txHashes: [fillHash] }, { client: false })
-    await expect(viemStatus(viem, operation(), context)).resolves.toEqual({ status: 'completed' })
+    await expect(viemStatus(viem, operation(), context)).resolves.toStrictEqual({
+      status: 'completed',
+      destinationTxs: [fillHash],
+    })
   })
 
   test('stays pending until the destination receipt is visible', async () => {
@@ -957,7 +963,9 @@ describe('status', () => {
 
   test('checks at most eight destination transactions', async () => {
     const { viem } = check({ status: 'success', txHashes: Array(8).fill(fillHash) })
-    await expect(viemStatus(viem, operation(), context)).resolves.toEqual({ status: 'completed' })
+    await expect(viemStatus(viem, operation(), context)).resolves.toMatchObject({
+      status: 'completed',
+    })
     const { viem: many } = check({ status: 'success', txHashes: Array(9).fill(fillHash) })
     await expect(viemStatus(many, operation(), context)).rejects.toThrow(
       error('Relay Protocol success has no destination transaction'),
@@ -1186,6 +1194,59 @@ describe('balance', () => {
   })
 })
 
+describe('delivered', () => {
+  const account = baseUsdcAccount(relayAccount.address)
+  const reader = () => {
+    const chain = fakeChain(base)
+    return { chain, viem: { clients: { [base.id]: chain.client } } }
+  }
+  const receipts = (chain: ReturnType<typeof fakeChain>) =>
+    chain.calls.filter(({ method }) => method === 'eth_getTransactionReceipt').length
+
+  test("sums the transaction's transfers of the account's token to its owner", async () => {
+    const { chain, viem } = reader()
+    chain.state.receiptTransfers.set(fillHash, [
+      { token: account.asset, to: account.owner, value: 6n },
+      { token: account.asset, to: other, value: 100n },
+      { token: other, to: account.owner, value: 100n },
+      { token: account.asset.toLowerCase() as Address, to: account.owner, value: 4n },
+    ])
+    await expect(viemDelivered(viem, { account, transaction: fillHash })).resolves.toBe(10n)
+  })
+
+  test('counts a failed transaction as nothing delivered', async () => {
+    const { chain, viem } = reader()
+    chain.state.receiptStatus = 'reverted'
+    chain.state.receiptTransfers.set(fillHash, [
+      { token: account.asset, to: account.owner, value: 6n },
+    ])
+    await expect(viemDelivered(viem, { account, transaction: fillHash })).resolves.toBe(0n)
+  })
+
+  test.each([
+    { name: 'a value that is not a transaction hash', transaction: 'fill', asset: account.asset },
+    { name: 'the native asset', transaction: fillHash, asset: zeroAddress },
+  ])('reads nothing for $name', async ({ transaction, asset }) => {
+    const { chain, viem } = reader()
+    await expect(
+      viemDelivered(viem, { account: { ...account, asset }, transaction }),
+    ).resolves.toBe(0n)
+    expect(receipts(chain)).toBe(0)
+  })
+
+  test('rejects when the receipt cannot be read', async () => {
+    const { chain, viem } = reader()
+    chain.state.failReceipts = true
+    await expect(viemDelivered(viem, { account, transaction: fillHash })).rejects.toThrow()
+  })
+
+  test('requires a client for the account chain', async () => {
+    await expect(
+      viemDelivered({ clients: {} }, { account, transaction: fillHash }),
+    ).rejects.toThrow(new InvalidConfigurationError('No Viem client configured for chain 8453'))
+  })
+})
+
 describe('with CrossChainFunder', () => {
   test('funds from a Tempo client to a Base client with no other configuration', async () => {
     const { route, source, destination, api } = setup()
@@ -1214,6 +1275,41 @@ describe('with CrossChainFunder', () => {
       reference: requestId,
       input: { quotedAmount: 36_014n },
     })
+    expect(source.sent).toHaveLength(1)
+  })
+
+  test('recovers a delivery a payment already spent from its destination transaction', async () => {
+    const { route, source, destination, api } = setup()
+    api.options.status = { status: 'success', txHashes: [fillHash] }
+    const operations = memoryStore()
+    const options = {
+      from: tempoOusdAccount(relayAccount.address),
+      to: baseUsdcAccount(relayAccount.address),
+      routes: [route],
+      operations,
+      pollIntervalMs: 1,
+    }
+    const client = source.client as unknown as {
+      request(args: { method: string }): Promise<unknown>
+    }
+    const send = client.request
+    vi.spyOn(client, 'request').mockImplementation(async (args) => {
+      if (args.method === 'eth_sendRawTransaction') destination.state.balance = 10_000n
+      return send(args)
+    })
+    await crossChainFunder(options).ensureBalance({
+      minimum: 10_000n,
+      target: 10_000n,
+      operationId: 'top-up',
+    })
+    // A payment spent the delivery before the process recorded it.
+    destination.state.balance = 0n
+    destination.state.receiptTransfers.set(fillHash, [
+      { token: options.to.asset, to: options.to.owner, value: 10_000n },
+    ])
+    await expect(
+      crossChainFunder(options).recover('top-up', { deadlineSeconds: 5 }),
+    ).resolves.toMatchObject({ status: 'acquired', reference: requestId })
     expect(source.sent).toHaveLength(1)
   })
 })

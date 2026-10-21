@@ -715,7 +715,21 @@ covers the need. A read that rejects, such as from a lagging node, is retried. A
 not a non-negative bigint, raises `Funder.FundingRecoveryError` at once. When the next read would
 pass the deadline, a balance that is still short raises `Funder.FundingRecoveryError` with the
 reference and "did not acquire the required balance", or with the last read's error as its cause
-when reads kept failing. Every ambiguous outcome raises `Funder.FundingRecoveryError` with the
+when reads kept failing.
+
+A completed status may name `destinationTxs`, the destination transactions that delivered it.
+Duplicates (case-insensitive) are read once; a list that is not an array of non-empty strings, or
+names more than eight distinct transactions, is ignored. With a `delivered` reader, from the
+funder's option or else the first route that has one, confirmation reads what those transactions
+transferred of `to.asset` to `to.owner`, retrying rejected reads and failing at once on a value that
+is not a non-negative bigint. Recovery accepts an operation once they transferred at least its
+`amountOut` together, even when a payment already spent that balance. Payment funding still needs
+the balance itself, because a load-balanced RPC can serve the receipt before the balance. When
+the transactions prove delivery but the balance stays short until the deadline, the
+`Funder.FundingRecoveryError` says the operation delivered but the balance did not cover the
+payment, which can mean an earlier attempt already paid.
+
+Every ambiguous outcome raises `Funder.FundingRecoveryError` with the
 operation ID and, when saved, the provider reference. Recovery must work using the operation ID and
 saved quote even when no submission reference was saved. Providers unable to recover that identity
 require operator reconciliation, never blind resubmission. This is not an exactly-once guarantee
@@ -735,7 +749,8 @@ challenge. It validates the configured endpoints, polls the saved route, and ind
 destination balance. It never quotes, claims, submits, or creates a payment credential. The default
 recovery deadline is the funder's `deadlineSeconds` and includes storage lookup. Cancellation is checked before lookup
 and after it completes; a late storage response cannot restart provider polling. Unknown IDs fail
-explicitly. Recovery confirms the balance the same way, polling until its deadline. Destination
+explicitly. Recovery confirms the balance the same way, polling until its deadline, and also
+accepts named destination transactions that delivered the operation's output. Destination
 balance reads that keep failing, or return an invalid value, after submission or during recovery
 raise `Funder.FundingRecoveryError` with the original cause.
 
@@ -810,6 +825,11 @@ delivery to an account, its balance reads wait until the client's head reaches t
 block and read at that head, so a lagging RPC node cannot hide the delivery. A head or pinned read
 that fails is retried too. Four attempts, 250 milliseconds apart, that never read the balance at or
 after that block are a `Funder.FundingError` carrying the last RPC failure.
+
+Its `status` names Relay's destination `txHashes` as `destinationTxs`, and a route created with
+`clients` also exposes `delivered`, which sums the ERC-20 `Transfer` logs of the account's token to
+its owner in one destination receipt. A failed transaction, a value that is not a 32-byte hash, and
+the native asset count as nothing delivered.
 
 Custom callbacks own what they replace:
 
