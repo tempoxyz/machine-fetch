@@ -1,6 +1,7 @@
 /**
  * Maps with bounded concurrency, isolating failures. Declined (undefined) results are dropped;
- * rejections are collected in completion order. Callers validate concurrency.
+ * rejections are collected in input order, whatever order they settle in, so a caller reading the
+ * first failure gets the same one every run. Callers validate concurrency.
  */
 export async function settleConcurrent<input, output>(
   values: readonly input[],
@@ -9,7 +10,8 @@ export async function settleConcurrent<input, output>(
 ): Promise<Readonly<{ results: output[]; failures: unknown[] }>> {
   // Stryker disable next-line ArrayDeclaration: preallocation only avoids growth; filter drops holes either way
   const settled = new Array<output | undefined>(values.length)
-  const failures: unknown[] = []
+  // Stryker disable next-line ArrayDeclaration: preallocation only avoids growth; flat drops holes either way
+  const failures = new Array<readonly [unknown]>(values.length)
   let next = 0
   await Promise.all(
     Array.from({ length: Math.min(concurrency, values.length) }, async () => {
@@ -18,12 +20,17 @@ export async function settleConcurrent<input, output>(
         try {
           settled[index] = await map(values[index] as input)
         } catch (cause) {
-          failures.push(cause)
+          // Boxed, so a rejection with undefined is still kept.
+          failures[index] = [cause]
         }
       }
     }),
   )
-  return { results: settled.filter((result) => result !== undefined), failures }
+  return {
+    results: settled.filter((result) => result !== undefined),
+    // `flat` skips the holes left by successes and unboxes each failure.
+    failures: failures.flat(),
+  }
 }
 
 /** Preserves a sole failure as an error cause, or aggregates several. */

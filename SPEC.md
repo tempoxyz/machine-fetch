@@ -408,7 +408,8 @@ with the error itself, that `match` accepts.
 through `cause` and every `AggregateError`'s `errors`, for `Funder.FundingLimitError` and
 `Funder.SourceBalanceError` refusals, and returns the one with the smallest `required`, the first
 found on a tie. Amounts in different assets are never compared: only refusals in `asset` (network
-and asset) compete, or, without it, those in the asset of the first refusal considered. Without
+and asset) compete, or, without it, those in the asset of the first refusal considered. Funders
+report route failures in route order, not completion order, so that choice is the same every run. Without
 `type`, a limit refusal wins over any balance refusal, because its route quoted and passed the
 route's own checks; with `type`, only that class is considered. It returns undefined when no
 matching refusal is found. Routes and custom funders should raise these two classes, rather
@@ -528,7 +529,9 @@ host supplied one; `undefined` means unrestricted. An access key's limit pays fo
 `approve` of the DEX and the DEX's pull of the input, so a key that covers the input only once
 passes a single-spend check and then reverts in simulation. An input is therefore offered only when
 its limit covers twice the payment amount plus `maxSlippageBps`, rounded up, converted to the
-input's decimals at parity and rounded up again. Mppx buys the whole payment amount, not the
+input's decimals at parity and rounded up again. An input in another currency, eligible only
+without `sameCurrencyOnly`, has no exchange rate to bound it, so neither reader is called for it and
+it is offered unchecked; a swap it cannot fund fails in Mppx's simulation before signing. Mppx buys the whole payment amount, not the
 shortfall, so the payer's balance of the requested token does not lower it. Limits are read
 concurrently, after the eligibility rules below and only when some input is eligible. A value that
 is neither undefined nor a non-negative bigint rejects with `Funder.FundingError`, and a rejected

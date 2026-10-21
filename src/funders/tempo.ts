@@ -265,11 +265,20 @@ async function guardedSwap(
   // Mppx buys the whole payment amount, not the shortfall, so the swap spends at most this of its
   // input, at parity in the requested token's units.
   const maxAmountOut = addSlippage(requirement.amount, swap.maxSlippageBps)
+  // An input in another currency has no exchange rate to bound it by, so it is offered unchecked:
+  // a swap it cannot fund fails in Mppx's simulation, before anything is signed.
+  const checked = swap.inputs.map((input) => input.currency === requested.currency)
   const [balances, limits] = await Promise.all([
-    Promise.all(swap.inputs.map(({ address }) => (balance ? held(address) : undefined))),
     Promise.all(
-      swap.inputs.map(({ address: token }) =>
-        spendLimit ? readLimit(spendLimit, { network, token, ...who }) : undefined,
+      swap.inputs.map(({ address }, index) =>
+        balance && checked[index] ? held(address) : undefined,
+      ),
+    ),
+    Promise.all(
+      swap.inputs.map(({ address: token }, index) =>
+        spendLimit && checked[index]
+          ? readLimit(spendLimit, { network, token, ...who })
+          : undefined,
       ),
     ),
   ])
@@ -278,7 +287,8 @@ async function guardedSwap(
   const refusals: FundingError[] = []
   for (const [index, input] of swap.inputs.entries()) {
     const token = input.address
-    // In the input's own units; its approve and the DEX's pull each count against a spending limit.
+    // At parity, in the input's own units; its approve and the DEX's pull each count against a
+    // spending limit.
     const maxAmountIn = inUnits(maxAmountOut, requested.decimals, input.decimals)
     const budget = 2n * maxAmountIn
     const owned = balances[index]

@@ -40,8 +40,9 @@ export type {
  * Without it, a `FundingLimitError` wins over any `SourceBalanceError`: its route quoted and passed
  * the route's own checks, so raising the limit to its `required` lets it run. Amounts in different
  * assets are never compared: only refusals in `asset` compete, or, without it, those in the asset of
- * the first refusal found, which for a cross-chain funder is the source asset when a route refused
- * over it. Ties go to the refusal found first; undefined means no matching refusal was found.
+ * the first refusal found. A cross-chain funder lists its routes' refusals in route order, so that is
+ * the first configured route's; pass the funder's `from` to compare source-asset refusals. Ties go to
+ * the refusal found first; undefined means no matching refusal was found.
  *
  * @example
  * ```ts

@@ -572,6 +572,19 @@ describe('balances, refusals, and deferral', () => {
     })
   })
 
+  test('offers an input in another currency unchecked, without a parity bound', async () => {
+    const balance = holding({ [ousd]: maxAmountIn, [tempoUsdc]: 0n })
+    const spendLimit = limited({ [eurc]: 0n, [ousd]: 2n * maxAmountIn, [tempoUsdc]: 0n })
+    const funder = tempoFunder({ tokens: [token(eurc, 'EUR'), token(ousd)], balance, spendLimit })
+    await expect(
+      funder.prepare(requirement, context({ sameCurrencyOnly: false })),
+    ).resolves.toStrictEqual(allowlist([eurc, ousd]))
+    const read = (reader: typeof balance | typeof spendLimit) =>
+      reader.mock.calls.map(([input]) => input.token)
+    expect(read(balance)).toEqual([pathUsd, ousd, tempoUsdc])
+    expect(read(spendLimit)).toEqual([ousd, tempoUsdc])
+  })
+
   test('keeps a sole refusal as the cause', async () => {
     const error = await rejection(
       tempoFunder({ balance: holding({ [tempoUsdc]: 7n }) }).prepare(requirement, context()),
