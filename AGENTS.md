@@ -34,7 +34,7 @@ new export.
 - Every export belongs to a PascalCase module in `src/modules/`, re-exported by a subpath entry in
   `src/entries/`: `MachineFetch`, `Payment`, `Policy`, `Funder`, `Errors`, `MppxFetch`,
   `X402Fetch`, `EvmFunder`, `EvmRoute`, `Evm`, `CrossChainFunder`, `CrossChain`,
-  `RelayProtocolRoute`, `PrivyRoute`, `MemoryStore`, `LocalStorageStore`, `FileStore`.
+  `RelayProtocolRoute`, `StargateRoute`, `PrivyRoute`, `MemoryStore`, `LocalStorageStore`, `FileStore`.
   Subpaths are flat: `machine-fetch/mppx`, not `machine-fetch/adapters/mppx`.
 - A module's main type shares its name: `Funder.Funder`, `MachineFetch.MachineFetch`.
 - Functions are `create` when they build something new and `from` when they adapt or validate an

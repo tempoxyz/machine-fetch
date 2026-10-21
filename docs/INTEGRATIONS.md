@@ -198,6 +198,30 @@ const fetchPaid = X402Fetch.from(x402, {
 
 The route rebuilds each Relay step locally and checks it against a recomputed Relay order, caps the
 gas it may spend, signs with `tempoClient`, and polls Relay until `baseClient` sees the delivery.
+
+To bridge USDC.e through Stargate as well, add its route; the funder executes whichever quote costs
+less in the source token:
+
+```ts
+import { StargateRoute } from 'machine-fetch/stargate'
+import { usdce } from 'viem/tokens'
+
+CrossChainFunder.create({
+  from: Evm.tokenAccount({ token: usdce, chainId: tempo.id, owner: account.address }),
+  to: destination,
+  routes: [
+    RelayProtocolRoute.create({ clients, balance: true }),
+    StargateRoute.create({ ...StargateRoute.tempoUsdce, clients, balance: true }),
+  ],
+  operations: durableStore,
+})
+```
+
+The Stargate route sizes the send so the receipt covers the exact output, pays LayerZero's fee in
+USDC.e through LZEndpointDollar, sends all five calls in one Tempo transaction that expires with the
+quote, saves its hash before broadcasting, and tracks delivery on LayerZero Scan. With
+`balance: true`, either route refuses a quote the Tempo account cannot cover before signing, with a
+`Funder.SourceBalanceError`.
 The funder then reads the Base USDC balance through `baseClient`. `payer` is the address the x402
 client signs with; the funder rejects a payment before any funds move when it is not the
 destination's `owner`. Each request's operation ID is also its cross-chain operation ID; pass a

@@ -20,7 +20,7 @@ import { startNodes } from './nodes.js'
 const require = createRequire(import.meta.url)
 const mintAbi = parseAbi(['function mint(address to,uint256 value)'])
 const maker = mnemonicToAccount('test test test test test test test test test test test junk')
-const artifacts = () => {
+export const artifacts = () => {
   const solc = require('solc') as { compile(input: string): string }
   const output = JSON.parse(
     solc.compile(
@@ -45,9 +45,19 @@ const artifacts = () => {
   if (output.errors?.some((error) => error.severity === 'error'))
     throw new Error('Local Solidity fixtures failed to compile')
   const contracts = output.contracts['Fixtures.sol']
-  if (!contracts?.LocalToken || !contracts.LocalLiquidity)
+  if (
+    !contracts?.LocalToken ||
+    !contracts.LocalLiquidity ||
+    !contracts.LocalFeeWrapper ||
+    !contracts.LocalStargate
+  )
     throw new Error('Missing local Solidity artifacts')
-  return { token: contracts.LocalToken, liquidity: contracts.LocalLiquidity }
+  return {
+    token: contracts.LocalToken,
+    liquidity: contracts.LocalLiquidity,
+    feeWrapper: contracts.LocalFeeWrapper,
+    stargate: contracts.LocalStargate,
+  }
 }
 
 /** Provisions real Tempo and EVM chains, tokens, liquidity, and disposable payer accounts. */
@@ -258,6 +268,7 @@ export async function localnet() {
       quoter,
       tempoUrl: nodes.tempoUrl,
       evmUrl: nodes.evmUrl,
+      artifacts: compiled,
       balance: (asset: Address, owner: Address) =>
         evmPublic.readContract({
           address: asset,

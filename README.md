@@ -169,6 +169,7 @@ Tempo swaps need no funder. For other chains, funders run only when the wallet d
 | [`EvmFunder.create`](./docs/API.md#evmfunderoptions) | Swap ERC-20 tokens before payment through trusted routes |
 | [`CrossChainFunder.create`](./docs/API.md#crosschainfundercreateoptions) | Acquire the payment token on another chain |
 | [`RelayProtocolRoute.create`](./docs/API.md#relayprotocolroutecreateoptions) | Cross-chain route through Relay Protocol, signed with Viem clients |
+| [`StargateRoute.create`](./docs/API.md#stargateroutecreate) | Cross-chain route from Tempo through Stargate's OFT, signed with Viem clients |
 | [`PrivyRoute.evm` / `PrivyRoute.crossChain`](./docs/API.md#machine-fetchroutesprivy) | Fund through Privy wallet actions |
 
 ### Cross-chain funding
@@ -266,6 +267,7 @@ node pay.js https://api.example.com/expensive
 | [Spending limits](https://github.com/tempoxyz/machine-fetch/tree/main/examples/swap-with-limits/) | Successful payment and policy rejection |
 | [Uniswap + x402](https://github.com/tempoxyz/machine-fetch/tree/main/examples/swap-x402/) | Swap USDT into USDC, then pay |
 | [Cross-chain + x402](https://github.com/tempoxyz/machine-fetch/tree/main/examples/cross-chain-swap/) | Tempo → EVM funding through a local relay |
+| [Stargate + x402](https://github.com/tempoxyz/machine-fetch/tree/main/examples/stargate-bridge/) | Tempo → EVM funding through a local Stargate OFT |
 
 Run all four locally with Docker Compose: `pnpm test:e2e`. See [setup](https://github.com/tempoxyz/machine-fetch/blob/main/examples/README.md).
 

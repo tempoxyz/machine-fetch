@@ -60,6 +60,10 @@
       "types": "./dist/entries/relay.d.ts",
       "default": "./dist/entries/relay.js"
     },
+    "./stargate": {
+      "types": "./dist/entries/stargate.d.ts",
+      "default": "./dist/entries/stargate.js"
+    },
     "./privy": {
       "types": "./dist/entries/privy.d.ts",
       "default": "./dist/entries/privy.js"
@@ -94,6 +98,7 @@
     "check:tests": "tsc -p test/tsconfig.json",
     "check:types": "tsc --noEmit",
     "example:cross-chain-swap": "pnpm test:e2e cross-chain-swap",
+    "example:stargate-bridge": "pnpm test:e2e stargate-bridge",
     "example:swap-and-pay": "pnpm test:e2e swap-and-pay",
     "example:swap-with-key-limit": "pnpm test:e2e swap-with-key-limit",
     "example:swap-with-limits": "pnpm test:e2e swap-with-limits",

@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
-import { Policy } from 'machine-fetch'
+import { Funder, Policy } from 'machine-fetch'
+import { CrossChainFunder } from 'machine-fetch/cross-chain'
+import { StargateRoute } from 'machine-fetch/stargate'
 import { type Address, createWalletClient, http } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { Actions, Addresses, Account as TempoAccount } from 'viem/tempo'
 import { run as crossChain } from '../../examples/cross-chain-swap/client.js'
+import { run as stargateBridge } from '../../examples/stargate-bridge/client.js'
 import { run as swap } from '../../examples/swap-and-pay/client.js'
 import { run as keySwap } from '../../examples/swap-with-key-limit/client.js'
 import { run as x402 } from '../../examples/swap-x402/client.js'
@@ -13,6 +16,7 @@ import { failed, printResponse, withServer } from './servers/runtime.js'
 import { tempoServer } from './servers/tempo-server.js'
 import { x402Server } from './servers/x402-server.js'
 import { runLocal } from './setup.js'
+import { localEndpointId, localStargate, localStargateFee } from './stargate.js'
 import { verifyAtomicSwap } from './verify.js'
 
 await runLocal(async (local) => {
@@ -176,6 +180,110 @@ await runLocal(async (local) => {
       )
       assert(before - (await tempoBalance()) >= 100_000n)
       assert.equal(await local.balance(local.usdc, local.maker.address), inventory - 100_000n)
+    },
+    async 'stargate-bridge'() {
+      const bridge = await localStargate(local)
+      const pathUsd = Addresses.pathUsd as Address
+      const accounts = (owner: Address) => ({
+        from: {
+          chainId: local.tempoChain.id,
+          network: `eip155:${local.tempoChain.id}` as const,
+          asset: pathUsd,
+          owner,
+          currency: 'USD',
+          decimals: 6,
+        },
+        to: {
+          chainId: local.evmChain.id,
+          network: `eip155:${local.evmChain.id}` as const,
+          asset: local.usdc,
+          owner,
+          currency: 'USD',
+          decimals: 6,
+        },
+      })
+      const stargate = (client: typeof local.tempoPayer) => ({
+        oft: bridge.oft,
+        token: pathUsd,
+        feeWrapper: bridge.feeWrapper,
+        endpointIds: { [local.evmChain.id]: localEndpointId },
+        destinationTokens: { [local.evmChain.id]: local.usdc },
+        scanUrl: bridge.scanUrl,
+        clients: { [local.tempoChain.id]: client, [local.evmChain.id]: local.evmPublic },
+      })
+      try {
+        // A wallet short of the send and its fee is refused before anything is signed.
+        const poorAccount = privateKeyToAccount(generatePrivateKey())
+        const poor = createWalletClient({
+          account: poorAccount,
+          chain: local.tempoChain,
+          pollingInterval: 50,
+          transport: http(local.tempoUrl),
+        })
+        await Actions.token.transferSync(local.tempoPayer, {
+          token: Addresses.pathUsd,
+          to: poorAccount.address,
+          amount: 50_000n,
+          feeToken: Addresses.pathUsd,
+        })
+        const refused = await Promise.resolve(
+          CrossChainFunder.create({
+            ...accounts(poorAccount.address),
+            ...fundingState(),
+            routes: [StargateRoute.create({ ...stargate(poor), balance: true })],
+          }).prepare(
+            {
+              protocol: 'x402',
+              method: 'exact',
+              intent: 'charge',
+              network: `eip155:${local.evmChain.id}`,
+              asset: local.usdc,
+              amount: 100_000n,
+            },
+            {
+              operationId: 'poor',
+              payer: poorAccount.address,
+              signal: new AbortController().signal,
+              policy: { sameCurrencyOnly: true, maxSlippageBps: 50, deadlineSeconds: 60 },
+            },
+          ),
+        ).then(
+          () => assert.fail('an uncovered send must be refused'),
+          (error: unknown) => error,
+        )
+        assert(refused instanceof Funder.NoRouteError)
+        const short = Funder.cheapestRefusal(refused, Funder.SourceBalanceError)
+        assert.equal(short?.held, 50_000n)
+        assert(short && short.required > 100_000n)
+        assert.equal(await tempoBalance(Addresses.pathUsd, poorAccount.address), 50_000n)
+        assert.deepEqual(bridge.sends(), [])
+        console.log('Verified an uncovered Stargate send is refused before signing.')
+
+        const before = await tempoBalance()
+        const inventory = await local.balance(local.usdc, local.maker.address)
+        const state = fundingState()
+        await payEvm((url) =>
+          stargateBridge(
+            local.payer,
+            { ...accounts(local.payer.address), ...state },
+            stargate(local.tempoPayer),
+            url,
+          ),
+        )
+        // The send covered the exact 100_000 after the OFT's 1 bps, plus the messaging fee.
+        const [sent] = bridge.sends()
+        assert.equal(bridge.sends().length, 1)
+        const sentAmount = await bridge.held()
+        assert(sentAmount >= 100_010n && sentAmount <= 100_011n)
+        const debited = before - (await tempoBalance())
+        assert(debited > sentAmount + localStargateFee.native)
+        assert.equal(await local.balance(local.usdc, local.maker.address), inventory - 100_000n)
+        const [operation] = await state.operations.list()
+        assert.equal(operation?.reference?.toLowerCase(), sent)
+        console.log('Verified the Stargate send was saved before broadcasting and delivered.')
+      } finally {
+        await bridge.close()
+      }
     },
   }
   async function payTempo(run: typeof swap, reject = false) {
