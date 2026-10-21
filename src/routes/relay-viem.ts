@@ -164,12 +164,14 @@ export type RelayDepositories = ReadonlyMap<number, Address>
 /** Validates pinned depositories by chain ID and returns them as a map. */
 export function depositoriesOf(depositories: unknown): RelayDepositories {
   if (depositories === undefined) return new Map()
-  if (!isRecord(depositories))
+  // Only a plain object's own keys are pins; a Map or class instance would silently pin nothing.
+  const prototype = isRecord(depositories) ? Object.getPrototypeOf(depositories) : undefined
+  if (prototype !== Object.prototype && prototype !== null)
     throw new InvalidConfigurationError(
       'Relay Protocol depositories must map chain IDs to addresses',
     )
   const pinned = new Map<number, Address>()
-  for (const [key, address] of Object.entries(depositories)) {
+  for (const [key, address] of Object.entries(depositories as Record<string, unknown>)) {
     const chainId = Number(key)
     if (
       !/^[1-9]\d*$/.test(key) ||

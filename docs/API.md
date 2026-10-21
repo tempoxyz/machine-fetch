@@ -218,7 +218,7 @@ class NoRouteError extends Funder.FundingError {
 
 #### `class Funder.SourceBalanceError`
 
-The funding account holds less of the source asset than a route's quote would debit, so the route refused it before signing a transaction that would revert. `required` is the debit before gas; `held` is the balance read.
+The funding account holds less of the source asset than a route's quote would debit, so the route refused it before signing a transaction that would revert. `required` is the debit the route checked, which includes gas only where the route pays gas in the same asset; `held` is the balance read.
 
 ```ts
 class SourceBalanceError extends Funder.InsufficientFundsError {
@@ -1767,19 +1767,22 @@ type Options = Readonly<{
     /** Request a strict single-use deposit address; unsupported origins reject the quote. */
     useDepositAddress?: boolean | undefined;
     /**
-     * Relay depository addresses the application trusts, by chain ID. A chain listed here is used
-     * only while Relay's `/chains` registry names the same depository for it, so a changed or
-     * tampered registry cannot redirect an approval or a deposit; an order paying any other
-     * depository is refused too. Unlisted chains use the registry's depository. Applies to contract
-     * deposits; deposit-address quotes read no registry.
+     * Relay depository addresses the application trusts, by chain ID, as a plain object. A chain
+     * listed here is used only while Relay's `/chains` registry names the same depository for it, so
+     * a changed or tampered registry cannot redirect an approval or a deposit. `quote` checks the
+     * pins before any callback runs, so they hold with custom `guarantees` and `submit`; the default
+     * `guarantees` also refuses an order paying any other depository. Unlisted chains use the
+     * registry's depository. Applies to contract deposits; deposit-address quotes read no registry.
      * @default {}
      */
     depositories?: Readonly<Record<number, Address>> | undefined;
     /**
      * Reads the funding account's balance of the source asset before a quote is returned, and
      * refuses the quote with `Funder.SourceBalanceError` when it holds less than the quoted input,
-     * rather than sign a deposit that reverts. `true` reads it through the source chain's client
-     * in `clients`; a function reads it itself, in atomic units. Gas is not included.
+     * before gas is estimated, or less than `maxAmountIn` plus the fees `guarantees` charges in the
+     * source asset, such as Tempo gas paid in the source token, rather than sign a deposit that
+     * reverts. `true` reads it through the source chain's client in `clients`; a function, called
+     * with these options as `this`, reads it itself, in atomic units.
      * @default false
      */
     balance?: boolean | ((account: Evm.TokenAccount) => bigint | Promise<bigint>) | undefined;

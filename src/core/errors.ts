@@ -211,8 +211,9 @@ export class FundingLimitError extends FundingError {
 
 /**
  * The funding account holds less of the source asset than a route's quote would debit, so the
- * route refused it before signing a transaction that would revert. `required` is the debit before
- * gas; `held` is the balance read.
+ * route refused it before signing a transaction that would revert. `required` is the debit the
+ * route checked, which includes gas only where the route pays gas in the same asset; `held` is the
+ * balance read.
  */
 export class SourceBalanceError extends InsufficientFundsError {
   override readonly name: string = 'Funder.SourceBalanceError'
