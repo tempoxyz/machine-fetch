@@ -113,6 +113,7 @@ type CrossChainRoute<quote extends CrossChainQuote = CrossChainQuote> = Readonly
     submit(input: Readonly<{
         quote: quote;
         request: CrossChainRequest;
+        saveReference?: ((reference: string) => Promise<void>) | undefined;
     }>): {
         reference: string;
     } | Promise<{

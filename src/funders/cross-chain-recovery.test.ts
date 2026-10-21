@@ -775,6 +775,44 @@ describe('explicit recovery', () => {
   })
 })
 
+describe('a reference saved before broadcasting', () => {
+  test('lets a later process find a submission that crashed before returning', async () => {
+    const f = setup()
+    const broadcast = vi.fn()
+    const crashing = crossChainFunder({
+      ...f.options,
+      routes: [
+        {
+          ...f.route,
+          // Signs, saves the signed hash, broadcasts, then dies before returning it.
+          submit: async ({ saveReference }) => {
+            await saveReference?.('0xsigned')
+            broadcast()
+            return new Promise<never>(() => undefined)
+          },
+        },
+      ],
+    })
+    void crashing.prepare(
+      requirement,
+      context({ policy: resolvePolicy({ ...policy, deadlineSeconds: 1 }) }),
+    )
+    await vi.waitFor(() => expect(broadcast).toHaveBeenCalledOnce())
+    expect(f.entries.get('operation')?.reference).toBe('0xsigned')
+
+    const seen = vi.fn((operation: CrossChainOperation) => {
+      f.setBalance(100n)
+      return { status: 'completed' as const, reference: operation.reference }
+    })
+    const recovered = crossChainFunder({ ...f.options, routes: [{ ...f.route, status: seen }] })
+    await expect(recovered.recover('operation')).resolves.toStrictEqual(
+      receipt({ reference: '0xsigned' }),
+    )
+    expect(seen.mock.calls[0]?.[0].reference).toBe('0xsigned')
+    expect(f.submit).not.toHaveBeenCalled()
+  })
+})
+
 describe('recovery failures', () => {
   test.each(['recover', 'prepare'] as const)(
     '%s preserves the operation ID and reference on balance errors',

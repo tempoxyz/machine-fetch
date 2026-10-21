@@ -135,6 +135,92 @@ describe('settleOperation', () => {
     expect(Object.isFrozen(input.request)).toBe(true)
   })
 
+  describe('a reference saved before broadcasting', () => {
+    type Input = Readonly<{ saveReference?: ((reference: string) => Promise<void>) | undefined }>
+    const saving = (route: ReturnType<typeof harness>['route'], work: (input: Input) => unknown) =>
+      route.submit.mockImplementation((input) => work(input as Input))
+
+    test('is persisted once, before the route returns it', async () => {
+      const { route, store, settle } = harness()
+      saving(route, async (input) => {
+        await input.saveReference?.('signed')
+        expect(store.setReference).toHaveBeenCalledWith(id, 'signed')
+        await input.saveReference?.('signed')
+        return { reference: 'signed' }
+      })
+      await expect(settle({ submit: true })).resolves.toStrictEqual({ reference: 'signed' })
+      expect(store.setReference).toHaveBeenCalledOnce()
+      expect(route.status.mock.calls[0]?.[0].reference).toBe('signed')
+    })
+
+    test('survives a submission that fails after saving it', async () => {
+      const { route, settle } = harness()
+      const cause = new Error('process died while broadcasting')
+      saving(route, async (input) => {
+        await input.saveReference?.('signed')
+        throw cause
+      })
+      await rejectsExactly(
+        settle({ submit: true }),
+        new FundingRecoveryError(id, { cause, reference: 'signed' }),
+      )
+      expect(route.status).not.toHaveBeenCalled()
+    })
+
+    test.each<{ name: string; save: readonly unknown[]; returned: string; error: string }>([
+      {
+        name: 'a different reference than the one saved',
+        save: ['signed'],
+        returned: 'other',
+        error: 'Cross-chain submission returned a reference other than the one it saved',
+      },
+      {
+        name: 'a second, different saved reference',
+        save: ['signed', 'other'],
+        returned: 'signed',
+        error: 'Cross-chain submission already saved a different reference',
+      },
+    ])('requires reconciliation after $name', async ({ save, returned, error }) => {
+      const { route, store, settle } = harness()
+      saving(route, async (input) => {
+        for (const reference of save) await input.saveReference?.(reference as string)
+        return { reference: returned }
+      })
+      await rejectsExactly(
+        settle({ submit: true }),
+        new FundingRecoveryError(id, { cause: new FundingError(error), reference: 'signed' }),
+      )
+      expect(store.setReference).toHaveBeenCalledOnce()
+    })
+
+    test.each(['', ' ', 1, undefined])('rejects saving %j without writing', async (reference) => {
+      const { route, store, settle } = harness()
+      const refused = vi.fn()
+      saving(route, async (input) => {
+        await input.saveReference?.(reference as string).catch(refused)
+        return { reference: 'transfer' }
+      })
+      await expect(settle({ submit: true })).resolves.toStrictEqual({ reference: 'transfer' })
+      expect(refused).toHaveBeenCalledWith(
+        new FundingError('Cross-chain submission reference must be a non-empty string'),
+      )
+      expect(store.setReference).toHaveBeenCalledOnce()
+      expect(store.setReference).toHaveBeenCalledWith(id, 'transfer')
+    })
+
+    test('rejects to the route when the store cannot save it', async () => {
+      const { route, store, settle } = harness()
+      const cause = new Error('storage down')
+      store.setReference.mockRejectedValueOnce(cause)
+      saving(route, async (input) => {
+        await input.saveReference?.('signed')
+        return { reference: 'signed' }
+      })
+      // Nothing was saved, so the reference is unknown and the operation needs reconciliation.
+      await rejectsExactly(settle({ submit: true }), new FundingRecoveryError(id, { cause }))
+    })
+  })
+
   test.each(unsubmittable)(
     'releases $name before submission and rethrows why',
     async ({ options, reason }) => {

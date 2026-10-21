@@ -679,6 +679,17 @@ the returned provider reference even if cancellation arrived during submission. 
 existing operation is reconciled before checking balance or requesting quotes. A lost claim never
 authorizes another submission.
 
+A crash between broadcast and the saved reference would otherwise leave `status` only the
+operation ID and quote. So `submit` also receives `saveReference(reference)`: a route that knows
+its reference before broadcasting, such as a signed transaction's hash, awaits it first, and the
+operation keeps that reference however the process ends. It rejects an empty reference with
+`Funder.FundingError` and writes nothing. Saving the same reference again writes nothing; a
+different one rejects with `Funder.FundingError`, as does returning a reference other than the one
+saved, and either raises `Funder.FundingRecoveryError` carrying the saved reference. A failed write
+rejects, and the route must not broadcast. An operation with a saved reference cannot be released,
+so `status` must also resolve a reference that was never broadcast, for example as `refunded` once
+it can no longer land.
+
 Cancellation before funding work starts is a plain failure. Once it starts, expiry and cancellation
 raise `Funder.FundingRecoveryError`, because another worker sharing the operation ID may claim and submit
 it at any time. If the quote expires or the request is cancelled after this call's claim but
