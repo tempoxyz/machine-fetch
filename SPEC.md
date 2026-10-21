@@ -500,6 +500,20 @@ trusted metadata. Any other Tempo payment is declined, so a currency `maxPayment
   payment token and its inputs.
 - `false`: never swap. Known tokens still resolve trusted metadata.
 
+The object form also takes `spendLimit`, a function or `Errors.InvalidConfigurationError` at
+creation. It reads how much of each eligible input the signer may still spend, such as an access
+key's remaining limit, given the payment's `network`, the input `token`, and the `payer` when the
+host supplied one; `undefined` means unrestricted. An access key's limit pays for both the swap's
+`approve` of the DEX and the DEX's pull of the input, so a key that covers the input only once
+passes a single-spend check and then reverts in simulation. An input is therefore offered only when
+its limit covers twice the payment amount plus `maxSlippageBps`, rounded up. Limits are read
+concurrently, after the eligibility rules below and only when some input is eligible. A value that
+is neither undefined nor a non-negative bigint rejects with `Funder.FundingError`, and a rejected
+read rejects the payment before signing. The context then sets `fallback: false`, so Mppx 0.13.6
+and later swap only from the inputs offered; earlier versions ignore it and may still try pathUSD
+or USDC after them. When no input qualifies, auto-swap is disabled for the payment. Fees the signer
+pays in an input token count against its limit too and are not included.
+
 Mppx (0.12 and 0.13) appends pathUSD and USDC to every auto-swap list, so configured tokens set
 priority. They do not form an allowlist.
 

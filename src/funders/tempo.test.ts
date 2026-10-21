@@ -1,7 +1,7 @@
 import { type Address, getAddress } from 'viem'
 import { defineToken, type Token } from 'viem/tokens'
-import { describe, expect, expectTypeOf, test } from 'vitest'
-import { InvalidConfigurationError } from '../core/errors.js'
+import { describe, expect, expectTypeOf, test, vi } from 'vitest'
+import { FundingError, InvalidConfigurationError } from '../core/errors.js'
 import type { FundContext, Funder, PaymentPreparation } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
 import type { ResolvedPaymentPolicy } from '../interfaces/policy.js'
@@ -54,7 +54,8 @@ describe('tempoFunder', () => {
     const funder = tempoFunder()
     expectTypeOf(funder).toEqualTypeOf<Funder<TempoContext>>()
     expectTypeOf<TempoContext['autoSwap']>().toEqualTypeOf<
-      false | Readonly<{ tokenIn: readonly Address[]; slippage: number }>
+      | false
+      | Readonly<{ tokenIn: readonly Address[]; slippage: number; fallback?: false | undefined }>
     >()
     expect(funder.name).toBe('tempo')
     expect(funder.enforcesFundingSpend).toBe(true)
@@ -314,5 +315,124 @@ describe('tempoFunder', () => {
     expect(
       funder.resolve?.({ ...requirement, network: `eip155:${chainId}`, asset: ousd }),
     ).toMatchObject({ currency: 'USD', decimals: 6 })
+  })
+})
+
+describe('access key spending limits', () => {
+  // 100 at the default 100 bps slippage is at most 101 per spend, so a swap needs 202.
+  const swapBudget = 202n
+  const limited = (limits: Readonly<Record<string, bigint | undefined>>) =>
+    vi.fn(({ token }: { token: Address }) => limits[token])
+  const allowlist = (tokenIn: readonly Address[], slippage = 1) => ({
+    context: { autoSwap: { tokenIn, slippage, fallback: false } },
+  })
+
+  test.each<{ name: string; limits: Record<string, bigint | undefined>; tokenIn: Address[] }>([
+    {
+      name: 'every input whose limit covers the approve and the pull',
+      limits: { [ousd]: swapBudget, [tempoUsdc]: swapBudget + 1n },
+      tokenIn: [ousd, tempoUsdc],
+    },
+    {
+      name: 'an unrestricted input',
+      limits: { [ousd]: undefined, [tempoUsdc]: 0n },
+      tokenIn: [ousd],
+    },
+    {
+      name: 'only inputs whose limit covers the swap twice',
+      limits: { [ousd]: swapBudget - 1n, [tempoUsdc]: swapBudget },
+      tokenIn: [tempoUsdc],
+    },
+  ])('offers $name, as an allowlist', async ({ limits, tokenIn }) => {
+    const spendLimit = limited(limits)
+    const prepared = await tempoFunder({ tokens: [token(ousd)], spendLimit }).prepare(
+      requirement,
+      context(),
+    )
+    expect(prepared).toStrictEqual(allowlist(tokenIn))
+    expect(isTempoContext(prepared?.context)).toBe(true)
+    expect(Object.isFrozen(prepared?.context?.autoSwap)).toBe(true)
+    expect(spendLimit.mock.calls.map(([input]) => input)).toStrictEqual([
+      { network: requirement.network, token: ousd },
+      { network: requirement.network, token: tempoUsdc },
+    ])
+  })
+
+  test('budgets the slippage-bounded input, rounded up', async () => {
+    const payment = { ...requirement, amount: 1_000_001n }
+    // 1_000_001 at 50 bps is 1_005_001.005, which rounds up to 1_005_002 per spend.
+    const spendLimit = limited({ [tempoUsdc]: 2_010_003n })
+    const funder = tempoFunder({ spendLimit })
+    await expect(funder.prepare(payment, context({ maxSlippageBps: 50 }))).resolves.toStrictEqual(
+      autoSwapDisabled,
+    )
+    spendLimit.mockReturnValue(2_010_004n)
+    await expect(funder.prepare(payment, context({ maxSlippageBps: 50 }))).resolves.toStrictEqual(
+      allowlist([tempoUsdc], 0.5),
+    )
+  })
+
+  test('passes the payer to the reader', async () => {
+    const payer = '0x00000000000000000000000000000000000000aa'
+    const spendLimit = limited({})
+    await tempoFunder({ spendLimit }).prepare(requirement, { ...context(), payer })
+    expect(spendLimit).toHaveBeenCalledWith({
+      network: requirement.network,
+      token: tempoUsdc,
+      payer,
+    })
+  })
+
+  test('disables auto-swap when no input qualifies', async () => {
+    const spendLimit = limited({ [ousd]: 201n, [tempoUsdc]: 0n })
+    await expect(
+      tempoFunder({ tokens: [token(ousd)], spendLimit }).prepare(requirement, context()),
+    ).resolves.toBe(autoSwapDisabled)
+  })
+
+  test('reads no limits when nothing could be swapped', () => {
+    const spendLimit = limited({})
+    const euro = { ...requirement, asset: eurOutput }
+    const eurFunder = tempoFunder({ tokens: [token(eurOutput, 'EUR')], spendLimit })
+    // Under sameCurrencyOnly, Mppx's USD defaults could still be appended to a EUR swap.
+    expect(eurFunder.prepare(euro, context())).toBe(autoSwapDisabled)
+    const lone = tempoFunder({ tokens: [token(eurOutput, 'EUR')], spendLimit })
+    expect(lone.prepare(euro, context({ sameCurrencyOnly: false }))).not.toBe(autoSwapDisabled)
+    spendLimit.mockClear()
+    const onlyEur = { ...euro, network: 'eip155:1' }
+    const elsewhere = tempoFunder({ tokens: [token(eurOutput, 'EUR', 1)], spendLimit })
+    expect(elsewhere.prepare(onlyEur, context({ sameCurrencyOnly: false }))).toBe(autoSwapDisabled)
+    expect(spendLimit).not.toHaveBeenCalled()
+  })
+
+  test.each([-1n, 1, '202', null])('rejects a limit of %s', async (limit) => {
+    const spendLimit = vi.fn(() => limit as never)
+    await expect(tempoFunder({ spendLimit }).prepare(requirement, context())).rejects.toStrictEqual(
+      new FundingError('Tempo auto-swap spendLimit must return a non-negative bigint or undefined'),
+    )
+  })
+
+  test('rejects when the limit cannot be read', async () => {
+    const cause = new Error('RPC down')
+    const spendLimit = vi.fn(() => Promise.reject(cause))
+    await expect(tempoFunder({ spendLimit }).prepare(requirement, context())).rejects.toBe(cause)
+  })
+
+  test('never returns context after cancellation during the read', async () => {
+    const controller = new AbortController()
+    const reason = new Error('cancelled')
+    const spendLimit = vi.fn(() => {
+      controller.abort(reason)
+      return undefined
+    })
+    await expect(
+      tempoFunder({ spendLimit }).prepare(requirement, { ...context(), signal: controller.signal }),
+    ).rejects.toBe(reason)
+  })
+
+  test.each([null, 'limit', {}])('rejects a spendLimit of %o', (spendLimit) => {
+    expect(() => tempoFunder({ spendLimit: spendLimit as never })).toThrow(
+      new InvalidConfigurationError('autoSwap spendLimit must be a function'),
+    )
   })
 })

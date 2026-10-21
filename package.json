@@ -95,6 +95,7 @@
     "check:types": "tsc --noEmit",
     "example:cross-chain-swap": "pnpm test:e2e cross-chain-swap",
     "example:swap-and-pay": "pnpm test:e2e swap-and-pay",
+    "example:swap-with-key-limit": "pnpm test:e2e swap-with-key-limit",
     "example:swap-with-limits": "pnpm test:e2e swap-with-limits",
     "example:swap-x402": "pnpm test:e2e swap-x402",
     "format": "biome check --write .",
