@@ -254,6 +254,24 @@ describe('errors', () => {
     expect(error.hint).toBe('Reconcile `error.operationId` before retrying.')
   })
 
+  test('FundingLimitError names the setting that bounds it', () => {
+    const policy = new FundingLimitError({ ...usdc, required: 7n, limit: 5n })
+    expect(policy.setting).toBe('maxFundingSpend')
+    expect(policy.hint).toBe(limitHint)
+    const explicit = new FundingLimitError({ ...usdc, required: 7n, limit: 5n, setting: undefined })
+    expect(explicit.setting).toBe('maxFundingSpend')
+    const key = new FundingLimitError({ ...usdc, required: 7n, limit: 5n, setting: 'spendLimit' })
+    expect(key.setting).toBe('spendLimit')
+    expect(key.hint).toBe(
+      "Raise the signer's spending limit for `error.asset` to at least `error.required`, or hold the payment token.",
+    )
+    const hinted = new FundingLimitError(
+      { ...usdc, required: 7n, limit: 5n, setting: 'spendLimit' },
+      { hint: 'Raise the key limit.' },
+    )
+    expect(hinted.hint).toBe('Raise the key limit.')
+  })
+
   test('InsufficientFundsError takes a hint', () => {
     expect(new InsufficientFundsError('short', { hint: 'Add USDC.' }).hint).toBe('Add USDC.')
   })

@@ -8,6 +8,7 @@ import { type FundingRefusal, cheapestRefusal as leastRefusal } from '../core/er
 export type {
   FundingErrorType,
   FundingLimitErrorType,
+  FundingLimitSetting as LimitSetting,
   FundingRecoveryErrorType,
   FundingRefusal as Refusal,
   InsufficientFundsErrorType,

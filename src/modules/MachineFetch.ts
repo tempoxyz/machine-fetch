@@ -12,8 +12,10 @@ import type * as Errors from './Errors.js'
 export type { DisposedErrorType } from '../core/errors.js'
 export { DisposedError } from '../core/errors.js'
 export type {
+  DeferSwap as AutoSwapDefer,
   SpendLimit as AutoSwapSpendLimit,
   TempoAutoSwap as AutoSwap,
+  TokenBalance as AutoSwapBalance,
 } from '../funders/tempo.js'
 export type {
   FundingCompleteEvent,

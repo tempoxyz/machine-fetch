@@ -70,6 +70,11 @@ namespace create {
 }
 
 // @public
+type DeferSwap = (requirement: PaymentRequirement, context: Readonly<{
+    payer?: string | undefined;
+}>) => boolean | Promise<boolean>;
+
+// @public
 class DisposedError extends MachineFetchError {
     constructor(shortMessage: string, options?: MachineFetchErrorOptions);
     // (undocumented)
@@ -129,6 +134,7 @@ declare namespace Funder {
     export {
         FundingErrorType,
         FundingLimitErrorType,
+        FundingLimitSetting as LimitSetting,
         FundingRecoveryErrorType,
         FundingRefusal as Refusal,
         InsufficientFundsErrorType,
@@ -184,6 +190,7 @@ type FundingErrorType = FundingError & {
 class FundingLimitError extends FundingError {
     constructor(amounts: RefusalAmounts & Readonly<{
         limit: bigint;
+        setting?: FundingLimitSetting | undefined;
     }>, options?: MachineFetchErrorOptions & Readonly<{
         message?: string | undefined;
         hint?: string | undefined;
@@ -197,12 +204,16 @@ class FundingLimitError extends FundingError {
     readonly network: string;
     // (undocumented)
     readonly required: bigint;
+    readonly setting: FundingLimitSetting;
 }
 
 // @public
 type FundingLimitErrorType = FundingLimitError & {
     name: 'Funder.FundingLimitError';
 };
+
+// @public
+type FundingLimitSetting = 'maxFundingSpend' | 'spendLimit';
 
 // @public
 type FundingPolicy = Readonly<{
@@ -294,8 +305,10 @@ declare namespace MachineFetch {
     export {
         DisposedErrorType,
         DisposedError,
+        DeferSwap as AutoSwapDefer,
         SpendLimit as AutoSwapSpendLimit,
         TempoAutoSwap as AutoSwap,
+        TokenBalance as AutoSwapBalance,
         FundingCompleteEvent,
         MachineFetch_2 as MachineFetch,
         MachineFetchRequestInit as RequestInit,
@@ -534,7 +547,16 @@ type SpendLimit = (input: Readonly<{
 type TempoAutoSwap = boolean | Readonly<{
     tokens?: readonly Token[] | undefined;
     spendLimit?: SpendLimit | undefined;
+    balance?: TokenBalance | undefined;
+    defer?: DeferSwap | undefined;
 }>;
+
+// @public
+type TokenBalance = (input: Readonly<{
+    network: string;
+    token: Address;
+    payer?: string | undefined;
+}>) => bigint | Promise<bigint>;
 
 // (No @packageDocumentation comment for this package)
 
