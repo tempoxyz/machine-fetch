@@ -1,4 +1,5 @@
 import {
+  type Account,
   type Address,
   type Chain,
   encodeFunctionData,
@@ -16,12 +17,12 @@ import {
   getBlockNumber,
   getTransactionReceipt,
   prepareTransactionRequest,
-  readContract,
   sendTransaction,
   waitForTransactionReceipt,
 } from 'viem/actions'
 import { tempo } from 'viem/chains'
 import { FundingError, InvalidConfigurationError } from '../core/errors.js'
+import { readWithoutSender } from '../core/read.js'
 import { nowSeconds, sleep, untilDeadline } from '../core/time.js'
 import { isEvmAddress, isRecord } from '../core/validate.js'
 import type {
@@ -439,7 +440,7 @@ export async function viemGuarantees(
 ): Promise<RelayProtocolLimits> {
   const { calls, deadline } = await relayCalls(viem, quote, request)
   const client = clientFor(viem.clients, request.from.chainId)
-  const account = request.from.owner
+  const account = estimatingAccount(client, request.from.owner)
   const tempoChain = isTempo(client)
   let gas = 0n
   if (tempoChain && calls.some((call) => call.gas === undefined))
@@ -640,6 +641,31 @@ export async function viemDelivered(
     .reduce((total, log) => total + log.args.value, 0n)
 }
 
+/** `account`'s balance of its token, read without a sender (see {@link readWithoutSender}). */
+async function tokenBalance(
+  client: EvmClient,
+  account: EvmTokenAccount,
+  blockNumber: bigint | undefined,
+): Promise<bigint> {
+  return (await readWithoutSender(client, {
+    address: account.asset,
+    abi: erc20Abi,
+    functionName: 'balanceOf',
+    args: [account.owner],
+    blockNumber,
+  })) as bigint
+}
+
+/**
+ * The account to estimate a source transaction as: the client's own when it signs for `owner`, so
+ * the estimate covers what that account's transactions carry, such as the authorization an
+ * unpublished access key attaches to its first transaction; otherwise `owner`'s address.
+ */
+export function estimatingAccount(client: EvmClient, owner: Address): Account | Address {
+  const signer = client.account
+  return signer !== undefined && same(signer.address, owner) ? signer : owner
+}
+
 /**
  * Reads an account's token balance on its chain, or its native balance for the zero address. After
  * a delivery to the account, the read waits until the RPC reaches the delivery block and reads at
@@ -653,13 +679,7 @@ export async function viemBalance(
   const read = (blockNumber: bigint | undefined): Promise<bigint> =>
     same(account.asset, zeroAddress)
       ? getBalance(client, { address: account.owner, blockNumber } as never)
-      : (readContract(client, {
-          address: account.asset,
-          abi: erc20Abi,
-          functionName: 'balanceOf',
-          args: [account.owner],
-          blockNumber,
-        } as never) as Promise<bigint>)
+      : tokenBalance(client, account, blockNumber)
   const delivered = viem.settled.get(accountKey(account))
   if (delivered === undefined) return read(undefined)
   let failure: unknown

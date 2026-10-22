@@ -91,11 +91,13 @@ function setup(
   const log: string[] = []
   const raw: Hex[] = []
   const quoted: bigint[] = []
+  const reads: Record<string, unknown>[] = []
   const transport = custom({
     async request({ method, params }: { method: string; params: unknown }) {
       const [first] = (params ?? []) as [Record<string, unknown> | string | undefined]
       log.push(method)
       if (method === 'eth_call') {
+        reads.push(first as Record<string, unknown>)
         const { data } = first as { to: Address; data: Hex }
         const call = decodeFunctionData({ abi: [...stargateAbi, ...erc20Abi], data })
         if (call.functionName === 'quoteOFT') {
@@ -165,7 +167,7 @@ function setup(
     },
     ...routeOptions,
   })
-  return { route, source, destination, oftState, log, raw, quoted, scans, fetch }
+  return { route, source, destination, oftState, log, raw, quoted, reads, scans, fetch }
 }
 
 /** Quotes, then submits that quote, saving references into `saved`. */
@@ -335,6 +337,14 @@ describe('tempoUsdce', () => {
 })
 
 describe('quote', () => {
+  test('reads its quotes without the signing account as sender', async () => {
+    // An unpublished access key fails an eth_call it sends with KeyNotFound.
+    const f = setup()
+    await f.route.quote(request())
+    expect(f.reads.length).toBeGreaterThan(0)
+    for (const read of f.reads) expect(read).not.toHaveProperty('from')
+  })
+
   test('sizes the send to cover the exact output and bounds every debit in the source token', async () => {
     const f = setup()
     const quote = await f.route.quote(request())
@@ -760,12 +770,15 @@ describe('submit', () => {
   })
 
   test('refuses a prepared transaction without a fee cap', async () => {
+    const quote = await setup().route.quote(request())
+    // A fresh client, which has not prepared a fee-capped transaction for this chain, so viem
+    // prepares the legacy one the chain now asks for, and the fee check refuses it.
     const f = setup()
-    const quote = await f.route.quote(request())
     f.source.state.legacy = true
     await expect(
       f.route.submit({ quote, request: request(), saveReference: async () => undefined }),
     ).rejects.toStrictEqual(error('Stargate gas exceeds the quoted fee'))
+    expect(f.source.calls.some(({ method }) => method === 'eth_sendRawTransaction')).toBe(false)
   })
 
   test('refuses to sign an expired quote', async () => {

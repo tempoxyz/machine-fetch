@@ -1,6 +1,5 @@
 import fc from 'fast-check'
-import { type Address, erc20Abi, getAddress } from 'viem'
-import { readContract } from 'viem/actions'
+import { type Address, encodeFunctionData, encodeFunctionResult, erc20Abi, getAddress } from 'viem'
 import { defineToken, type Token } from 'viem/tokens'
 import { describe, expect, test, vi } from 'vitest'
 import {
@@ -117,8 +116,6 @@ const shortfall =
 function invalidConfiguration(message: string): InvalidConfigurationError {
   return new InvalidConfigurationError(message)
 }
-
-vi.mock('viem/actions', () => ({ readContract: vi.fn() }))
 
 test('passes the request signal to EVM execution', async () => {
   const controller = new AbortController()
@@ -1157,9 +1154,11 @@ describe('evmFunder', () => {
     )
   })
 
-  test('uses an explicit account and Viem balanceOf by default', async () => {
-    vi.mocked(readContract).mockResolvedValueOnce(100n)
-    const viemClient = { account: undefined } as unknown as EvmClient
+  test('uses an explicit account and reads balanceOf without a sender by default', async () => {
+    const request = vi.fn(async () =>
+      encodeFunctionResult({ abi: erc20Abi, functionName: 'balanceOf', result: 100n }),
+    )
+    const viemClient = { account: undefined, request } as unknown as EvmClient
     const source = evmFunder({
       account,
       outputs: [target],
@@ -1171,11 +1170,16 @@ describe('evmFunder', () => {
     await expect(source.prepare(requirement, context)).resolves.toMatchObject({
       funding: { status: 'available' },
     })
-    expect(readContract).toHaveBeenCalledExactlyOnceWith(viemClient, {
-      abi: erc20Abi,
-      address: targetAddress,
-      functionName: 'balanceOf',
-      args: [account],
+    // A bare eth_call: an unpublished access key fails a call it sends with KeyNotFound.
+    expect(request).toHaveBeenCalledExactlyOnceWith({
+      method: 'eth_call',
+      params: [
+        {
+          to: targetAddress,
+          data: encodeFunctionData({ abi: erc20Abi, functionName: 'balanceOf', args: [account] }),
+        },
+        'latest',
+      ],
     })
   })
 
