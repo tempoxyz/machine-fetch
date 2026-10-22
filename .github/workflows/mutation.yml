@@ -27,10 +27,15 @@ jobs:
             mutate: "src/core/**/*.ts,!src/**/*.test.ts"
           - shard: funders
             mutate: "src/funders/**/*.ts,!src/**/*.test.ts"
-          - shard: adapters, routes, and stores
-            mutate: "src/**/*.ts,!src/core/**,!src/funders/**,!src/interfaces/**,!src/**/*.test.ts"
+          # Routes grew past one runner's 30 minutes with Relay and Stargate (1,858 mutants with the
+          # rest), so they run alone.
+          - shard: routes
+            mutate: "src/routes/**/*.ts,!src/**/*.test.ts"
+          - shard: adapters, stores, and entries
+            mutate: "src/**/*.ts,!src/core/**,!src/funders/**,!src/routes/**,!src/interfaces/**,!src/**/*.test.ts"
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The funders shard alone took 23 minutes; headroom keeps growth showing as survivors, not a timeout.
+    timeout-minutes: 45
     steps:
       - name: Secure runner
         uses: tempoxyz/gh-actions/actions/secure-runner@35019557465e3c38ee3468be171771fd73577584 # 2026-10-20T06-22-38Z-35019557

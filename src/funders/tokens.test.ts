@@ -8,6 +8,12 @@ import { evmAmount, evmTokenAccount } from './tokens.js'
 const owner = '0x1111111111111111111111111111111111111111'
 const baseUsdc = getAddress(usdc.addresses[base.id])
 
+/**
+ * Not a string, but stringifies to a valid address: a regex `test` would accept it, so only the
+ * explicit type check rejects it.
+ */
+const addressLike = { toString: () => owner } as unknown as `0x${string}`
+
 /** A token whose metadata a test can break one field at a time. */
 function token(overrides: Partial<Parameters<typeof defineToken>[0]> = {}): Token {
   return defineToken({
@@ -46,6 +52,15 @@ describe('evmAmount', () => {
       name: 'a malformed token address',
       parameters: {
         token: token({ addresses: { [base.id]: '0x1234' as `0x${string}` } }),
+        chainId: base.id,
+        amount: '1',
+      },
+      message: `Token has no address on chain ${base.id}`,
+    },
+    {
+      name: 'a token address that only stringifies to an address',
+      parameters: {
+        token: token({ addresses: { [base.id]: addressLike } }),
         chainId: base.id,
         amount: '1',
       },
@@ -126,6 +141,11 @@ describe('evmTokenAccount', () => {
     {
       name: 'a non-string owner',
       parameters: { token: usdc, chainId: base.id, owner: 1n as unknown as `0x${string}` },
+      message: 'Owner must be an EVM address',
+    },
+    {
+      name: 'an owner that only stringifies to an address',
+      parameters: { token: usdc, chainId: base.id, owner: addressLike },
       message: 'Owner must be an EVM address',
     },
     {
