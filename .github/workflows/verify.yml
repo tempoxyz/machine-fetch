@@ -66,10 +66,19 @@ jobs:
         run: pnpm check:docs
 
   latest-peers:
-    name: Latest in-range peers
+    name: Latest in-range peers (${{ matrix.part }})
     permissions:
       contents: read
       id-token: write
+    # Split in two so the peer checks run no longer than the required test job.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: types and build
+            scripts: "/^(build|check:examples|check:tests|check:types)$/"
+          - part: tests
+            scripts: test
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -89,8 +98,10 @@ jobs:
         run: |
           node -e 'for (const [name, range] of Object.entries(require("./package.json").peerDependencies)) process.stdout.write(name + "@" + range + "\0")' | xargs -0 pnpm add -D --ignore-scripts
           node -p 'Object.keys(require("./package.json").peerDependencies).join("\n")' | xargs pnpm update --ignore-scripts
-      - name: Check, build, and test
-        run: pnpm run "/^(build|check:examples|check:tests|check:types|test)$/"
+      - name: Check, build, or test
+        env:
+          SCRIPTS: ${{ matrix.scripts }}
+        run: pnpm run "$SCRIPTS"
 
   local-e2e:
     name: Local swap and payment E2E
