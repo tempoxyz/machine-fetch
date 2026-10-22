@@ -1,5 +1,5 @@
 import { type Address, erc20Abi, getAddress } from 'viem'
-import { readContract } from 'viem/actions'
+
 import { defineToken, type Token } from 'viem/tokens'
 import { failureCause, settleConcurrent } from '../core/concurrent.js'
 import {
@@ -10,6 +10,7 @@ import {
   NoRouteError,
 } from '../core/errors.js'
 import { addSlippage } from '../core/policy.js'
+import { readWithoutSender } from '../core/read.js'
 import { acquiredReceipt, availableReceipt } from '../core/receipt.js'
 import { nowSeconds, untilDeadline, withTimeout } from '../core/time.js'
 import {
@@ -288,12 +289,13 @@ async function balanceOf(
   token: EvmToken,
 ): Promise<bigint> {
   if (options.balance) return options.balance({ client, account, token })
-  return readContract(client, {
+  // No sender: an access key the chain has not published yet fails a call it sends.
+  return (await readWithoutSender(client, {
     abi: erc20Abi,
     address: token.address,
     functionName: 'balanceOf',
     args: [account],
-  })
+  })) as bigint
 }
 
 function resolveRequirement(

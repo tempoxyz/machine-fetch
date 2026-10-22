@@ -14,7 +14,6 @@ import {
   getBlock,
   getTransactionReceipt,
   prepareTransactionRequest,
-  readContract,
   sendRawTransaction,
   signTransaction,
   waitForTransactionReceipt,
@@ -23,6 +22,7 @@ import { base } from 'viem/chains'
 import { usdc, usdce } from 'viem/tokens'
 import { FundingError, InvalidConfigurationError, SourceBalanceError } from '../core/errors.js'
 import { immutableSnapshot } from '../core/immutable.js'
+import { readWithoutSender } from '../core/read.js'
 import { nowSeconds, untilDeadline } from '../core/time.js'
 import { isEvmAddress, isRecord } from '../core/validate.js'
 import type {
@@ -185,7 +185,7 @@ export function stargateRoute(
     async quote(request) {
       const { client, dstEid } = checked(settings, request)
       const amountLD = await sizedAmount(settings, client, request, dstEid)
-      const { nativeFee, lzTokenFee } = (await readContract(client, {
+      const { nativeFee, lzTokenFee } = (await readWithoutSender(client, {
         address: settings.oft,
         abi: stargateAbi,
         functionName: 'quoteSend',
@@ -424,7 +424,7 @@ async function sizedAmount(
   dstEid: number,
 ): Promise<bigint> {
   const received = async (amountLD: bigint): Promise<bigint> => {
-    const [limit, , receipt] = (await readContract(client, {
+    const [limit, , receipt] = (await readWithoutSender(client, {
       address: settings.oft,
       abi: stargateAbi,
       functionName: 'quoteOFT',

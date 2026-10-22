@@ -2,12 +2,10 @@ import {
   type Account,
   type Address,
   type Chain,
-  decodeFunctionResult,
   encodeFunctionData,
   erc20Abi,
   type Hex,
   hashStruct,
-  numberToHex,
   parseAbi,
   parseEventLogs,
   zeroAddress,
@@ -24,6 +22,7 @@ import {
 } from 'viem/actions'
 import { tempo } from 'viem/chains'
 import { FundingError, InvalidConfigurationError } from '../core/errors.js'
+import { readWithoutSender } from '../core/read.js'
 import { nowSeconds, sleep, untilDeadline } from '../core/time.js'
 import { isEvmAddress, isRecord } from '../core/validate.js'
 import type {
@@ -642,30 +641,19 @@ export async function viemDelivered(
     .reduce((total, log) => total + log.args.value, 0n)
 }
 
-/**
- * `account`'s balance of its token, read with a bare `eth_call` that names no sender. Viem's
- * `readContract` sends from the client's account, and an access key the chain has not published
- * yet (a fresh login's, until its first transaction registers it) fails such a call with
- * `KeyNotFound`, though reading a balance needs no sender at all.
- */
+/** `account`'s balance of its token, read without a sender (see {@link readWithoutSender}). */
 async function tokenBalance(
   client: EvmClient,
   account: EvmTokenAccount,
   blockNumber: bigint | undefined,
 ): Promise<bigint> {
-  const data = encodeFunctionData({
+  return (await readWithoutSender(client, {
+    address: account.asset,
     abi: erc20Abi,
     functionName: 'balanceOf',
     args: [account.owner],
-  })
-  const result = await client.request({
-    method: 'eth_call',
-    params: [
-      { to: account.asset, data },
-      blockNumber === undefined ? 'latest' : numberToHex(blockNumber),
-    ],
-  } as never)
-  return decodeFunctionResult({ abi: erc20Abi, functionName: 'balanceOf', data: result as Hex })
+    blockNumber,
+  })) as bigint
 }
 
 /**
