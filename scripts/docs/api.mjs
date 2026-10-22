@@ -1,7 +1,7 @@
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
-import { Extractor, ExtractorConfig } from '@microsoft/api-extractor'
+import { CompilerState, Extractor, ExtractorConfig } from '@microsoft/api-extractor'
 import { ApiItemKind, ApiModel } from '@microsoft/api-extractor-model'
 
 /**
@@ -22,7 +22,7 @@ const ts = createRequire(createRequire(import.meta.url).resolve('@microsoft/api-
 mkdirSync(modelFolder, { recursive: true })
 const model = new ApiModel()
 const subpaths = new Map()
-for (const [subpath, { types }] of Object.entries(exports)) {
+const entries = Object.entries(exports).map(([subpath, { types }]) => {
   // api-documenter keys packages by name, so each entry point gets its own valid package name.
   const name =
     subpath === '.' ? 'machine-fetch' : `machine-fetch-${subpath.slice(2).replaceAll('/', '-')}`
@@ -51,7 +51,19 @@ for (const [subpath, { types }] of Object.entries(exports)) {
     },
     packageJsonFullPath: resolve('package.json'),
   })
-  if (!Extractor.invoke(config, { localBuild: true, messageCallback: silence }).succeeded) {
+  return { subpath, name, apiJsonFilePath, config }
+})
+// Every entry point shares the compiler options, so one program serves them all.
+const compilerState = CompilerState.create(entries[0].config, {
+  additionalEntryPoints: entries.map(({ config }) => config.mainEntryPointFilePath),
+})
+for (const { subpath, name, apiJsonFilePath, config } of entries) {
+  const invoked = Extractor.invoke(config, {
+    localBuild: true,
+    messageCallback: silence,
+    compilerState,
+  })
+  if (!invoked.succeeded) {
     throw new Error(`API Extractor failed for ${subpath}`)
   }
   const json = JSON.parse(readFileSync(apiJsonFilePath, 'utf8'))

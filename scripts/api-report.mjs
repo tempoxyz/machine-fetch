@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { Extractor, ExtractorConfig } from '@microsoft/api-extractor'
+import { CompilerState, Extractor, ExtractorConfig } from '@microsoft/api-extractor'
 
 /**
  * Compares each package entry point's built declarations with its committed report in `api/`, so
@@ -9,9 +9,8 @@ import { Extractor, ExtractorConfig } from '@microsoft/api-extractor'
 const update = process.argv.includes('--update')
 const { exports } = JSON.parse(readFileSync('package.json', 'utf8'))
 mkdirSync('api', { recursive: true })
-let changed = false
-for (const [subpath, { types }] of Object.entries(exports)) {
-  const config = ExtractorConfig.prepare({
+const configs = Object.entries(exports).map(([subpath, { types }]) =>
+  ExtractorConfig.prepare({
     configObject: {
       projectFolder: process.cwd(),
       mainEntryPointFilePath: resolve(types),
@@ -40,9 +39,15 @@ for (const [subpath, { types }] of Object.entries(exports)) {
       messages: { extractorMessageReporting: { 'ae-missing-release-tag': { logLevel: 'none' } } },
     },
     packageJsonFullPath: resolve('package.json'),
-  })
-  if (!Extractor.invoke(config, { localBuild: update }).succeeded) changed = true
-}
+  }),
+)
+// Every entry point shares the compiler options, so one program serves them all.
+const compilerState = CompilerState.create(configs[0], {
+  additionalEntryPoints: configs.map((config) => config.mainEntryPointFilePath),
+})
+let changed = false
+for (const config of configs)
+  if (!Extractor.invoke(config, { localBuild: update, compilerState }).succeeded) changed = true
 if (changed) {
   console.error('The public API changed. Review it, run `pnpm api:update`, and commit api/.')
   process.exit(1)
