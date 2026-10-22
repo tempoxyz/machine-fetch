@@ -9,7 +9,7 @@ supportedArchitectures:
     - current
     - x64
 
-minimumReleaseAge: 20160
+minimumReleaseAge: 1440
 
 minimumReleaseAgeExclude:
   # Exact security-patch exceptions; the cooldown remains enabled for other package releases.
@@ -17,7 +17,7 @@ minimumReleaseAgeExclude:
   - "source-map-js@1.2.2"
   - "proxy-addr@2.0.8"
   - "fast-uri@3.1.8"
-  # Security fix for GHSA-6qxp-vccf-f47h; all other packages retain the 14-day cooldown.
+  # Security fix for GHSA-6qxp-vccf-f47h; all other packages retain the one-day cooldown.
   - "@modelcontextprotocol/sdk@1.31.0"
   - "@biomejs/*"
   - mppx@0.12.0
