@@ -1203,6 +1203,21 @@ describe('delivery by destination transaction', () => {
     expect(f.balance.mock.calls.length).toBeGreaterThan(2)
   })
 
+  test('a fresh payment funding still needs the balance after a delivery', async () => {
+    const f = spentDelivery([fill('a')], { [fill('a')]: 100n })
+    fakeClock()
+    await rejectsAtDeadline(
+      () => crossChainFunder(f.options).prepare(requirement, context()),
+      new FundingRecoveryError('operation', {
+        message:
+          'Cross-chain operation operation delivered, but the destination balance did not cover the payment; reconcile operation operation before retrying',
+        reference: 'transfer-id',
+      }),
+    )
+    expect(f.submit).toHaveBeenCalledOnce()
+    expect(f.read).toHaveBeenCalledOnce()
+  })
+
   test('payment funding keeps the last balance error beside the delivery', async () => {
     const f = spentDelivery([fill('a')], { [fill('a')]: 100n })
     await delivered(f)
