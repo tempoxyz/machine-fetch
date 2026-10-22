@@ -1,10 +1,13 @@
 import {
+  type Account,
   type Address,
   type Chain,
+  decodeFunctionResult,
   encodeFunctionData,
   erc20Abi,
   type Hex,
   hashStruct,
+  numberToHex,
   parseAbi,
   parseEventLogs,
   zeroAddress,
@@ -16,7 +19,6 @@ import {
   getBlockNumber,
   getTransactionReceipt,
   prepareTransactionRequest,
-  readContract,
   sendTransaction,
   waitForTransactionReceipt,
 } from 'viem/actions'
@@ -439,7 +441,7 @@ export async function viemGuarantees(
 ): Promise<RelayProtocolLimits> {
   const { calls, deadline } = await relayCalls(viem, quote, request)
   const client = clientFor(viem.clients, request.from.chainId)
-  const account = request.from.owner
+  const account = estimatingAccount(client, request.from.owner)
   const tempoChain = isTempo(client)
   let gas = 0n
   if (tempoChain && calls.some((call) => call.gas === undefined))
@@ -641,6 +643,42 @@ export async function viemDelivered(
 }
 
 /**
+ * `account`'s balance of its token, read with a bare `eth_call` that names no sender. Viem's
+ * `readContract` sends from the client's account, and an access key the chain has not published
+ * yet (a fresh login's, until its first transaction registers it) fails such a call with
+ * `KeyNotFound`, though reading a balance needs no sender at all.
+ */
+async function tokenBalance(
+  client: EvmClient,
+  account: EvmTokenAccount,
+  blockNumber: bigint | undefined,
+): Promise<bigint> {
+  const data = encodeFunctionData({
+    abi: erc20Abi,
+    functionName: 'balanceOf',
+    args: [account.owner],
+  })
+  const result = await client.request({
+    method: 'eth_call',
+    params: [
+      { to: account.asset, data },
+      blockNumber === undefined ? 'latest' : numberToHex(blockNumber),
+    ],
+  } as never)
+  return decodeFunctionResult({ abi: erc20Abi, functionName: 'balanceOf', data: result as Hex })
+}
+
+/**
+ * The account to estimate a source transaction as: the client's own when it signs for `owner`, so
+ * the estimate covers what that account's transactions carry, such as the authorization an
+ * unpublished access key attaches to its first transaction; otherwise `owner`'s address.
+ */
+export function estimatingAccount(client: EvmClient, owner: Address): Account | Address {
+  const signer = client.account
+  return signer !== undefined && same(signer.address, owner) ? signer : owner
+}
+
+/**
  * Reads an account's token balance on its chain, or its native balance for the zero address. After
  * a delivery to the account, the read waits until the RPC reaches the delivery block and reads at
  * that height or later.
@@ -653,13 +691,7 @@ export async function viemBalance(
   const read = (blockNumber: bigint | undefined): Promise<bigint> =>
     same(account.asset, zeroAddress)
       ? getBalance(client, { address: account.owner, blockNumber } as never)
-      : (readContract(client, {
-          address: account.asset,
-          abi: erc20Abi,
-          functionName: 'balanceOf',
-          args: [account.owner],
-          blockNumber,
-        } as never) as Promise<bigint>)
+      : tokenBalance(client, account, blockNumber)
   const delivered = viem.settled.get(accountKey(account))
   if (delivered === undefined) return read(undefined)
   let failure: unknown

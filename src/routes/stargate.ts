@@ -38,6 +38,7 @@ import {
   clientFor,
   clientsOf,
   confirmedDelivery,
+  estimatingAccount,
   feeAmount,
   isTempo,
   type RelayViem,
@@ -201,7 +202,7 @@ export function stargateRoute(
       // Fees are paid in the source token, which the account holds by construction.
       const asset = request.from.asset
       const gas = await estimateGas(client, {
-        account: request.from.owner,
+        account: estimatingAccount(client, request.from.owner),
         calls: sendCalls(settings, request, data),
         feeToken: asset,
       } as never)

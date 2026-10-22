@@ -760,12 +760,15 @@ describe('submit', () => {
   })
 
   test('refuses a prepared transaction without a fee cap', async () => {
+    const quote = await setup().route.quote(request())
+    // A fresh client, which has not prepared a fee-capped transaction for this chain, so viem
+    // prepares the legacy one the chain now asks for, and the fee check refuses it.
     const f = setup()
-    const quote = await f.route.quote(request())
     f.source.state.legacy = true
     await expect(
       f.route.submit({ quote, request: request(), saveReference: async () => undefined }),
     ).rejects.toStrictEqual(error('Stargate gas exceeds the quoted fee'))
+    expect(f.source.calls.some(({ method }) => method === 'eth_sendRawTransaction')).toBe(false)
   })
 
   test('refuses to sign an expired quote', async () => {

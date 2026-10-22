@@ -37,6 +37,7 @@ import { type RelayApiQuote, relayProtocolRoute } from './relay-protocol.js'
 import {
   clientsOf,
   depositoriesOf,
+  estimatingAccount,
   relayChains,
   viemBalance,
   viemDelivered,
@@ -613,6 +614,18 @@ describe('guarantees', () => {
         calls: [{ to: request.from.asset }, { to: depository }],
       },
     ])
+  })
+
+  test('estimates as the signing account when it signs for the owner, else as the owner', () => {
+    const signing = fakeChain(base, { account: relayAccount })
+    const other = '0x00000000000000000000000000000000000000b2' as Address
+    // The account's own estimate covers what its transactions carry, such as an unpublished
+    // access key's authorization on its first transaction.
+    expect(estimatingAccount(signing.client, relayAccount.address)).toBe(signing.client.account)
+    expect(estimatingAccount(signing.client, other)).toBe(other)
+    expect(estimatingAccount(fakeChain(base).client, relayAccount.address)).toBe(
+      relayAccount.address,
+    )
   })
 
   test('estimates the first call on other chains and bounds a dependent one', async () => {
@@ -1429,6 +1442,21 @@ describe('status', () => {
 })
 
 describe('balance', () => {
+  test('reads a token balance without the signing account as sender', async () => {
+    // An unpublished access key fails an eth_call it sends with KeyNotFound; a balance read
+    // needs no sender, so it names none even when the client signs.
+    const chain = fakeChain(base, { account: relayAccount })
+    chain.state.balance = 7n
+    const account = baseUsdcAccount(relayAccount.address)
+    await expect(
+      viemBalance({ clients: { [base.id]: chain.client }, settled: new Map() }, account),
+    ).resolves.toBe(7n)
+    const call = chain.calls.find(({ method }) => method === 'eth_call')
+    expect(call?.params).toMatchObject([{ to: account.asset }, 'latest'])
+    const [sent] = (call?.params ?? []) as [Record<string, unknown>?]
+    expect(sent).not.toHaveProperty('from')
+  })
+
   test('reads a token balance with the account chain client', async () => {
     const chain = fakeChain(base)
     chain.state.balance = 7n
