@@ -67,5 +67,8 @@ new export.
   observe it.
 - Public API changes must update the reports in `api/` with `pnpm api:update`; CI fails when the built
   declarations drift from them. Compile-time contracts live in `test/types/`.
+- `pnpm check:package` installs the packed tarball into a consumer project and type-checks every
+  entry point and `test/types/` with TypeScript 5.0, 5.9, 6.0, and 7 under `NodeNext` and `Bundler`
+  resolution, after linting the package with publint and attw. Run it after `pnpm build`.
 - Run `pnpm check`, `pnpm test`, `pnpm build`, and `pnpm audit` before release.
 - All commits must be signed and use Conventional Commits.

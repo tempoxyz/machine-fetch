@@ -51,7 +51,7 @@
 
 ## Install
 
-Requires Node.js 22+ and ESM.
+Requires Node.js 22+ and ESM. Types support TypeScript 5.0+.
 
 ```sh
 npm i machine-fetch mppx viem

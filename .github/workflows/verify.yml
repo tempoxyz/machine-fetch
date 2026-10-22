@@ -65,6 +65,9 @@ jobs:
       - name: Check generated docs
         run: pnpm check:docs
 
+      - name: Check packed package
+        run: pnpm check:package
+
   latest-peers:
     name: Latest in-range peers (${{ matrix.part }})
     permissions:
