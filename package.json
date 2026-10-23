@@ -181,10 +181,14 @@
       "@uniswap/v3-periphery>@openzeppelin/contracts": "-",
       "qs": "6.16.0",
       "solc>tmp": "0.2.7",
-      "toml": "4.3.0",
+      "toml": "5.0.1",
       "axios": "1.20.0",
       "@solana/web3.js>jayson": "5.0.0",
-      "viem@2.47.6>ws": "8.21.0"
+      "viem@2.47.6>ws": "8.21.0",
+      "body-parser@>=2.0.0 <2.4.0": "2.4.0",
+      "fast-uri@>=3.0.0 <3.1.9": "3.1.9",
+      "ip-address@<=10.7.3": "10.7.4",
+      "zod@>=4.0.0 <4.6.6": "4.6.7"
     },
     "patchedDependencies": {
       "@stryker-mutator/vitest-runner@10.0.0": "patches/@stryker-mutator__vitest-runner@10.0.0.patch"
