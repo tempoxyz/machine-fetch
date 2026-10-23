@@ -65,6 +65,26 @@ jobs:
       - name: Check generated docs
         run: pnpm check:docs
 
+  packed-package:
+    name: Packed package types
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    # Eight full type checks of the tarball and its peers take about three minutes on a runner.
+    timeout-minutes: 10
+    steps:
+      - name: Secure runner
+        uses: tempoxyz/gh-actions/actions/secure-runner@35019557465e3c38ee3468be171771fd73577584 # 2026-10-20T06-22-38Z-35019557
+      - name: Clone repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        uses: ./.github/actions/install-dependencies # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+      - name: Build and check packed package
+        run: pnpm build && pnpm check:package
+
   latest-peers:
     name: Latest in-range peers (${{ matrix.part }})
     permissions:
