@@ -52,9 +52,11 @@ export type EvmExecuteRequest = EvmQuoteRequest &
 
 /** Trusted swap or acquisition integration configured entirely by the caller. */
 export interface EvmRoute {
+  /** Route name, recorded in receipts and quotes. */
   readonly name: string
   /** Omission requires execution to enforce maxAmountIn; provider-managed is estimate-only. */
   readonly executionMode?: 'bounded' | 'providerManaged' | undefined
+  /** Quotes a swap into the requested token, or returns `undefined` when the route cannot fund it. */
   quote(request: EvmQuoteRequest): EvmQuote | undefined | Promise<EvmQuote | undefined>
   /** Report `amountIn` when actual spend is known; receipts otherwise carry only the quote. */
   execute(

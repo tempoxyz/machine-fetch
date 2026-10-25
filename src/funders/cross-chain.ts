@@ -123,6 +123,7 @@ type Candidate = Readonly<{
  * moved), then retry this payment under a new operation ID. Never reuse an ID for other terms.
  */
 export class OperationMismatchError extends BaseError {
+  /** The error's literal name, for narrowing without `instanceof`. */
   override readonly name = 'CrossChainFunder.OperationMismatchError' as const
   /** The operation saved under the reused ID. */
   readonly operation: CrossChainOperation

@@ -108,6 +108,7 @@ export class BaseError extends Error {
 
 /** A disposed payment wrapper or x402 binding was called. */
 export class DisposedError extends BaseError {
+  /** The error's literal name, for narrowing without `instanceof`. */
   override readonly name = 'MachineFetch.DisposedError' as const
 
   constructor(shortMessage: string, options: ErrorOptions = {}) {
@@ -121,6 +122,7 @@ export class DisposedError extends BaseError {
 
 /** Options are invalid, or an API is misused. Raised before any funds move. */
 export class InvalidConfigurationError extends BaseError {
+  /** The error's literal name, for narrowing without `instanceof`. */
   override readonly name = 'Errors.InvalidConfigurationError' as const
 
   constructor(shortMessage: string, options: ErrorOptions = {}) {
@@ -140,6 +142,7 @@ export abstract class PaymentPolicyError extends BaseError {
 
 /** The payment challenge is malformed, or a `Money` limit has no token metadata to compare. */
 export class InvalidPaymentError extends PaymentPolicyError {
+  /** The error's literal name, for narrowing without `instanceof`. */
   override readonly name = 'Policy.InvalidPaymentError' as const
 
   constructor(shortMessage: string, options: ErrorOptions = {}) {
@@ -153,6 +156,7 @@ export class InvalidPaymentError extends PaymentPolicyError {
 
 /** The payment exceeds `maxPayment`, or its asset has no `maxPayment` entry. */
 export class LimitExceededError extends PaymentPolicyError {
+  /** The error's literal name, for narrowing without `instanceof`. */
   override readonly name = 'Policy.LimitExceededError' as const
 
   constructor(shortMessage: string, options: ErrorOptions = {}) {
@@ -201,6 +205,7 @@ export class FundingError extends BaseError {
 
 /** No trusted route could acquire the required asset; `cause` preserves quote failures. */
 export class NoRouteError extends FundingError {
+  /** The error's literal name, for narrowing without `instanceof`. */
   override readonly name = 'Funder.NoRouteError' as const
 
   constructor(shortMessage: string, options: ErrorOptions = {}) {
@@ -260,9 +265,13 @@ export type FundingLimitSetting = 'maxFundingSpend' | 'spendLimit'
  * spending limit, `limit`, is below the `required` budget of the swap's approve and pull.
  */
 export class FundingLimitError extends FundingError {
+  /** The error's literal name, for narrowing without `instanceof`. */
   override readonly name = 'Funder.FundingLimitError' as const
+  /** Network of the debited asset. */
   readonly network: string
+  /** The debited asset. */
   readonly asset: string
+  /** What funding through the refusing route needs of `asset`, in atomic units. */
   readonly required: bigint
   /** The ceiling `required` exceeds, in atomic units of `asset`. */
   readonly limit: bigint
@@ -314,9 +323,13 @@ export class FundingLimitError extends FundingError {
  * balance read.
  */
 export class SourceBalanceError extends InsufficientFundsError {
+  /** The error's literal name, for narrowing without `instanceof`. */
   override readonly name = 'Funder.SourceBalanceError' as const
+  /** Network of the debited asset. */
   readonly network: string
+  /** The debited asset. */
   readonly asset: string
+  /** What funding through the refusing route needs of `asset`, in atomic units. */
   readonly required: bigint
   /** What the funding account holds of `asset`, in atomic units. */
   readonly held: bigint
@@ -349,6 +362,7 @@ export type FundingRefusal = FundingLimitError | SourceBalanceError
 
 /** Funding may have moved assets; reconcile `operationId` before retrying under a new one. */
 export class FundingRecoveryError extends FundingError {
+  /** The error's literal name, for narrowing without `instanceof`. */
   override readonly name = 'Funder.FundingRecoveryError' as const
   /** Identity of the ambiguous funding operation. */
   readonly operationId: string
@@ -376,6 +390,7 @@ export class FundingRecoveryError extends FundingError {
 
 /** An operation store rejected a read or write; never treat this as an absent operation. */
 export class OperationStoreError extends BaseError {
+  /** The error's literal name, for narrowing without `instanceof`. */
   override readonly name = 'Errors.OperationStoreError' as const
 
   constructor(shortMessage: string, options: ErrorOptions = {}) {

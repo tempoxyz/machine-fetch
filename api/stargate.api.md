@@ -13,7 +13,7 @@ import type { Transport } from 'viem';
 // @public
 const create: (options: create.Options) => StargateRoute_2;
 
-// @public (undocumented)
+// @public
 namespace create {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
     type Options = StargateRouteOptions;
@@ -47,7 +47,5 @@ interface StargateRoute_2 extends CrossChainRoute<BoundedCrossChainQuote> {
 
 // @public
 const tempoUsdce: Preset;
-
-// (No @packageDocumentation comment for this package)
 
 ```

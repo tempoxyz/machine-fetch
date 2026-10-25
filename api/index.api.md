@@ -106,7 +106,7 @@ const cheapestRefusal: <refusal extends FundingRefusal = FundingRefusal>(error: 
 // @public
 const create: <const total extends BudgetTotal>(options: create.Options<total>) => Budget_2<total>;
 
-// @public (undocumented)
+// @public
 namespace create {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
     type Options<total extends BudgetTotal = BudgetTotal> = CreateBudgetOptions<total>;
@@ -115,7 +115,6 @@ namespace create {
 // @public
 class DisposedError extends BaseError {
     constructor(shortMessage: string, options?: ErrorOptions_2);
-    // (undocumented)
     readonly name: 'MachineFetch.DisposedError';
 }
 
@@ -159,7 +158,7 @@ type ErrorType_2 = Errors.ErrorType | Errors.GlobalErrorType;
 // @public
 const from: <context = never>(client: PaymentClient<context>, options?: Options<context>) => MachineFetch_2;
 
-// @public (undocumented)
+// @public
 namespace from {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
 }
@@ -167,7 +166,7 @@ namespace from {
 // @public
 const fund: <context = never>(plan: PaymentPlan<context>, context?: Partial<PaymentContext>) => Promise<PaymentPreparation<context> | undefined>;
 
-// @public (undocumented)
+// @public
 namespace fund {
     type ErrorType = Errors.InvalidConfigurationErrorType | Funder.FundingErrorType | Funder.NoRouteErrorType | Funder.InsufficientFundsErrorType | Funder.SourceBalanceErrorType | Funder.FundingLimitErrorType | Funder.FundingRecoveryErrorType | Errors.OperationStoreErrorType | Errors.GlobalErrorType;
 }
@@ -257,14 +256,10 @@ class FundingLimitError extends FundingError {
         message?: string | undefined;
         hint?: string | undefined;
     }>);
-    // (undocumented)
     readonly asset: string;
     readonly limit: bigint;
-    // (undocumented)
     readonly name: 'Funder.FundingLimitError';
-    // (undocumented)
     readonly network: string;
-    // (undocumented)
     readonly required: bigint;
     readonly setting: FundingLimitSetting;
 }
@@ -302,7 +297,6 @@ class FundingRecoveryError extends FundingError {
         message?: string | undefined;
         reference?: string | undefined;
     }>);
-    // (undocumented)
     readonly name: 'Funder.FundingRecoveryError';
     readonly operationId: string;
     readonly reference: string | undefined;
@@ -338,7 +332,6 @@ type InsufficientFundsErrorType = InsufficientFundsError & {
 // @public
 class InvalidConfigurationError extends BaseError {
     constructor(shortMessage: string, options?: ErrorOptions_2);
-    // (undocumented)
     readonly name: 'Errors.InvalidConfigurationError';
 }
 
@@ -350,7 +343,6 @@ type InvalidConfigurationErrorType = InvalidConfigurationError & {
 // @public
 class InvalidPaymentError extends PaymentPolicyError {
     constructor(shortMessage: string, options?: ErrorOptions_2);
-    // (undocumented)
     readonly name: 'Policy.InvalidPaymentError';
 }
 
@@ -362,7 +354,6 @@ type InvalidPaymentErrorType = InvalidPaymentError & {
 // @public
 class LimitExceededError extends PaymentPolicyError {
     constructor(shortMessage: string, options?: ErrorOptions_2);
-    // (undocumented)
     readonly name: 'Policy.LimitExceededError';
 }
 
@@ -414,7 +405,6 @@ type Money = Readonly<{
 // @public
 class NoRouteError extends FundingError {
     constructor(shortMessage: string, options?: ErrorOptions_2);
-    // (undocumented)
     readonly name: 'Funder.NoRouteError';
 }
 
@@ -426,7 +416,6 @@ type NoRouteErrorType = NoRouteError & {
 // @public
 class OperationStoreError extends BaseError {
     constructor(shortMessage: string, options?: ErrorOptions_2);
-    // (undocumented)
     readonly name: 'Errors.OperationStoreError';
 }
 
@@ -571,7 +560,7 @@ type PaymentRequirement = Readonly<{
 // @public
 const plan: <context = never>(requirement: PaymentRequirement, options?: plan.Options<context>) => Promise<PaymentPlan<context>>;
 
-// @public (undocumented)
+// @public
 namespace plan {
     type ErrorType = Errors.InvalidConfigurationErrorType | Policy.InvalidPaymentErrorType | Policy.LimitExceededErrorType | Errors.GlobalErrorType;
     type Options<context = never> = Readonly<{
@@ -597,7 +586,7 @@ export { Policy }
 // @public
 const quote: <context = never>(plan: PaymentPlan<context>, context?: quote.Context) => Promise<readonly PaymentQuote[]>;
 
-// @public (undocumented)
+// @public
 namespace quote {
     type Context = Partial<Pick<PaymentContext, 'payer' | 'signal'>>;
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
@@ -624,14 +613,10 @@ class SourceBalanceError extends InsufficientFundsError {
         message?: string | undefined;
         hint?: string | undefined;
     }>);
-    // (undocumented)
     readonly asset: string;
     readonly held: bigint;
-    // (undocumented)
     readonly name: 'Funder.SourceBalanceError';
-    // (undocumented)
     readonly network: string;
-    // (undocumented)
     readonly required: bigint;
 }
 
@@ -642,7 +627,5 @@ type SourceBalanceErrorType = SourceBalanceError & {
 
 // @public
 type TrustedField = 'currency' | 'decimals';
-
-// (No @packageDocumentation comment for this package)
 
 ```

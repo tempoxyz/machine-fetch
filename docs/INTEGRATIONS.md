@@ -37,7 +37,7 @@ the x402 client can be wrapped again. While wrapped, create x402 payments only t
 
 [Typed factory](https://github.com/tempoxyz/machine-fetch/blob/main/examples/client-transport.ts).
 
-## Tempo Mppx with one slippage policy
+## Tempo mppx with one slippage policy
 
 ```ts
 import { MppxFetch } from 'machine-fetch/mppx'
@@ -56,20 +56,22 @@ const response = await fetchPaid('https://api.example.com/data')
 
 Tempo charges in pathUSD, USDC.e, or OUSD swap atomically from the others, with no configuration.
 `tokens` tries its tokens before the default inputs (pathUSD, USDC.e, and OUSD) and makes them
-trusted payment tokens; `only: true` swaps from them alone. Mppx swaps only from the inputs
+trusted payment tokens; `only: true` swaps from them alone. mppx swaps only from the inputs
 machine-fetch lists. Only inputs with the payment token's decimals
 are offered, so a swap never spends more than the missing amount plus `maxSlippageBps` at parity,
-whatever the DEX quotes. Machine-fetch supplies the slippage and inputs to Mppx immediately before
+whatever the DEX quotes. Machine-fetch supplies the slippage and inputs to mppx immediately before
 signing, so set them here and not on the `tempo` method. The currency ceiling works because the
 built-in funder vouches for these tokens' currency and decimals; a Tempo payment in another token is
 rejected rather than compared using challenge metadata. Sessions and subscriptions are rejected by
 policy. `autoSwap: false` never swaps. Under `maxFundingSpend`, an input is offered only when its
-ceiling covers the swap's maximum input, parity plus `maxSlippageBps`, and Mppx enforces that bound.
+ceiling covers the swap's maximum input, parity plus `maxSlippageBps`, and mppx enforces that bound.
 
 Viem's `ousd` lists no Moderato address. To pay only from OUSD on Moderato (chain `42431`), define
 it and swap from it alone:
 
 ```ts
+import { MppxFetch } from 'machine-fetch/mppx'
+import { tempo } from 'mppx/client'
 import { defineToken, ousd } from 'viem/tokens'
 
 const moderatoOusd = defineToken({
@@ -88,7 +90,7 @@ When an access key signs, its spending limit pays for both the swap's `approve` 
 DEX's pull of the input, so it needs twice the input. Pass `spendLimit` with the key's remaining
 limit, and inputs it cannot cover are never offered:
 
-```ts
+```ts skip-check
 autoSwap: {
   tokens: [ousd],
   spendLimit: ({ token }) =>
@@ -102,9 +104,9 @@ Fees the key pays in the same token count against that limit too, so leave headr
 
 Add `balance` to offer only inputs the wallet holds enough of, and to refuse a payment none of them
 can fund before anything is signed. `defer` leaves a payment to another settlement, such as a
-machine token Mppx pays first:
+machine token mppx pays first:
 
-```ts
+```ts skip-check
 autoSwap: {
   tokens: [ousd],
   spendLimit,
@@ -120,7 +122,7 @@ The refusal is a `Funder.NoRouteError` whose cause says why each input was skipp
 [Access key example](https://github.com/tempoxyz/machine-fetch/blob/main/examples/swap-with-key-limit/client.ts).
 
 For a local or custom Tempo chain, declare its tokens with Viem's `defineToken`, giving each a
-`currency`. For an existing Mppx client, use
+`currency`. For an existing mppx client, use
 `MachineFetch.from(MppxFetch.client(client, options), { funders, maxPayment })`, which keeps auto-swap.
 Create that client with `Mppx.create({ methods, polyfill: false })`: a polyfilled
 `globalThis.fetch` would pay without policy, so `MppxFetch.client` rejects it. Re-supply
@@ -232,8 +234,14 @@ To bridge USDC.e through Stargate as well, add its route; the funder executes wh
 less in the source token:
 
 ```ts
+import { CrossChainFunder } from 'machine-fetch/cross-chain'
+import { Evm } from 'machine-fetch/evm'
+import { RelayProtocolRoute } from 'machine-fetch/relay'
 import { StargateRoute } from 'machine-fetch/stargate'
-import { usdce } from 'viem/tokens'
+import { base, tempo } from 'viem/chains'
+import { usdc, usdce } from 'viem/tokens'
+
+const destination = Evm.tokenAccount({ token: usdc, chainId: base.id, owner: account.address })
 
 CrossChainFunder.create({
   from: Evm.tokenAccount({ token: usdce, chainId: tempo.id, owner: account.address }),
@@ -266,12 +274,12 @@ keeps verifying quotes and bounding gas with read-only clients, and `submit` mus
 `limits` it receives ([example](https://github.com/tempoxyz/machine-fetch/blob/main/examples/relay-protocol.ts)).
 `guarantees` and `status` replace the other defaults the same way.
 
-Factories for [x402](https://github.com/tempoxyz/machine-fetch/blob/main/examples/cross-chain-x402.ts), [Mppx](https://github.com/tempoxyz/machine-fetch/blob/main/examples/cross-chain-mppx.ts), and
-[Mppx CLI config](https://github.com/tempoxyz/machine-fetch/blob/main/examples/mppx-cross-chain.config.ts) accept these dependencies as arguments.
-The CLI factory's result should be the default export of your config file; Mppx 0.12 and later
-support CLI extensions. The Mppx CLI does not pass an operation ID to extensions, so each CLI
+Factories for [x402](https://github.com/tempoxyz/machine-fetch/blob/main/examples/cross-chain-x402.ts), [mppx](https://github.com/tempoxyz/machine-fetch/blob/main/examples/cross-chain-mppx.ts), and
+[mppx CLI config](https://github.com/tempoxyz/machine-fetch/blob/main/examples/mppx-cross-chain.config.ts) accept these dependencies as arguments.
+The CLI factory's result should be the default export of your config file; mppx 0.12 and later
+support CLI extensions. The mppx CLI does not pass an operation ID to extensions, so each CLI
 payment funds under a random ID and cannot be resumed after a crash; hosts that need recovery
-[drive Mppx themselves](#drive-an-mppx-client-yourself) and pass `operationId` to
+[drive mppx themselves](#drive-an-mppx-client-yourself) and pass `operationId` to
 `MppxFetch.createCredential`.
 
 Pass a list as `from` to fund from several source accounts: the funder quotes every route from each
@@ -283,9 +291,16 @@ funds.
 Let an access key spend the root account's tokens on Tempo, and pay on Base with a separate payer:
 
 ```ts
+import { CrossChainFunder } from 'machine-fetch/cross-chain'
+import { Evm } from 'machine-fetch/evm'
+import { RelayProtocolRoute } from 'machine-fetch/relay'
+import { createClient, http } from 'viem'
+import { base, tempo } from 'viem/chains'
 import { Actions } from 'viem/tempo'
+import { usdc, usdce } from 'viem/tokens'
 
 const tempoClient = createClient({ account: accessKey, chain: tempo, transport: http() })
+const baseClient = createClient({ chain: base, transport: http() })
 
 CrossChainFunder.create({
   from: Evm.tokenAccount({ token: usdce, chainId: tempo.id, owner: root.address }),
@@ -343,17 +358,17 @@ A pruned ID can be claimed again, so never reuse an operation ID, and prune only
 enough that no retry or recovery for them can still arrive. `list()` reports unreadable records
 under `errors` instead of failing, and `prune` never deletes them.
 
-## Drive an Mppx client yourself
+## Drive an mppx client yourself
 
-A host that runs Mppx's challenge loop itself, such as an agent runtime, signs through
-`MppxFetch.createCredential`. Mppx selects the challenge, the extension checks policy and funds it,
-and only then does Mppx sign:
+A host that runs mppx's challenge loop itself, such as an agent runtime, signs through
+`MppxFetch.createCredential`. mppx selects the challenge, the extension checks policy and funds it,
+and only then does mppx sign:
 
 ```ts
 import { MppxFetch } from 'machine-fetch/mppx'
 import { Mppx, tempo } from 'mppx/client'
 
-const mppx = Mppx.create({ methods: [tempo({ account })], polyfill: false })
+const mppx = Mppx.create({ methods: [tempo.charge({ account })], polyfill: false })
 const extension = MppxFetch.extension({ maxPayment: { value: '0.25', currency: 'USD' } })
 
 const challenge = await mppx.rawFetch(url)
@@ -364,8 +379,8 @@ if (challenge.status === 402) {
 ```
 
 Any policy or funding rejection stops signing, and a credential that answers a different challenge
-than the one checked is rejected. Do not call `extension.preparePayment` from Mppx's
-`onChallengeReceived` or another event listener: Mppx ignores listener errors, so a policy rejection
+than the one checked is rejected. Do not call `extension.preparePayment` from mppx's
+`onChallengeReceived` or another event listener: mppx ignores listener errors, so a policy rejection
 there would not stop the payment.
 
 ## Cap total spend with a budget
@@ -375,6 +390,7 @@ concurrent requests cannot together exceed it:
 
 ```ts
 import { Budget } from 'machine-fetch'
+import { MppxFetch } from 'machine-fetch/mppx'
 
 const budget = Budget.create({ total: { value: '5', currency: 'USD' } })
 const fetchPaid = MppxFetch.create({ methods, authorize: budget })
@@ -392,6 +408,8 @@ For your own ledger, write the hook yourself. Throw to block a payment; return `
 `release`, and machine-fetch calls exactly one of them:
 
 ```ts
+import { MppxFetch } from 'machine-fetch/mppx'
+
 const fetchPaid = MppxFetch.create({
   methods,
   authorize: async (plan, { operationId }) => {
@@ -412,6 +430,7 @@ amount, the number of credentials sent, the status, and the decoded receipt.
 
 ```ts
 import { MachineFetch } from 'machine-fetch'
+import { MppxFetch } from 'machine-fetch/mppx'
 
 const fetchPaid = MppxFetch.create({
   methods,
@@ -446,6 +465,9 @@ For a dry run, `Payment.quote` asks the plan's funder what funding would cost, w
 operation or moving funds:
 
 ```ts
+import { Payment } from 'machine-fetch'
+
+const paymentPlan = await Payment.plan(requirement, { maxPayment, funders })
 const [cheapest] = await Payment.quote(paymentPlan, { signal })
 if (cheapest) console.log(cheapest.route, cheapest.maxDebit)
 ```
@@ -472,7 +494,7 @@ const treasury: Funder.Funder = {
 To make a currency `maxPayment` apply, `resolve` returns a `Funder.Resolution` that vouches only
 for fields taken from your own token configuration, never from the challenge:
 
-```ts
+```ts skip-check
 resolve(requirement) {
   const token = tokens.find(({ asset }) => asset === requirement.asset)
   if (!token || requirement.intent !== 'charge') return undefined

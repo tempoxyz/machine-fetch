@@ -11,10 +11,10 @@ import { Token } from 'viem/tokens';
 import { Transport } from 'mppx/client';
 
 // @public
-const client: <const methods extends Mppx.Methods, const transport extends Transport.AnyTransport>(client: MppxClient<methods, transport>, options?: client.Options<methods, transport>) => PaymentClient;
+const client_2: <const methods extends Mppx.Methods, const transport extends Transport.AnyTransport>(client: MppxClient<methods, transport>, options?: client_2.Options<methods, transport>) => PaymentClient;
 
-// @public (undocumented)
-namespace client {
+// @public
+namespace client_2 {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
     type Options<methods extends Mppx.Methods = Mppx.Methods, transport extends Transport.AnyTransport = Transport.Transport> = FromMppxOptions<methods, transport>;
 }
@@ -22,7 +22,7 @@ namespace client {
 // @public
 const create: <const methods extends Mppx.Methods, const transport extends Transport.AnyTransport = Transport.Transport>(options: create.Options<methods, transport>) => MachineFetch;
 
-// @public (undocumented)
+// @public
 namespace create {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
     type Options<methods extends Mppx.Methods = Mppx.Methods, transport extends Transport.AnyTransport = Transport.Transport> = MppxFetchOptions<methods, transport>;
@@ -31,7 +31,7 @@ namespace create {
 // @public
 const createCredential: <const transport extends Transport.AnyTransport>(mppx: MppxCredentialClient<transport>, response: Transport.ResponseOf<transport>, options: createCredential.Options) => Promise<string>;
 
-// @public (undocumented)
+// @public
 namespace createCredential {
     type ErrorType = Errors.InvalidConfigurationErrorType | Policy.InvalidPaymentErrorType | Policy.LimitExceededErrorType | Funder_2.FundingErrorType | Errors.GlobalErrorType;
     type Options = MppxCreateCredentialOptions;
@@ -45,7 +45,7 @@ type DeferSwap = (requirement: PaymentRequirement, context: Readonly<{
 // @public
 const extension: (options?: extension.Options) => MppxExtension;
 
-// @public (undocumented)
+// @public
 namespace extension {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
     type Options = MppxExtensionOptions;
@@ -103,9 +103,9 @@ declare namespace MppxFetch {
         MachineFetch,
         PaymentClient,
         create,
-        client,
+        client_2 as client,
         extension,
-        requirement,
+        requirement_2 as requirement,
         createCredential
     }
 }
@@ -122,7 +122,7 @@ interface PaymentClient extends PaymentClient_2<unknown> {
 }
 
 // @public
-const requirement: (challenge: Challenge.Challenge) => PaymentRequirement;
+const requirement_2: (challenge: Challenge.Challenge) => PaymentRequirement;
 
 // @public
 type SpendLimit = (input: Readonly<{
@@ -146,7 +146,5 @@ type TokenBalance = (input: Readonly<{
     token: Address;
     payer?: string | undefined;
 }>) => bigint | Promise<bigint>;
-
-// (No @packageDocumentation comment for this package)
 
 ```

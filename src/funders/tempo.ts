@@ -28,7 +28,7 @@ import type { PaymentRequirement } from '../interfaces/payment.js'
 import type { AssetAmount } from '../interfaces/policy.js'
 
 /**
- * Tokens trusted and swapped from by default, on every Tempo chain Viem lists them for: Mppx's own
+ * Tokens trusted and swapped from by default, on every Tempo chain Viem lists them for: mppx's own
  * default inputs (pathUSD, USDC.e, and OUSD).
  */
 const defaultTokens: readonly Token[] = [pathusd, usdce, ousd]
@@ -43,10 +43,10 @@ const trusted = Object.freeze(['currency', 'decimals'] as const)
 const route = 'tempo'
 
 /**
- * Tempo auto-swap settings for Mppx charges. `false` never swaps; `true` swaps from the default
+ * Tempo auto-swap settings for mppx charges. `false` never swaps; `true` swaps from the default
  * inputs (pathUSD, USDC.e, and OUSD, on the Tempo chains Viem lists them for); `{ tokens }` also
  * trusts and swaps from the given Viem tokens, first and in order, and `{ tokens, only: true }`
- * swaps from those tokens alone. Mppx swaps only from the inputs machine-fetch offers
+ * swaps from those tokens alone. mppx swaps only from the inputs machine-fetch offers
  * (`fallback: false`), and only inputs with the requested token's decimals are offered, so the
  * parity bound on each swap's input holds in every input's units.
  */
@@ -93,7 +93,7 @@ export type TempoAutoSwap =
       balance?: TokenBalance | undefined
       /**
        * Return `true` to leave the payment to another settlement the method supports, such as a
-       * machine token Mppx tries first: auto-swap is disabled for it, and no balance or limit is
+       * machine token mppx tries first: auto-swap is disabled for it, and no balance or limit is
        * read. Called before any other read, for every payment the funder would prepare; the
        * requested token is `requirement.asset`.
        */
@@ -126,10 +126,10 @@ export type SpendLimit = (
   }>,
 ) => bigint | undefined | Promise<bigint | undefined>
 
-/** Mppx Tempo charge context machine-fetch supplies for each Tempo payment. */
+/** mppx Tempo charge context machine-fetch supplies for each Tempo payment. */
 export type TempoContext = Readonly<{
   /**
-   * `false` disables auto-swap for the payment. Otherwise Mppx tries exactly `tokenIn`, in order,
+   * `false` disables auto-swap for the payment. Otherwise mppx tries exactly `tokenIn`, in order,
    * with `slippage` in percent, and caps each swap's input at `maxAmountIn` or, without it, at
    * the missing amount plus `slippage`, in the requested token's atomic units, whatever the DEX
    * quotes: every input offered here has the requested token's decimals, so that cap is parity.
@@ -139,7 +139,7 @@ export type TempoContext = Readonly<{
     | Readonly<{
         tokenIn: readonly Address[]
         slippage: number
-        /** Always `false`: `tokenIn` is an allowlist, never extended with Mppx's defaults. */
+        /** Always `false`: `tokenIn` is an allowlist, never extended with mppx's defaults. */
         fallback: false
         /**
          * Most of the input one swap may spend, in atomic units: parity plus slippage on the
@@ -188,7 +188,7 @@ function tempoContext(autoSwap: TempoContext['autoSwap']): Readonly<{ context: T
   return Object.freeze({ context })
 }
 
-/** Context that stops Mppx from swapping, whatever the method's own auto-swap setting. */
+/** Context that stops mppx from swapping, whatever the method's own auto-swap setting. */
 export const autoSwapDisabled: PaymentPreparation<TempoContext> = tempoContext(false)
 
 /**
@@ -216,11 +216,11 @@ export function assertAutoSwapPolicy(
 }
 
 /**
- * The funder every Mppx entry point adds after the configured ones. It matches only Tempo charges
+ * The funder every mppx entry point adds after the configured ones. It matches only Tempo charges
  * in known tokens, vouches for their `currency` and `decimals` from its configured token list, and
  * supplies auto-swap context from machine-fetch policy immediately before signing, so policy
  * overrides the method's own auto-swap setting. Under `maxFundingSpend`, an input is offered only
- * when its ceiling covers the swap's maximum input, which Mppx then enforces as `maxAmountIn`.
+ * when its ceiling covers the swap's maximum input, which mppx then enforces as `maxAmountIn`.
  * Sessions, subscriptions, and other intents are declined: no Tempo funding and no trusted metadata.
  */
 export function tempoFunder(autoSwap: TempoAutoSwap = true): Funder<TempoContext> {
@@ -229,11 +229,11 @@ export function tempoFunder(autoSwap: TempoAutoSwap = true): Funder<TempoContext
   return Object.freeze({
     name: 'tempo',
     // Every swap's input is capped by an input's ceiling (`maxAmountIn`, `fallback: false`).
-    // Mppx's machine-token route ignores that context; the adapter marks it `unboundedFunding`,
+    // mppx's machine-token route ignores that context; the adapter marks it `unboundedFunding`,
     // which planning rejects under any ceiling.
     enforcesFundingSpend: true,
     resolve(requirement) {
-      // Only a charge spends just its amount, and Mppx reads auto-swap context only for charges:
+      // Only a charge spends just its amount, and mppx reads auto-swap context only for charges:
       // a session's deposit or a subscription's renewals are not bounded by the selected amount,
       // so they get neither Tempo funding nor trusted metadata.
       if (
@@ -321,7 +321,7 @@ type Plan =
       tokenIn: readonly Address[]
       /** Most of an input one swap may spend: parity plus slippage on the (maximum) shortfall. */
       bound: bigint
-      /** The bound Mppx enforces, when it differs from Mppx's own deficit-based default. */
+      /** The bound mppx enforces, when it differs from mppx's own deficit-based default. */
       maxAmountIn: bigint | undefined
       /** The measured shortfall, when a `balance` reader proved a swap is needed. */
       shortfall: bigint | undefined
@@ -332,7 +332,7 @@ const disabled: Plan = Object.freeze({ kind: 'disabled' })
 /**
  * Decides one payment's swap: disabled, unneeded, or the inputs to offer with their bound. With
  * `all` it keeps every eligible input; otherwise a measured shortfall keeps only the first, so the
- * receipt names the input Mppx swaps from.
+ * receipt names the input mppx swaps from.
  */
 async function plan(
   config: Settings,
@@ -344,7 +344,7 @@ async function plan(
   signal.throwIfAborted()
   const requested = find(requirement.network, requirement.asset)
   if (!config.enabled || !requested) return disabled
-  // Mppx caps a swap's input in the requested token's atomic units, independent of the DEX quote.
+  // mppx caps a swap's input in the requested token's atomic units, independent of the DEX quote.
   // That cap is parity only for an input with the same decimals.
   const inputs = config.inputs.filter(
     (token) =>
@@ -353,7 +353,7 @@ async function plan(
       token.decimals === requested.decimals &&
       (!policy.sameCurrencyOnly || token.currency === requested.currency),
   )
-  // With nothing eligible, payment uses the existing balance, and Mppx rejects a shortfall.
+  // With nothing eligible, payment uses the existing balance, and mppx rejects a shortfall.
   if (inputs.length === 0) return disabled
   const { network, amount } = requirement
   const { spendLimit, balance, defer } = config.readers
@@ -388,11 +388,11 @@ async function plan(
   if (held !== undefined && held >= amount)
     return Object.freeze({ kind: 'available', requested: requested.address })
   const shortfall = held === undefined ? undefined : amount - held
-  // Mppx buys at most the shortfall, so a swap spends at most this of its input, at parity.
+  // mppx buys at most the shortfall, so a swap spends at most this of its input, at parity.
   const bound = addSlippage(shortfall ?? amount, policy.maxSlippageBps)
   const ceilings = policy.maxFundingSpend
   // An input in another currency has no exchange rate to bound it by, so it is offered unchecked
-  // against the payer's balance and limit: a swap it cannot fund fails in Mppx's simulation,
+  // against the payer's balance and limit: a swap it cannot fund fails in mppx's simulation,
   // before anything is signed.
   const checked = inputs.map((input) => input.currency === requested.currency)
   const reads = await Promise.all(
@@ -463,7 +463,7 @@ async function plan(
       requested: requested.address,
       tokenIn: shortfall === undefined || all ? eligible : eligible.slice(0, 1),
       bound,
-      // Mppx's own default is this bound on its measured deficit, which is tighter than `bound`
+      // mppx's own default is this bound on its measured deficit, which is tighter than `bound`
       // when the shortfall is unknown; set it explicitly only when it is needed or exact.
       maxAmountIn: ceilings || shortfall !== undefined ? bound : undefined,
       shortfall,

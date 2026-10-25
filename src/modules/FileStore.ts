@@ -15,6 +15,7 @@ export interface FileStore extends CrossChainOperationStore {}
 /** Creates an operation store in `options.directory`, which must not be shared with other data. */
 export const create: (options: create.Options) => FileStore = fileStore
 
+/** Types attached to {@link create}. */
 export declare namespace create {
   /** Options for {@link create}. */
   type Options = FileStoreOptions

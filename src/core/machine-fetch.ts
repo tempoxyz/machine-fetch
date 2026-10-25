@@ -88,7 +88,7 @@ const requestInitKeys = [
 /**
  * A plain copy of `init` without `operationId`. Standard members are read by property access, as
  * Fetch reads them, so a `Request` or class-instance init keeps its inherited and accessor fields;
- * other own fields, such as Mppx's `context`, are kept too.
+ * other own fields, such as mppx's `context`, are kept too.
  */
 function withoutOperationId(init: MachineFetchRequestInit): RequestInit {
   const copy: Record<string, unknown> = {}

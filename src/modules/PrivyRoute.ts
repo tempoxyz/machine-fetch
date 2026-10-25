@@ -28,6 +28,7 @@ export type {
 /** Creates a same-chain swap route for `EvmFunder.create` through Privy wallet actions. */
 export const evm: (options: PrivyRouteOptions) => EvmRoute = privyEvmRoute
 
+/** Types attached to {@link evm}. */
 export declare namespace evm {
   /** Errors {@link evm} can throw while validating options. */
   type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType
@@ -36,6 +37,7 @@ export declare namespace evm {
 /** Creates a cross-chain route for `CrossChainFunder.create` through Privy wallet actions. */
 export const crossChain: (options: PrivyRouteOptions) => CrossChainRoute = privyCrossChainRoute
 
+/** Types attached to {@link crossChain}. */
 export declare namespace crossChain {
   /** Errors {@link crossChain} can throw while validating options. */
   type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType

@@ -55,7 +55,12 @@ export async function run(options: ClientOptions): Promise<void> {
     maxSlippageBps: 0,
   })
 
-  const response = await fetchPaid(options.url, { operationId: 'demo-payment' })
+  // Generate the payment's ID once and persist it before paying, such as with the order in your
+  // database; after a crash, retry under the saved ID with a durable operation store so funding
+  // resumes instead of running twice. This faucet demo keeps operations in memory, so it only logs it.
+  const operationId = crypto.randomUUID()
+  console.log(`Paying under operation ${operationId}`)
+  const response = await fetchPaid(options.url, { operationId })
   if (!response.ok) throw new Error(`Payment failed: ${response.status} ${await response.text()}`)
   assert.ok(response.headers.get('payment-receipt'), 'Expected an MPP payment receipt')
   assert.deepEqual(events, ['payment.challenge', 'funding.complete', 'payment.ready'])

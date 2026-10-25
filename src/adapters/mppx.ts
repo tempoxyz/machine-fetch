@@ -31,7 +31,7 @@ import {
   x402PaymentRequirement,
 } from './shared.js'
 
-/** Mppx CLI payment-extension contract, also usable by hosts that drive Mppx directly. */
+/** mppx CLI payment-extension contract, also usable by hosts that drive mppx directly. */
 export interface MppxExtension {
   /** Resolves, checks policy for, and funds the challenge before the host signs it. */
   readonly preparePayment: (
@@ -54,7 +54,7 @@ export interface MppxExtension {
   ) => MppxPreparation | undefined | Promise<MppxPreparation | undefined>
 }
 
-/** Credential context for Mppx and, when a funder reported it, the funding evidence. */
+/** Credential context for mppx and, when a funder reported it, the funding evidence. */
 export type MppxPreparation = Readonly<{
   /** Replaces the method-specific context supplied to credential creation. */
   credentialContext?: unknown
@@ -62,25 +62,25 @@ export type MppxPreparation = Readonly<{
   funding?: FundingReceipt | undefined
 }>
 
-/** Tempo auto-swap setting shared by every Mppx entry point. */
+/** Tempo auto-swap setting shared by every mppx entry point. */
 export type MppxAutoSwapOptions = Readonly<{
   /**
-   * Swaps into the requested Tempo stablecoin atomically with a charge, through Mppx and the
+   * Swaps into the requested Tempo stablecoin atomically with a charge, through mppx and the
    * Tempo Stablecoin DEX, under machine-fetch's `maxSlippageBps` and `sameCurrencyOnly`. `false`
    * never swaps; `{ tokens }` adds Viem tokens to trust and swap from first, and
    * `{ tokens, only: true }` swaps from those tokens alone. Machine-fetch supplies this per
-   * payment, so it overrides the Tempo method's own `autoSwap`, and Mppx swaps only from the
+   * payment, so it overrides the Tempo method's own `autoSwap`, and mppx swaps only from the
    * inputs it offers (`fallback: false`). Each swap's input is capped at the shortfall (the whole
    * amount when no `balance` reader measured it) plus `maxSlippageBps`, at parity, whatever the
    * DEX quotes: machine-fetch passes that cap as `maxAmountIn` under `maxFundingSpend` or a
-   * measured shortfall, and Mppx applies the same cap to its own deficit otherwise.
+   * measured shortfall, and mppx applies the same cap to its own deficit otherwise.
    * `maxFundingSpend` is enforced: an input is offered only when its ceiling covers that cap.
    * @default true
    */
   autoSwap?: TempoAutoSwap | undefined
 }>
 
-/** Machine-fetch options accepted by {@link mppxExtension}; funders may return any Mppx context. */
+/** Machine-fetch options accepted by {@link mppxExtension}; funders may return any mppx context. */
 export type MppxExtensionOptions = Readonly<
   MachineFetchFromOptions<unknown> &
     MppxAutoSwapOptions & {
@@ -89,7 +89,7 @@ export type MppxExtensionOptions = Readonly<
     }
 >
 
-/** Public Mppx client accepted by {@link fromMppx}. */
+/** Public mppx client accepted by `MppxFetch.client`. */
 export type MppxClient<
   methods extends Mppx.Methods = Mppx.Methods,
   transport extends Transport.AnyTransport = Transport.Transport,
@@ -100,7 +100,7 @@ export type MppxClient<
 }>
 
 /**
- * Mppx create-time settings that an existing client does not expose: `attestation`,
+ * mppx create-time settings that an existing client does not expose: `attestation`,
  * `acceptPaymentPolicy`, `maxPaymentRetries`, `orderChallenges`, and `paymentPreferences`.
  */
 export type FromMppxOptions<
@@ -114,7 +114,7 @@ export type FromMppxOptions<
     MppxAutoSwapOptions
 >
 
-/** Mppx and machine-fetch options for the direct Fetch wrapper; funders may return Mppx context. */
+/** mppx and machine-fetch options for the direct Fetch wrapper; funders may return mppx context. */
 export type MppxFetchOptions<
   methods extends Mppx.Methods = Mppx.Methods,
   transport extends Transport.AnyTransport = Transport.Transport,
@@ -124,7 +124,7 @@ export type MppxFetchOptions<
     MppxAutoSwapOptions
 >
 
-/** Creates a paid Fetch function from Mppx methods plus machine-fetch funders and policy. */
+/** Creates a paid Fetch function from mppx methods plus machine-fetch funders and policy. */
 export function mppxFetch<
   const methods extends Mppx.Methods,
   const transport extends Transport.AnyTransport = Transport.Transport,
@@ -168,10 +168,10 @@ export function mppxFetch<
 }
 
 /**
- * Adapts an existing Mppx client, reusing its methods, transport, and raw fetch. Mppx does not
+ * Adapts an existing mppx client, reusing its methods, transport, and raw fetch. mppx does not
  * expose its other create-time settings, so supply `attestation`, `acceptPaymentPolicy`,
  * `maxPaymentRetries`, `orderChallenges`, and `paymentPreferences` again in `options`; omitted
- * settings take Mppx's defaults for an unpolyfilled client, so `acceptPaymentPolicy` defaults to
+ * settings take mppx's defaults for an unpolyfilled client, so `acceptPaymentPolicy` defaults to
  * `'always'`. The client's `onChallenge` and event handlers are not used.
  */
 export function fromMppx<
@@ -191,16 +191,16 @@ export function fromMppx<
   })
 }
 
-/** Mppx tags every payment-aware Fetch wrapper with this global symbol, across bundles. */
+/** mppx tags every payment-aware Fetch wrapper with this global symbol, across bundles. */
 const mppxFetchWrapper = Symbol.for('mppx.fetch.wrapper')
 
-/** Whether a Fetch function is an Mppx payment wrapper, which pays without machine-fetch policy. */
+/** Whether a Fetch function is an mppx payment wrapper, which pays without machine-fetch policy. */
 function isMppxWrapper(fetch: unknown): boolean {
   return typeof fetch === 'function' && Boolean((fetch as never)[mppxFetchWrapper])
 }
 
 /**
- * Rejects an adapted client while any Mppx wrapper, such as the polyfill `Mppx.create` installs by
+ * Rejects an adapted client while any mppx wrapper, such as the polyfill `Mppx.create` installs by
  * default, replaces `globalThis.fetch` or is the client's raw transport: it would pay without
  * machine-fetch's limits.
  */
@@ -225,7 +225,7 @@ type DeferredPreparation = (context: Parameters<MppxExtension['preparePayment']>
 const deferred = new WeakMap<MppxExtension, DeferredPreparation>()
 
 /**
- * Creates an Mppx CLI extension backed by machine-fetch policy and funders. Each payment uses the
+ * Creates an mppx CLI extension backed by machine-fetch policy and funders. Each payment uses the
  * host's operation ID, or a random one, and the host's signal, when it supplies one. The host
  * signs and sends the credential, so a payment counts as settled (its authorization commits) once
  * `preparePayment` returns, and `onPaymentComplete` never fires.
@@ -304,7 +304,7 @@ export function mppxExtension(options: MppxExtensionOptions = {}): MppxExtension
 }
 
 /**
- * The part of an Mppx client {@link mppxCreateCredential} drives: Mppx's own challenge selection
+ * The part of an mppx client {@link mppxCreateCredential} drives: mppx's own challenge selection
  * and signing. Any `Mppx.create` client fits.
  */
 export type MppxCredentialClient<transport extends Transport.AnyTransport = Transport.Transport> =
@@ -336,8 +336,8 @@ export type MppxCreateCredentialOptions = Readonly<{
 }>
 
 /**
- * Creates the credential for a 402 response through machine-fetch: Mppx selects the challenge, the
- * extension resolves, checks policy, and funds it, and only then does Mppx sign. Any rejection
+ * Creates the credential for a 402 response through machine-fetch: mppx selects the challenge, the
+ * extension resolves, checks policy, and funds it, and only then does mppx sign. Any rejection
  * stops signing. The signed credential must answer the prepared challenge.
  */
 export async function mppxCreateCredential<const transport extends Transport.AnyTransport>(
@@ -382,7 +382,7 @@ function createMppxPayment<
   ...settings
 }: Omit<Mppx.create.Config<methods, transport>, 'onChallenge' | 'polyfill'> &
   MppxAutoSwapOptions & { rejectPolyfill?: boolean | undefined }): PaymentClient<unknown> {
-  // Mppx retries a 402 by signing again, three times by default; one paid attempt keeps a request
+  // mppx retries a 402 by signing again, three times by default; one paid attempt keeps a request
   // to one payment unless the caller asks for more (and sets allowRepay).
   const config = { ...settings, maxPaymentRetries: maxPaymentRetries ?? 1 }
   return Object.freeze({
@@ -390,7 +390,7 @@ function createMppxPayment<
     bind({ beforePayment, paymentFailed }) {
       const raw = Mppx.create({ ...config, polyfill: false }).rawFetch
       return Object.freeze({
-        // Mppx event listeners are observational and swallow listener errors. A request-local
+        // mppx event listeners are observational and swallow listener errors. A request-local
         // wrapper with onChallenge keeps policy rejection fail-closed before credential creation
         // and hands the hook this request's payment context.
         async fetch(input, init, context) {
@@ -423,7 +423,7 @@ function createMppxPayment<
 
 /**
  * The funder's credential context. Only an undefined context counts as none; `null` is a context. A Tempo payment with none
- * keeps Mppx auto-swap off, so the method's own settings never swap outside machine-fetch policy,
+ * keeps mppx auto-swap off, so the method's own settings never swap outside machine-fetch policy,
  * such as for an unknown token.
  */
 function preparedContext(challenge: Challenge.Challenge, context: unknown): unknown {
@@ -441,11 +441,11 @@ function withAutoSwap(current: unknown, context: TempoContext): unknown {
   return Object.freeze({ ...current, autoSwap: context.autoSwap })
 }
 
-/** Converts an MPP or Mppx-translated x402 challenge to the common model. */
+/** Converts an MPP or mppx-translated x402 challenge to the common model. */
 export function mppxRequirement(challenge: Challenge.Challenge): PaymentRequirement {
   if (challenge.id.startsWith(X402.syntheticChallengeIdPrefix))
     return normalizeX402Challenge(challenge)
-  // Native MPP request fields are method-defined. Normalize the shared conventions after Mppx has
+  // Native MPP request fields are method-defined. Normalize the shared conventions after mppx has
   // selected the method; x402 is handled above by its concrete public schema.
   const request = challenge.request
   const methodDetails = recordField(request, 'methodDetails')
@@ -475,14 +475,14 @@ export function mppxRequirement(challenge: Challenge.Challenge): PaymentRequirem
   })
 }
 
-/** Mppx's first-party machine token, at this address on Tempo mainnet and Moderato. */
+/** mppx's first-party machine token, at this address on Tempo mainnet and Moderato. */
 const machineToken = '0x20c000000000000000000000f37de3740adec032'
 
 /**
- * Whether Mppx may pay by swapping its machine token, which ignores auto-swap context, and debit
+ * Whether mppx may pay by swapping its machine token, which ignores auto-swap context, and debit
  * the transaction fee in a token it selects; neither debit is known before signing. A zero amount
  * is a signed proof, and a payment in the machine token itself funds nothing. The flag comes from
- * the challenge Mppx itself reads, so trusting it only makes funding stricter.
+ * the challenge mppx itself reads, so trusting it only makes funding stricter.
  */
 function machineTokenFunding(
   challenge: Challenge.Challenge,
@@ -503,7 +503,7 @@ function normalizeX402Challenge(challenge: Challenge.Challenge): PaymentRequirem
   const parsed = X402.PaymentRequirementsSchema.safeParse(challenge.request)
   if (!parsed.success) throw invalidPayment('Invalid Mppx x402 payment challenge', parsed.error)
   const resource = stringField(recordField(challenge.request, 'resource') ?? {}, 'url')
-  // Mppx translates only x402 v2 challenges.
+  // mppx translates only x402 v2 challenges.
   return immutableSnapshot(x402PaymentRequirement(parsed.data, resource ?? challenge.realm, 2))
 }
 

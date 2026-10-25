@@ -35,6 +35,7 @@ export type { SpendLimit } from '../routes/shared.js'
  */
 export const create: (options: create.Options) => StargateRoute = stargateRoute
 
+/** Types attached to {@link create}. */
 export declare namespace create {
   /** Options for {@link create}. */
   type Options = StargateRouteOptions

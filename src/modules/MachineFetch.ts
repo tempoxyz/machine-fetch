@@ -1,6 +1,6 @@
 /**
  * The paid Fetch function. `from` wraps any protocol client; `MppxFetch.create` in
- * `machine-fetch/mppx` builds one from Mppx methods.
+ * `machine-fetch/mppx` builds one from mppx methods.
  * @module
  */
 import { machineFetchFrom } from '../core/machine-fetch.js'
@@ -32,7 +32,7 @@ export type {
 export type Options<context = never> = MachineFetchFromOptions<context>
 
 /**
- * Creates a paid Fetch function from any protocol client, such as an existing Mppx client
+ * Creates a paid Fetch function from any protocol client, such as an existing mppx client
  * (`MppxFetch.client`) or a custom one.
  *
  * @example
@@ -45,6 +45,7 @@ export const from: <context = never>(
   options?: Options<context>,
 ) => MachineFetch = machineFetchFrom
 
+/** Types attached to {@link from}. */
 export declare namespace from {
   /** Errors {@link from} can throw while validating options. */
   type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType

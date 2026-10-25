@@ -23,6 +23,9 @@
   "sideEffects": false,
   "files": [
     "dist",
+    "src",
+    "!src/**/*.test.ts",
+    "CHANGELOG.md",
     "docs/API.md",
     "docs/INTEGRATIONS.md",
     "LICENSE",
@@ -31,7 +34,8 @@
     "SPEC.md"
   ],
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "provenance": true
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -94,7 +98,7 @@
     "check": "pnpm run \"/^(check:examples|check:format|check:types|check:tests)$/\"",
     "check:examples": "tsc -p examples/tsconfig.json",
     "check:api": "node scripts/api-report.mjs",
-    "check:docs": "node scripts/docs/api.mjs --check && tsx scripts/docs/diagrams.ts --check",
+    "check:docs": "node scripts/docs/api.mjs --check && tsx scripts/docs/diagrams.ts --check && node scripts/docs/snippets.mjs && node scripts/docs/links.mjs",
     "check:package": "node scripts/check-package.mjs",
     "check:size": "node scripts/check-size.mjs",
     "check:format": "biome check .",

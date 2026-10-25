@@ -2,7 +2,7 @@ import { InvalidPaymentError, type PaymentPolicyError } from '../core/errors.js'
 import { isEvmNetwork } from '../core/validate.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
 
-/** Fields shared by official and Mppx-translated x402 payment requirements. */
+/** Fields shared by official and mppx-translated x402 payment requirements. */
 type X402Selection = Readonly<{
   scheme: string
   network: string
@@ -32,7 +32,7 @@ export function x402PaymentRequirement(
 }
 
 /**
- * Parses a challenged amount in atomic units. Mppx and x402 schemas type amounts as strings; only
+ * Parses a challenged amount in atomic units. mppx and x402 schemas type amounts as strings; only
  * the canonical decimal spelling is accepted, so one amount cannot be written two ways.
  */
 export function parseAtomicAmount(value: unknown): bigint {

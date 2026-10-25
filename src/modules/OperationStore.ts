@@ -24,6 +24,7 @@ export const maxMetadataBytes: number = metadataBytes
  */
 export const serialize: (operation: CrossChainOperation) => string = serializeRecord
 
+/** Types attached to {@link serialize}. */
 export declare namespace serialize {
   /** Errors {@link serialize} can throw. */
   type ErrorType = Errors.OperationStoreErrorType | Errors.GlobalErrorType
@@ -36,6 +37,7 @@ export declare namespace serialize {
 export const deserialize: (serialized: string, id: string) => CrossChainOperation =
   deserializeRecord
 
+/** Types attached to {@link deserialize}. */
 export declare namespace deserialize {
   /** Errors {@link deserialize} can throw. */
   type ErrorType = Errors.OperationStoreErrorType | Errors.GlobalErrorType

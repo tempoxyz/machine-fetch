@@ -1,5 +1,5 @@
 /**
- * Paid Fetch for an existing official x402 client. Mppx also pays x402 challenges; use this only
+ * Paid Fetch for an existing official x402 client. mppx also pays x402 challenges; use this only
  * when your app already configures `@x402/fetch`.
  * @module
  */
@@ -31,6 +31,7 @@ export interface Client extends PaymentClient<never> {}
  */
 export const from: (client: x402Client, options?: from.Options) => MachineFetch = x402Fetch
 
+/** Types attached to {@link from}. */
 export declare namespace from {
   /** Options for {@link from}: machine-fetch's options plus the transport for paid requests. */
   type Options = X402FetchOptions
@@ -41,6 +42,7 @@ export declare namespace from {
 /** Exposes a configured x402 client as a payment client for `MachineFetch.from`. */
 export const client: (client: x402Client, options?: client.Options) => Client = fromX402
 
+/** Types attached to {@link client}. */
 export declare namespace client {
   /** Transport options for {@link client}. */
   type Options = FromX402Options

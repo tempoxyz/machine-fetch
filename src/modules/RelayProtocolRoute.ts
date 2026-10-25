@@ -24,6 +24,7 @@ export type { SpendLimit } from '../routes/shared.js'
 /** Creates a bounded cross-chain route that quotes, submits, and tracks Relay Protocol requests. */
 export const create: (options: create.Options) => RelayProtocolRoute = relayProtocolRoute
 
+/** Types attached to {@link create}. */
 export declare namespace create {
   /** Options for {@link create}. */
   type Options = RelayProtocolRouteOptions

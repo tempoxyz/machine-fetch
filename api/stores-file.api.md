@@ -9,7 +9,7 @@ import type { Address } from 'viem';
 // @public
 const create: (options: create.Options) => FileStore_2;
 
-// @public (undocumented)
+// @public
 namespace create {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.OperationStoreErrorType | Errors.GlobalErrorType;
     type Options = FileStoreOptions;
@@ -26,7 +26,5 @@ export { FileStore }
 // @public
 interface FileStore_2 extends CrossChainOperationStore {
 }
-
-// (No @packageDocumentation comment for this package)
 
 ```

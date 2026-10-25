@@ -15,6 +15,7 @@ export interface LocalStorageStore extends CrossChainOperationStore {}
 /** Creates an operation store in browser storage. Site-data clearing erases its records. */
 export const create: (options?: create.Options) => LocalStorageStore = localStorageStore
 
+/** Types attached to {@link create}. */
 export declare namespace create {
   /** Options for {@link create}. */
   type Options = LocalStorageStoreOptions

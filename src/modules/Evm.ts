@@ -28,6 +28,7 @@ export type { EvmClient as Client, EvmToken as Token } from '../interfaces/evm.j
  */
 export const amount: (options: amount.Options) => AssetAmount = evmAmount
 
+/** Types attached to {@link amount}. */
 export declare namespace amount {
   /** Options for {@link amount}. */
   type Options = Readonly<{
@@ -53,6 +54,7 @@ export declare namespace amount {
  */
 export const tokenAccount: (options: tokenAccount.Options) => EvmTokenAccount = evmTokenAccount
 
+/** Types attached to {@link tokenAccount}. */
 export declare namespace tokenAccount {
   /** Options for {@link tokenAccount}. */
   type Options = Readonly<{

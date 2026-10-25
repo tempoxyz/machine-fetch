@@ -1,0 +1,31 @@
+name: Feature request
+description: Suggest a feature or an API change.
+labels: [enhancement]
+body:
+  - type: textarea
+    attributes:
+      label: Problem
+      description: What are you trying to do, and what stops you today?
+    validations:
+      required: true
+
+  - type: textarea
+    attributes:
+      label: Proposal
+      description: The API or behavior you would like, with a short example if you can.
+    validations:
+      required: false
+
+  - type: textarea
+    attributes:
+      label: Alternatives
+      description: Workarounds you use now, or other designs you considered.
+    validations:
+      required: false
+
+  - type: textarea
+    attributes:
+      label: Security impact
+      description: Does this change what machine-fetch may sign, fund, or spend? Describe any new limits it needs.
+    validations:
+      required: false

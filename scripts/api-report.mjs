@@ -11,6 +11,9 @@ import ts from 'typescript-5.9'
  * It also fails when a public signature references a type no entry point exports by name
  * (ae-forgotten-export). API Extractor checks one entry point at a time, so a type another entry
  * exports, such as `Errors` from the root, counts as exported.
+ *
+ * Every public declaration and member must carry a TSDoc comment (ae-undocumented), so
+ * `docs/API.md` never lists an export without a description.
  */
 const update = process.argv.includes('--update')
 const { exports } = JSON.parse(readFileSync('package.json', 'utf8'))
@@ -57,6 +60,7 @@ const compilerState = CompilerState.create(configs[0], {
   additionalEntryPoints: configs.map((config) => config.mainEntryPointFilePath),
 })
 const forgotten = []
+const undocumented = new Set()
 let changed = false
 let errors = 0
 for (const config of configs) {
@@ -71,6 +75,16 @@ for (const config of configs) {
     },
   })
   errors += result.errorCount
+  // API Extractor marks a public declaration or member without a TSDoc comment "(undocumented)" in
+  // the report it writes, without routing a message for it, so read the report.
+  const report = readFileSync(
+    resolve('node_modules/.cache/api-report', config.reportConfigs[0].fileName),
+    'utf8',
+  ).split('\n')
+  report.forEach((line, i) => {
+    if (line.includes('(undocumented)'))
+      undocumented.add(`${config.reportConfigs[0].fileName}: ${report[i + 1]?.trim()}`)
+  })
   if (result.apiReportChanged && !update) changed = true
 }
 
@@ -124,7 +138,12 @@ const unexported = new Set()
 for (const message of forgotten) {
   // API Extractor suffixes a name it had to disambiguate, such as Funder_2.
   const name = /The symbol "([^"]+)"/.exec(message.text)[1].replace(/_\d+$/, '')
-  const file = program.getSourceFile(message.sourceFilePath)
+  // With declaration maps, API Extractor reports the source file; the program holds its declaration.
+  const file =
+    program.getSourceFile(message.sourceFilePath) ??
+    program.getSourceFile(
+      message.sourceFilePath.replace(/\/src\//, '/dist/').replace(/\.ts$/, '.d.ts'),
+    )
   const symbol = checker
     .getSymbolsInScope(
       file,
@@ -136,6 +155,11 @@ for (const message of forgotten) {
 }
 for (const line of [...unexported].sort())
   console.error(`ae-forgotten-export: ${line} is not exported by any entry point`)
+for (const line of [...undocumented].sort()) console.error(`ae-undocumented: ${line}`)
+if (undocumented.size) {
+  console.error('Document every public declaration and member with a TSDoc comment.')
+  process.exit(1)
+}
 if (errors || unexported.size) {
   console.error('Export every type a public signature references from its module.')
   process.exit(1)

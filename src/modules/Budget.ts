@@ -28,6 +28,7 @@ export const create: <const total extends BudgetTotal>(
   options: create.Options<total>,
 ) => BudgetType<total> = createBudget
 
+/** Types attached to {@link create}. */
 export declare namespace create {
   /** Options for {@link create}. */
   type Options<total extends BudgetTotal = BudgetTotal> = CreateBudgetOptions<total>
