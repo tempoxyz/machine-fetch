@@ -25,7 +25,7 @@ import type {
 import type { FundContext } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
 import type { AssetAmount, ResolvedPaymentPolicy } from '../interfaces/policy.js'
-import { crossChainFunder } from './cross-chain.js'
+import { crossChainFunder, OperationMismatchError } from './cross-chain.js'
 
 const signal = new AbortController().signal
 const account: Address = '0x0000000000000000000000000000000000000001'
@@ -96,7 +96,7 @@ function quote(
     amountOut: request.amountOut,
     minAmountOut: request.amountOut,
     reference: 'quote-id',
-    expiresAt: request.deadline,
+    expiresAt: request.deadlineAt,
     fees: [gasFee(3n), inputFee(1n)],
     ...overrides,
   } as BoundedCrossChainQuote
@@ -110,7 +110,7 @@ function setup(
   const entries = new Map<string, CrossChainOperation>()
   const store: CrossChainOperationStore = {
     get: (id) => entries.get(id),
-    list: () => [...entries.values()],
+    list: () => ({ operations: [...entries.values()], errors: [] }),
     claim: (operation) => {
       if (entries.has(operation.id)) return false
       entries.set(operation.id, structuredClone(operation))
@@ -291,10 +291,10 @@ describe('configuration', () => {
       options: { routes },
       error: configuration('At least one trusted cross-chain route is required'),
     })),
-    ...[0, 86_401, 1.5, Number.NaN, '300'].map((deadlineSeconds) => ({
-      name: `deadline ${deadlineSeconds}`,
-      options: { deadlineSeconds },
-      error: configuration('deadlineSeconds must be an integer from 1 to 86400'),
+    ...[0, 86_400_001, 1.5, Number.NaN, '300000'].map((deadlineMs) => ({
+      name: `deadline ${deadlineMs}`,
+      options: { deadlineMs },
+      error: configuration('deadlineMs must be an integer from 1 to 86400000'),
     })),
     {
       name: 'zero concurrency',
@@ -531,7 +531,7 @@ describe('receipts and operation identity', () => {
     const { signal: _signal, ...saved } = quoted
     expect(saved).toStrictEqual({
       amountOut: 60n,
-      deadline: expect.any(Number),
+      deadlineAt: expect.any(Number),
       from,
       maxSlippageBps: 50,
       operationId: 'attempt-1',
@@ -560,36 +560,36 @@ describe('receipts and operation identity', () => {
   test.each([
     {
       name: 'an explicit policy deadline',
-      policy: { deadlineSeconds: 7 },
+      policy: { deadlineMs: 7_000 },
       options: {},
-      seconds: 7,
+      ms: 7_000,
     },
     {
       name: 'an explicit policy deadline over its own',
-      policy: { deadlineSeconds: 30 },
-      options: { deadlineSeconds: 60 },
-      seconds: 30,
+      policy: { deadlineMs: 30_000 },
+      options: { deadlineMs: 60_000 },
+      ms: 30_000,
     },
-    { name: 'its 300-second default when policy sets none', policy: {}, options: {}, seconds: 300 },
+    { name: 'its 300-second default when policy sets none', policy: {}, options: {}, ms: 300_000 },
     {
       name: 'its configured deadline when policy sets none',
       policy: {},
-      options: { deadlineSeconds: 60 },
-      seconds: 60,
+      options: { deadlineMs: 60_000 },
+      ms: 60_000,
     },
-  ])('bounds funding by $name', async ({ policy, options, seconds }) => {
+  ])('bounds funding by $name', async ({ policy, options, ms }) => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-10-01T00:00:00Z'))
     const f = setup({}, options)
     await f.funder.prepare(requirement, context({ policy: resolvePolicy(policy) }))
-    expect(f.quote.mock.calls[0]?.[0].deadline).toBe(Date.now() / 1000 + seconds)
+    expect(f.quote.mock.calls[0]?.[0].deadlineAt).toBe(Date.now() + ms)
   })
 
   test.each([
-    { options: {}, seconds: 300 },
-    { options: { deadlineSeconds: 60 }, seconds: 60 },
-  ])('declares a default deadline of $seconds seconds', ({ options, seconds }) => {
-    expect(setup({}, options).funder.defaultDeadlineSeconds).toBe(seconds)
+    { options: {}, ms: 300_000 },
+    { options: { deadlineMs: 60_000 }, ms: 60_000 },
+  ])('declares a default deadline of $ms ms', ({ options, ms }) => {
+    expect(setup({}, options).funder.defaultDeadlineMs).toBe(ms)
   })
 
   test('keys operations by every payment term, normalizing EVM identifiers', async () => {
@@ -629,12 +629,47 @@ describe('receipts and operation identity', () => {
     const f = setup()
     await f.funder.prepare(requirement, context())
     f.status.mockClear()
-    await rejectsExactly(
-      f.funder.prepare({ ...requirement, ...changes }, context()),
-      configuration('Operation ID belongs to a different funding intent'),
-    )
-    expect(f.status).not.toHaveBeenCalled()
+    const error = await rejectionOf(f.funder.prepare({ ...requirement, ...changes }, context()))
+    expect(error).toBeInstanceOf(OperationMismatchError)
+    expect(error).toMatchObject({
+      name: 'CrossChainFunder.OperationMismatchError',
+      shortMessage: 'Operation ID attempt belongs to a different funding intent',
+      hint: 'Reconcile `error.operation.id` with `recover`, then retry under a new operation ID.',
+      operation: f.entries.get('attempt'),
+      status: { status: 'completed' },
+    })
+    expect(f.status).toHaveBeenCalledOnce()
     expect(f.submit).toHaveBeenCalledOnce()
+  })
+
+  test.each<{ name: string; status: () => unknown }>([
+    {
+      name: 'a status read that rejects',
+      status: () => {
+        throw new Error('offline')
+      },
+    },
+    { name: 'a malformed status', status: () => 'completed' },
+  ])('reports no status after $name', async ({ status }) => {
+    const f = setup()
+    await f.funder.prepare(requirement, context())
+    f.status.mockImplementation(status as never)
+    const error = await rejectionOf(f.funder.prepare({ ...requirement, amount: 101n }, context()))
+    expect(error).toMatchObject({ operation: { id: 'attempt' }, status: undefined })
+  })
+
+  test('reports no status when the saved route is no longer configured', async () => {
+    const f = setup()
+    await f.funder.prepare(requirement, context())
+    const other = crossChainFunder({
+      from,
+      to,
+      routes: [quoting('other', (request) => quote(request))],
+      balance: () => 0n,
+      operations: f.store,
+    })
+    const error = await rejectionOf(other.prepare({ ...requirement, amount: 101n }, context()))
+    expect(error).toMatchObject({ operation: { route: 'relay' }, status: undefined })
   })
 })
 
@@ -671,7 +706,7 @@ describe('quote selection', () => {
   test.each<{
     name: string
     fees?: readonly CrossChainFee[] | undefined
-    executionMode?: 'provider-managed'
+    executionMode?: 'providerManaged'
     first?: 'flat' | 'fee'
     selected: 'flat' | 'fee'
   }>([
@@ -722,13 +757,13 @@ describe('quote selection', () => {
     {
       name: 'a provider-managed estimate without fees',
       fees: undefined,
-      executionMode: 'provider-managed',
+      executionMode: 'providerManaged',
       selected: 'fee',
     },
     {
       name: 'a provider-managed estimate with a provider fee',
       fees: [providerFee(6n)],
-      executionMode: 'provider-managed',
+      executionMode: 'providerManaged',
       selected: 'flat',
     },
   ])(
@@ -889,7 +924,8 @@ describe('quote selection', () => {
       routes: [
         quoting(
           'expiring',
-          (request) => quote(request, { amountIn: 1n, maxAmountIn: 1n, expiresAt: 1_788_372_001 }),
+          (request) =>
+            quote(request, { amountIn: 1n, maxAmountIn: 1n, expiresAt: 1_788_372_001_000 }),
           { submit: expiring },
         ),
         quoting(
@@ -980,7 +1016,7 @@ describe('quote guarantees and funding limits', () => {
     name: string
     changes?: Readonly<Record<string, unknown>>
     quote?: unknown
-    executionMode?: 'bounded' | 'provider-managed'
+    executionMode?: 'bounded' | 'providerManaged'
     policy?: ResolvedPaymentPolicy
   }[] = [
     { name: 'no quote', quote: undefined },
@@ -991,7 +1027,7 @@ describe('quote guarantees and funding limits', () => {
     { name: 'non-string reference', changes: { reference: ['quote'] } },
     { name: 'past expiry', changes: { expiresAt: 1 } },
     { name: 'fractional expiry', changes: { expiresAt: 1.5 } },
-    { name: 'bigint expiry', changes: { expiresAt: 4_000_000_000n } },
+    { name: 'bigint expiry', changes: { expiresAt: 4_000_000_000_000n } },
     { name: 'missing expiry', changes: { expiresAt: undefined } },
     { name: 'minimum output below the shortfall', changes: { minAmountOut: 99n } },
     { name: 'output below its minimum', changes: { amountOut: 99n } },
@@ -1039,7 +1075,7 @@ describe('quote guarantees and funding limits', () => {
     ...[...declined, ...boundedOnly].map((row) => ({ ...row, executionMode: 'bounded' as const })),
     ...[...declined, ...managedOnly].map((row) => ({
       ...row,
-      executionMode: 'provider-managed' as const,
+      executionMode: 'providerManaged' as const,
     })),
   ])(
     'declines a $executionMode quote with $name',
@@ -1138,7 +1174,7 @@ describe('quote guarantees and funding limits', () => {
     { name: 'a provider fee in another asset', fees: [{ ...inputFee(9n), asset: gas }] },
   ])('bounds the input of a provider-managed estimate with $name', async ({ fees }) => {
     const f = setup({
-      executionMode: 'provider-managed',
+      executionMode: 'providerManaged',
       quote: (request) => quote(request, { maxAmountIn: 102n, fees }),
     })
     await rejectsExactly(f.funder.prepare(requirement, context()), noRoute)
@@ -1233,7 +1269,7 @@ describe('quote guarantees and funding limits', () => {
   test.each<{
     name: string
     changes?: Readonly<Record<string, unknown>>
-    executionMode?: 'bounded' | 'provider-managed'
+    executionMode?: 'bounded' | 'providerManaged'
     policy?: ResolvedPaymentPolicy
   }>([
     { name: 'zero fees', changes: { fees: [gasFee(0n), inputFee(0n)] } },
@@ -1277,12 +1313,12 @@ describe('quote guarantees and funding limits', () => {
     },
     {
       name: 'an uncapped provider-managed estimate with bounds',
-      executionMode: 'provider-managed',
+      executionMode: 'providerManaged',
       policy: uncapped,
     },
     {
       name: 'an uncapped provider-managed estimate without bounds',
-      executionMode: 'provider-managed',
+      executionMode: 'providerManaged',
       changes: { maxAmountIn: undefined, fees: undefined },
       policy: uncapped,
     },
@@ -1354,19 +1390,19 @@ describe('explicit balance replenishment', () => {
   })
 
   test.each([
-    { name: 'the funder default', options: {}, overrides: {}, seconds: 300 },
+    { name: 'the funder default', options: {}, overrides: {}, ms: 300_000 },
     {
       name: 'an explicit deadline',
-      options: { deadlineSeconds: 60 },
-      overrides: { deadlineSeconds: 9 },
-      seconds: 9,
+      options: { deadlineMs: 60_000 },
+      overrides: { deadlineMs: 9_000 },
+      ms: 9_000,
     },
-  ])('bounds replenishment by $name', async ({ options, overrides, seconds }) => {
+  ])('bounds replenishment by $name', async ({ options, overrides, ms }) => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-10-01T00:00:00Z'))
     const f = setup({}, options)
     await f.funder.ensureBalance(topUp(overrides))
-    expect(f.quote.mock.calls[0]?.[0].deadline).toBe(Date.now() / 1000 + seconds)
+    expect(f.quote.mock.calls[0]?.[0].deadlineAt).toBe(Date.now() + ms)
   })
 
   test('reports an available receipt when the balance arrives before quoting', async () => {
@@ -1432,7 +1468,7 @@ describe('explicit balance replenishment', () => {
       options: { operationId },
       error: configuration('Cross-chain operation ID must be a non-empty string'),
     })),
-    ...[{ maxPayment: { amount: '1', currency: 'USD' } }, { maxPayment: undefined }].map(
+    ...[{ maxPayment: { value: '1', currency: 'USD' } }, { maxPayment: undefined }].map(
       (ceiling, index) => ({
         name: `payment ceiling ${index}`,
         options: ceiling as Partial<EnsureBalanceOptions>,
@@ -1448,8 +1484,8 @@ describe('explicit balance replenishment', () => {
     },
     {
       name: 'an invalid funding policy',
-      options: { deadlineSeconds: 0 },
-      error: new InvalidConfigurationError('deadlineSeconds must be an integer from 1 to 86400'),
+      options: { deadlineMs: 0 },
+      error: new InvalidConfigurationError('deadlineMs must be an integer from 1 to 86400000'),
     },
   ])('rejects $name before any funding work', async ({ options, error }) => {
     const f = setup()

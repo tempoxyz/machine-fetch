@@ -1,4 +1,4 @@
-import type { Funder, FundingReceipt, PaymentPreparation } from './funder.js'
+import type { Funder, FundingReceipt, PaymentPlan, PaymentPreparation } from './funder.js'
 import type { PaymentPolicy } from './policy.js'
 
 /** A chain-agnostic payment challenge selected by a protocol client. */
@@ -55,6 +55,23 @@ export type BeforePayment<context = never> = (
   context: PaymentContext,
 ) => Promise<PaymentPreparation<context> | undefined>
 
+/**
+ * Reports that credential creation failed after {@link BeforePayment} resolved for `context`, so
+ * nothing was signed or sent: the payment is released and `onPaymentFailed` fires.
+ */
+export type PaymentFailed = (error: Error, context: PaymentContext) => void
+
+/** Hooks machine-fetch hands a protocol client when binding it. */
+export type PaymentHooks<context = never> = Readonly<{
+  /** Runs policy, authorization, and funding; rejection must stop signing. */
+  beforePayment: BeforePayment<context>
+  /**
+   * Call when signing fails after `beforePayment` resolved, then propagate the error. Machine-fetch
+   * always supplies it; it is optional only for hosts that bind a client themselves.
+   */
+  paymentFailed?: PaymentFailed | undefined
+}>
+
 /** A payment client bound to machine-fetch's pre-payment hook. */
 export type BoundPaymentClient = Readonly<{
   /** Protocol-aware transport; pass `context` to every hook call made for this request. */
@@ -75,10 +92,11 @@ export type BoundPaymentClient = Readonly<{
  */
 export type PaymentClient<context = never> = Readonly<{
   /**
-   * Bind the pre-payment hook. Hook rejection must stop signing and propagate to the caller.
-   * Declared as a property so the credential context type is checked strictly.
+   * Bind the payment hooks. `beforePayment` rejection must stop signing and propagate to the
+   * caller; a signing failure after it resolved must be reported with `paymentFailed`. Declared as
+   * a property so the credential context type is checked strictly.
    */
-  bind: (options: Readonly<{ beforePayment: BeforePayment<context> }>) => BoundPaymentClient
+  bind: (hooks: PaymentHooks<context>) => BoundPaymentClient
   /**
    * Funders the client supplies for payments it knows how to fund, tried after the configured
    * ones. The Mppx client supplies Tempo auto-swap.
@@ -94,8 +112,62 @@ export type PaymentEvent = Readonly<{ operationId: string; requirement: PaymentR
 export type FundingCompleteEvent = PaymentEvent &
   Readonly<{ funder: string; receipt: FundingReceipt }>
 
-/** Payload of `onPaymentFailed`: the error that stopped the payment. */
-export type PaymentFailedEvent = PaymentEvent & Readonly<{ error: Error }>
+/**
+ * Payload of `onPaymentFailed`: the error that stopped the payment. `credentials` counts the
+ * credentials already sent for this request; when it is above zero, funds may have moved.
+ */
+export type PaymentFailedEvent = PaymentEvent & Readonly<{ error: Error; credentials: number }>
+
+/**
+ * A decoded protocol receipt: an MPP `Payment-Receipt` or x402 `PAYMENT-RESPONSE` header that
+ * reports success. Decoded from server data, so it is untrusted evidence, not proof of settlement.
+ */
+export type PaymentReceipt = Readonly<{
+  protocol: 'mpp' | 'x402'
+  /** Settlement reference: the MPP receipt's `reference` or the x402 `transaction`. */
+  reference?: string | undefined
+  /** The reference when it is a 32-byte hex transaction hash. */
+  transactionHash?: `0x${string}` | undefined
+  /** The decoded header JSON. */
+  raw: Readonly<Record<string, unknown>>
+}>
+
+/**
+ * Payload of `onPaymentComplete`: the response to the paid request. `requirement` and `amount`
+ * are the last payment signed; `credentials` counts every credential sent for this request.
+ */
+export type PaymentCompleteEvent = PaymentEvent &
+  Readonly<{
+    /** Atomic amount of the last payment signed. */
+    amount: bigint
+    /** Credentials signed and sent for this request; above one only with `allowRepay`. */
+    credentials: number
+    /** HTTP status of the final response. */
+    status: number
+    /** The response's protocol receipt, when it carries one. */
+    receipt?: PaymentReceipt | undefined
+    /** The receipt's transaction hash, when it has one. */
+    transactionHash?: `0x${string}` | undefined
+  }>
+
+/**
+ * Settles one authorized payment. Machine-fetch calls exactly one of them, at most once: `commit`
+ * when a credential may have reached the server, `release` when nothing was signed or sent.
+ */
+export type PaymentAuthorization = Readonly<{
+  commit?: (() => void) | undefined
+  release?: (() => void) | undefined
+}>
+
+/**
+ * Approves a planned payment after metadata resolution and policy, before funding. Throw to block
+ * it, such as with `Policy.LimitExceededError`; return an authorization to learn how it settled.
+ */
+export type Authorize<context = never> = (
+  plan: PaymentPlan<context>,
+  context: PaymentContext,
+  // biome-ignore lint/suspicious/noConfusingVoidType: a hook that returns nothing is the common case
+) => PaymentAuthorization | undefined | void | Promise<PaymentAuthorization | undefined | void>
 
 /**
  * Lifecycle observers. Each runs beside the payment without blocking it, and thrown errors are
@@ -103,19 +175,22 @@ export type PaymentFailedEvent = PaymentEvent & Readonly<{ error: Error }>
  */
 export type PaymentObservers = Readonly<{
   /** Called when a request receives a payment challenge. */
-  onPaymentRequired?: ((event: PaymentEvent) => void | Promise<void>) | undefined
+  onPaymentRequired?: ((event: PaymentEvent) => unknown) | undefined
   /** Called after a funder acquired or confirmed the payment asset. */
-  onFundingComplete?: ((event: FundingCompleteEvent) => void | Promise<void>) | undefined
+  onFundingComplete?: ((event: FundingCompleteEvent) => unknown) | undefined
   /** Called when the payment passed policy and funding, just before the credential is signed. */
-  onPaymentReady?: ((event: PaymentEvent) => void | Promise<void>) | undefined
-  /** Called when policy, funding, or preparation rejected the payment. */
-  onPaymentFailed?: ((event: PaymentFailedEvent) => void | Promise<void>) | undefined
+  onPaymentReady?: ((event: PaymentEvent) => unknown) | undefined
+  /** Called when policy, authorization, funding, signing, or the paid request failed. */
+  onPaymentFailed?: ((event: PaymentFailedEvent) => unknown) | undefined
+  /** Called when the paid request returned a response after a credential was sent. */
+  onPaymentComplete?: ((event: PaymentCompleteEvent) => unknown) | undefined
 }>
 
-/** Options accepted by {@link machineFetch}: the client, funders, payer, local policy, and observers. */
-export type MachineFetchOptions<context = never> = Readonly<{
-  /** Protocol adapter responsible for negotiation, signing, and paid retries. */
-  client: PaymentClient<context>
+/**
+ * Options of a paid Fetch function besides its protocol client: funders, payer, authorization,
+ * local policy, and observers.
+ */
+export type MachineFetchFromOptions<context = never> = Readonly<{
   /** Ordered funders; only the first match prepares funds. @default [] */
   funders?: readonly Funder<context>[] | undefined
   /**
@@ -132,9 +207,21 @@ export type MachineFetchOptions<context = never> = Readonly<{
    * @default false
    */
   allowRepay?: boolean | undefined
+  /**
+   * Approves each planned payment before funding; see {@link Authorize}. Pass a `Budget` to cap
+   * total spend across payments.
+   */
+  authorize?: Authorize<context> | undefined
 }> &
   PaymentPolicy &
   PaymentObservers
+
+/** Options accepted by `machineFetch`: the protocol client plus {@link MachineFetchFromOptions}. */
+export type MachineFetchOptions<context = never> = MachineFetchFromOptions<context> &
+  Readonly<{
+    /** Protocol adapter responsible for negotiation, signing, and paid retries. */
+    client: PaymentClient<context>
+  }>
 
 /** Fetch's `RequestInit` plus the paid request's identity, as Mppx adds `context`. */
 export type MachineFetchRequestInit = globalThis.RequestInit & {

@@ -26,26 +26,26 @@ function token(overrides: Partial<Parameters<typeof defineToken>[0]> = {}): Toke
 }
 
 describe('evmAmount', () => {
-  test.each<{ amount: string; atomic: bigint }>([
-    { amount: '0.10', atomic: 100_000n },
-    { amount: '1', atomic: 1_000_000n },
-    { amount: '0.000001', atomic: 1n },
-    { amount: '0', atomic: 0n },
-  ])('converts $amount to atomic units', ({ amount, atomic }) => {
-    const limit = evmAmount({ token: usdc, chainId: base.id, amount })
+  test.each<{ value: string; atomic: bigint }>([
+    { value: '0.10', atomic: 100_000n },
+    { value: '1', atomic: 1_000_000n },
+    { value: '0.000001', atomic: 1n },
+    { value: '0', atomic: 0n },
+  ])('converts $value to atomic units', ({ value, atomic }) => {
+    const limit = evmAmount({ token: usdc, chainId: base.id, value })
     expect(limit).toStrictEqual({ network: `eip155:${base.id}`, asset: baseUsdc, amount: atomic })
     expect(Object.isFrozen(limit)).toBe(true)
   })
 
   test('checksums the token address', () => {
     const lower = token({ addresses: { [base.id]: baseUsdc.toLowerCase() as `0x${string}` } })
-    expect(evmAmount({ token: lower, chainId: base.id, amount: '1' }).asset).toBe(baseUsdc)
+    expect(evmAmount({ token: lower, chainId: base.id, value: '1' }).asset).toBe(baseUsdc)
   })
 
   test.each<{ name: string; parameters: Parameters<typeof evmAmount>[0]; message: string }>([
     {
       name: 'a chain the token is not on',
-      parameters: { token: usdc, chainId: 999_999, amount: '1' },
+      parameters: { token: usdc, chainId: 999_999, value: '1' },
       message: 'Token has no address on chain 999999',
     },
     {
@@ -53,7 +53,7 @@ describe('evmAmount', () => {
       parameters: {
         token: token({ addresses: { [base.id]: '0x1234' as `0x${string}` } }),
         chainId: base.id,
-        amount: '1',
+        value: '1',
       },
       message: `Token has no address on chain ${base.id}`,
     },
@@ -62,49 +62,49 @@ describe('evmAmount', () => {
       parameters: {
         token: token({ addresses: { [base.id]: addressLike } }),
         chainId: base.id,
-        amount: '1',
+        value: '1',
       },
       message: `Token has no address on chain ${base.id}`,
     },
     {
       name: 'a non-integer chain ID',
-      parameters: { token: usdc, chainId: 1.5, amount: '1' },
+      parameters: { token: usdc, chainId: 1.5, value: '1' },
       message: 'chainId must be a positive safe integer',
     },
     {
       name: 'a zero chain ID',
-      parameters: { token: usdc, chainId: 0, amount: '1' },
+      parameters: { token: usdc, chainId: 0, value: '1' },
       message: 'chainId must be a positive safe integer',
     },
     {
       name: 'invalid token decimals',
-      parameters: { token: token({ decimals: 256 }), chainId: base.id, amount: '1' },
+      parameters: { token: token({ decimals: 256 }), chainId: base.id, value: '1' },
       message: 'Token decimals must be an integer from 0 to 255',
     },
     {
       name: 'a negative amount',
-      parameters: { token: usdc, chainId: base.id, amount: '-1' },
-      message: 'amount must be a non-negative decimal string',
+      parameters: { token: usdc, chainId: base.id, value: '-1' },
+      message: 'value must be a non-negative decimal string',
     },
     {
       name: 'a non-decimal amount',
-      parameters: { token: usdc, chainId: base.id, amount: '1e6' },
-      message: 'amount must be a non-negative decimal string',
+      parameters: { token: usdc, chainId: base.id, value: '1e6' },
+      message: 'value must be a non-negative decimal string',
     },
     {
       name: 'an unbounded amount',
-      parameters: { token: usdc, chainId: base.id, amount: '1'.repeat(1_025) },
-      message: 'amount must be a non-negative decimal string',
+      parameters: { token: usdc, chainId: base.id, value: '1'.repeat(1_025) },
+      message: 'value must be a non-negative decimal string',
     },
     {
       name: 'an atomic bigint instead of a decimal string',
-      parameters: { token: usdc, chainId: base.id, amount: 100_000n as unknown as string },
-      message: 'amount must be a non-negative decimal string',
+      parameters: { token: usdc, chainId: base.id, value: 100_000n as unknown as string },
+      message: 'value must be a non-negative decimal string',
     },
     {
       name: 'more decimals than the token',
-      parameters: { token: usdc, chainId: base.id, amount: '0.0000001' },
-      message: 'amount has more decimal places than the token',
+      parameters: { token: usdc, chainId: base.id, value: '0.0000001' },
+      message: 'value has more decimal places than the token',
     },
   ])('rejects $name', ({ parameters, message }) => {
     expect(() => evmAmount(parameters)).toThrow(new InvalidConfigurationError(message))
@@ -112,7 +112,7 @@ describe('evmAmount', () => {
 
   test('accepts the longest bounded amount', () => {
     const amount = '1'.repeat(1_024)
-    expect(evmAmount({ token: usdc, chainId: base.id, amount }).amount).toBe(
+    expect(evmAmount({ token: usdc, chainId: base.id, value: amount }).amount).toBe(
       BigInt(`${amount}000000`),
     )
   })

@@ -6,6 +6,10 @@ import { crossChainFunder } from '../funders/cross-chain.js'
 import type { CrossChainFunder, CrossChainFunderOptions } from '../interfaces/cross-chain.js'
 import type * as Errors from './Errors.js'
 
+export {
+  OperationMismatchError,
+  type OperationMismatchErrorType,
+} from '../funders/cross-chain.js'
 export type { CrossChainFunder, EnsureBalanceOptions } from '../interfaces/cross-chain.js'
 
 /**

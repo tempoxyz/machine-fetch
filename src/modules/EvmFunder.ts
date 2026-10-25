@@ -7,8 +7,11 @@ import type { EvmFunderOptions } from '../interfaces/evm.js'
 import type { Funder } from '../interfaces/funder.js'
 import type * as Errors from './Errors.js'
 
+/** The funder {@link create} returns: a `Funder.Funder` that swaps on one EVM chain. */
+export interface EvmFunder extends Funder {}
+
 /** Creates a funder that acquires the payment token on the same EVM chain through `routes`. */
-export const create: (options: create.Options) => Funder = evmFunder
+export const create: (options: create.Options) => EvmFunder = evmFunder
 
 export declare namespace create {
   /** Options for {@link create}. */

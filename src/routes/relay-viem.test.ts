@@ -24,6 +24,7 @@ import {
 } from '../../test/fixtures/relay.js'
 import {
   FundingError,
+  FundingLimitError,
   InvalidConfigurationError,
   NoRouteError,
   SourceBalanceError,
@@ -36,17 +37,11 @@ import type {
   CrossChainRequest,
 } from '../interfaces/cross-chain.js'
 import { memoryStore } from '../stores/memory.js'
+import { viemBalance, viemDelivered } from './evm-delivery.js'
+import { clientsOf, estimatingAccount, isOpStack } from './evm-tx.js'
+import { depositoriesOf, relayChains } from './relay-order.js'
 import { type RelayApiQuote, relayProtocolRoute } from './relay-protocol.js'
-import {
-  clientsOf,
-  depositoriesOf,
-  estimatingAccount,
-  isOpStack,
-  relayChains,
-  viemBalance,
-  viemDelivered,
-  viemStatus,
-} from './relay-viem.js'
+import { viemStatus } from './relay-status.js'
 
 const now = 1_800_000_000
 const other = '0x00000000000000000000000000000000000000aa' as Address
@@ -328,7 +323,11 @@ describe('pinned depositories', () => {
 
   test('holds pins with custom guarantees and submit, before either runs', async () => {
     const request = relayRequest()
-    const guarantees = vi.fn(() => ({ maxAmountIn: 36_014n, fees: [], expiresAt: now + 25 }))
+    const guarantees = vi.fn(() => ({
+      maxAmountIn: 36_014n,
+      fees: [],
+      expiresAt: (now + 25) * 1_000,
+    }))
     const route = relayProtocolRoute({
       fetch: relayApi({ quote: relayQuote(request) }).fetch,
       depositories: { [tempo.id]: other },
@@ -349,7 +348,7 @@ describe('pinned depositories', () => {
       to: { ...baseUsdcAccount(relayAccount.address), chainId: mainnet.id, network: 'eip155:1' },
     })
     const api = relayApi({ quote: relayQuote(request) })
-    const limits = () => ({ maxAmountIn: 36_014n, fees: [], expiresAt: now + 25 })
+    const limits = () => ({ maxAmountIn: 36_014n, fees: [], expiresAt: (now + 25) * 1_000 })
     const route = relayProtocolRoute({
       fetch: api.fetch,
       depositories: { [tempo.id]: depository },
@@ -452,7 +451,7 @@ describe('source balance', () => {
           fee({ asset: other }),
           fee({ network: 'eip155:1' }),
         ],
-        expiresAt: now + 25,
+        expiresAt: (now + 25) * 1_000,
       }),
       submit: () => ({ reference: 'x' }),
     })
@@ -484,7 +483,7 @@ describe('source balance', () => {
       balance(this: { held: bigint }) {
         return this.held
       },
-      guarantees: () => ({ maxAmountIn: 36_014n, fees: [], expiresAt: now + 25 }),
+      guarantees: () => ({ maxAmountIn: 36_014n, fees: [], expiresAt: (now + 25) * 1_000 }),
       submit: () => ({ reference: 'x' }),
     }
     await expect(relayProtocolRoute(options).quote(request)).rejects.toStrictEqual(short(0n))
@@ -508,7 +507,7 @@ describe('source balance', () => {
     const route = relayProtocolRoute({
       fetch: relayApi({ quote: relayQuote(request) }).fetch,
       balance: async () => 0n,
-      guarantees: () => ({ maxAmountIn: 36_014n, fees: [], expiresAt: now + 25 }),
+      guarantees: () => ({ maxAmountIn: 36_014n, fees: [], expiresAt: (now + 25) * 1_000 }),
       submit: () => ({ reference: 'x' }),
     })
     await expect(route.quote(request)).rejects.toStrictEqual(short(0n))
@@ -562,13 +561,88 @@ describe('source balance', () => {
           policy: {
             sameCurrencyOnly: true,
             maxSlippageBps: request.maxSlippageBps,
-            deadlineSeconds: 30,
+            deadlineMs: 30_000,
           },
         },
       ),
     ).catch((rejection: unknown) => rejection)
     expect(failure).toBeInstanceOf(NoRouteError)
     expect(cheapestRefusal(failure)).toStrictEqual(short(10n))
+  })
+})
+
+describe('spend limit', () => {
+  const custom = (
+    quote: RelayApiQuote,
+    spendLimit: Parameters<typeof relayProtocolRoute>[0]['spendLimit'],
+  ) =>
+    relayProtocolRoute({
+      fetch: relayApi({ quote }).fetch,
+      spendLimit,
+      guarantees: () => ({ maxAmountIn: 36_014n, fees: [], expiresAt: (now + 25) * 1_000 }),
+      submit: () => ({ reference: 'x' }),
+    })
+  const limited = (required: bigint, limit: bigint) =>
+    new FundingLimitError(
+      { network: 'eip155:4217', asset: ousd, required, limit, setting: 'spendLimit' },
+      {
+        message: `Relay Protocol deposit needs ${required} atomic units of the spending limit for ${ousd}; ${limit} remains`,
+      },
+    )
+
+  test.each<[string, (request: CrossChainRequest) => RelayApiQuote, bigint]>([
+    ['an approval and a deposit', (request) => relayQuote(request), 72_028n],
+    ['a deposit-address transfer', (request) => depositAddressQuote(request, other), 36_014n],
+    [
+      'steps without transactions',
+      (request) =>
+        edit(
+          edit(relayQuote(request), ['steps', 0, 'items'], undefined),
+          ['steps', 1, 'items'],
+          undefined,
+        ),
+      36_014n,
+    ],
+  ])('counts every transaction of %s against the limit', async (_name, build, required) => {
+    const request = relayRequest()
+    const quote = build(request)
+    const read = vi.fn(async () => required - 1n)
+    await expect(custom(quote, read).quote(request)).rejects.toStrictEqual(
+      limited(required, required - 1n),
+    )
+    expect(read).toHaveBeenCalledWith({
+      network: request.from.network,
+      token: request.from.asset,
+      owner: request.from.owner,
+    })
+    await expect(custom(quote, () => required).quote(request)).resolves.toMatchObject({
+      maxAmountIn: 36_014n,
+    })
+    await expect(custom(quote, () => undefined).quote(request)).resolves.toMatchObject({
+      maxAmountIn: 36_014n,
+    })
+  })
+
+  test('calls the reader with its options as this', async () => {
+    const request = relayRequest()
+    const options = {
+      remaining: 0n,
+      fetch: relayApi({ quote: relayQuote(request) }).fetch,
+      spendLimit(this: { remaining: bigint }) {
+        return this.remaining
+      },
+      guarantees: () => ({ maxAmountIn: 36_014n, fees: [], expiresAt: (now + 25) * 1_000 }),
+      submit: () => ({ reference: 'x' }),
+    }
+    await expect(relayProtocolRoute(options).quote(request)).rejects.toStrictEqual(
+      limited(72_028n, 0n),
+    )
+  })
+
+  test('rejects a reader that is not a function', () => {
+    expect(() => relayProtocolRoute({ clients: {}, spendLimit: 1n as never })).toThrow(
+      new InvalidConfigurationError('Relay Protocol spendLimit must be a function'),
+    )
   })
 })
 
@@ -580,7 +654,7 @@ describe('guarantees', () => {
     expect(quote).toMatchObject({
       amountIn: 36_014n,
       maxAmountIn: 36_014n,
-      expiresAt: now + 25,
+      expiresAt: (now + 25) * 1_000,
       fees: [
         {
           kind: 'gas',
@@ -595,8 +669,8 @@ describe('guarantees', () => {
   })
 
   test('expires with the request deadline when it comes first', async () => {
-    const { route, request } = setup({ request: relayRequest({ deadline: now + 10 }) })
-    await expect(route.quote(request)).resolves.toMatchObject({ expiresAt: now + 10 })
+    const { route, request } = setup({ request: relayRequest({ deadlineAt: (now + 10) * 1_000 }) })
+    await expect(route.quote(request)).resolves.toMatchObject({ expiresAt: (now + 10) * 1_000 })
   })
 
   test.each([
@@ -755,7 +829,7 @@ describe('guarantees', () => {
       request,
       quote: (request) => relayQuote(request, 36_014n, { orderDeadline: now + 50 }),
     })
-    await expect(route.quote(request)).resolves.toMatchObject({ expiresAt: now + 50 })
+    await expect(route.quote(request)).resolves.toMatchObject({ expiresAt: (now + 50) * 1_000 })
   })
 
   test('charges native gas, in wei, on other chains', async () => {
@@ -766,7 +840,7 @@ describe('guarantees', () => {
     const { route } = setup({ request })
     // One-at-a-time calls must not expire between an approval and its deposit.
     await expect(route.quote(request)).resolves.toMatchObject({
-      expiresAt: request.deadline,
+      expiresAt: request.deadlineAt,
       fees: [{ asset: zeroAddress, network: 'eip155:8453', amount: 4_849_825_200_000_000n }],
     })
   })
@@ -1058,7 +1132,7 @@ describe('step verification', () => {
     const request = relayRequest({
       from: tempoOusdAccount(owner),
       to: baseUsdcAccount(owner),
-      deadline: 1_792_500_100,
+      deadlineAt: 1_792_500_100_000,
     })
     const source = fakeChain(tempoChain, { account: { ...relayAccount, address: owner } })
     const route = relayProtocolRoute({
@@ -1303,7 +1377,7 @@ describe('submit', () => {
       if (args.method === 'eth_sendRawTransaction') vi.setSystemTime((now + 60) * 1_000)
       return send(args)
     })
-    await route.submit({ quote: { ...quote, expiresAt: now + 30 }, request })
+    await route.submit({ quote: { ...quote, expiresAt: (now + 30) * 1_000 }, request })
     expect(source.sent).toHaveLength(2)
   })
 
@@ -1338,7 +1412,7 @@ describe('status', () => {
         amountOut: 1n,
         minAmountOut: 1n,
         maxAmountIn: 1n,
-        expiresAt: now + 25,
+        expiresAt: (now + 25) * 1_000,
         fees: [],
         reference: 'quote/request',
       },
@@ -1407,24 +1481,24 @@ describe('status', () => {
     {
       name: 'a Tempo deposit-address quote past its expiry and grace',
       source: 'tempo',
-      expiresAt: now - 61,
+      expiresAt: (now - 61) * 1_000,
       expected: 'refunded',
     },
     {
       name: 'a Tempo deposit-address quote within the grace',
       source: 'tempo',
-      expiresAt: now - 60,
+      expiresAt: (now - 60) * 1_000,
       expected: 'pending',
     },
     {
       name: 'a deposit-address quote on another chain',
       source: 'base',
-      expiresAt: now - 1_000,
+      expiresAt: (now - 1_000) * 1_000,
       expected: 'pending',
     },
     {
       name: 'a deposit-address quote without a source client',
-      expiresAt: now - 1_000,
+      expiresAt: (now - 1_000) * 1_000,
       expected: 'pending',
     },
   ])(
@@ -1440,7 +1514,7 @@ describe('status', () => {
       const waiting = {
         ...base,
         request: { ...base.request, from },
-        quote: { ...base.quote, data, expiresAt: expiresAt ?? now + 25 },
+        quote: { ...base.quote, data, expiresAt: expiresAt ?? (now + 25) * 1_000 },
       }
       await expect(viemStatus({ ...viem, clients }, waiting, context)).resolves.toEqual({
         status: expected,
@@ -1914,7 +1988,7 @@ describe('with CrossChainFunder', () => {
       { token: options.to.asset, to: options.to.owner, value: 10_000n },
     ])
     await expect(
-      crossChainFunder(options).recover('top-up', { deadlineSeconds: 5 }),
+      crossChainFunder(options).recover('top-up', { deadlineMs: 5_000 }),
     ).resolves.toMatchObject({ status: 'acquired', reference: requestId })
     expect(source.sent).toHaveLength(1)
   })

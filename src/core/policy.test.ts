@@ -29,8 +29,8 @@ const requirement: PaymentRequirement = {
 }
 const evm: PaymentRequirement = { ...requirement, network: 'eip155:8453', asset: evmAsset }
 
-const defaults = { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineSeconds: 30 } as const
-const usd = { amount: '0.000001', currency: 'USD' } as const
+const defaults = { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineMs: 30_000 } as const
+const usd = { value: '0.000001', currency: 'USD' } as const
 const properties = { numRuns: 100 } as const
 const amounts = fc.bigInt({ min: 0n, max: 2n ** 256n })
 const basisPoints = fc.integer({ min: 0, max: 10_000 })
@@ -60,28 +60,26 @@ function untyped(policy: Record<string, unknown>): PaymentPolicy {
 }
 
 describe('withDefaultDeadline', () => {
-  test.each<{ name: string; policy: PaymentPolicy; seconds: number | undefined; expected: number }>(
-    [
-      { name: 'an unset deadline', policy: {}, seconds: 300, expected: 300 },
-      {
-        name: 'an explicitly undefined deadline',
-        policy: { deadlineSeconds: undefined },
-        seconds: 300,
-        expected: 300,
-      },
-      { name: 'an explicit deadline', policy: { deadlineSeconds: 30 }, seconds: 300, expected: 30 },
-      { name: 'no funder default', policy: {}, seconds: undefined, expected: 30 },
-    ],
-  )('applies a funder default only to $name', ({ policy, seconds, expected }) => {
+  test.each<{ name: string; policy: PaymentPolicy; ms: number | undefined; expected: number }>([
+    { name: 'an unset deadline', policy: {}, ms: 300_000, expected: 300_000 },
+    {
+      name: 'an explicitly undefined deadline',
+      policy: { deadlineMs: undefined },
+      ms: 300_000,
+      expected: 300_000,
+    },
+    { name: 'an explicit deadline', policy: { deadlineMs: 30_000 }, ms: 300_000, expected: 30_000 },
+    { name: 'no funder default', policy: {}, ms: undefined, expected: 30_000 },
+  ])('applies a funder default only to $name', ({ policy, ms, expected }) => {
     const resolved = resolvePolicy(policy)
-    const applied = withDefaultDeadline(resolved, seconds)
-    expect(applied).toStrictEqual({ ...resolved, deadlineSeconds: expected })
+    const applied = withDefaultDeadline(resolved, ms)
+    expect(applied).toStrictEqual({ ...resolved, deadlineMs: expected })
     expect(Object.isFrozen(applied)).toBe(true)
-    if (expected === resolved.deadlineSeconds) expect(applied).toBe(resolved)
+    if (expected === resolved.deadlineMs) expect(applied).toBe(resolved)
   })
 
   test('never treats a copy of a resolved policy as defaulted', () => {
-    expect(withDefaultDeadline({ ...resolvePolicy() }, 300).deadlineSeconds).toBe(30)
+    expect(withDefaultDeadline({ ...resolvePolicy() }, 300_000).deadlineMs).toBe(30_000)
   })
 
   test('applies to a policy once', () => {
@@ -100,7 +98,7 @@ describe('resolvePolicy', () => {
     const policy: PaymentPolicy = {
       sameCurrencyOnly: undefined,
       maxSlippageBps: undefined,
-      deadlineSeconds: undefined,
+      deadlineMs: undefined,
       maxPayment: undefined,
       maxFundingSpend: undefined,
     }
@@ -110,14 +108,14 @@ describe('resolvePolicy', () => {
   test.each<{ name: string; policy: PaymentPolicy }>([
     { name: 'zero slippage', policy: { maxSlippageBps: 0 } },
     { name: 'full slippage', policy: { maxSlippageBps: 10_000 } },
-    { name: 'a one-second deadline', policy: { deadlineSeconds: 1 } },
-    { name: 'a one-day deadline', policy: { deadlineSeconds: 86_400 } },
+    { name: 'a one-millisecond deadline', policy: { deadlineMs: 1 } },
+    { name: 'a one-day deadline', policy: { deadlineMs: 86_400_000 } },
     { name: 'disabled currency matching', policy: { sameCurrencyOnly: false } },
     { name: 'a display maxPayment', policy: { maxPayment: usd } },
-    { name: 'a zero display maxPayment', policy: { maxPayment: { amount: '0', currency: 'USD' } } },
+    { name: 'a zero display maxPayment', policy: { maxPayment: { value: '0', currency: 'USD' } } },
     {
       name: 'a display amount of 1024 characters',
-      policy: { maxPayment: { amount: '1'.repeat(1_024), currency: 'USD' } },
+      policy: { maxPayment: { value: '1'.repeat(1_024), currency: 'USD' } },
     },
     {
       name: 'a null-prototype display maxPayment',
@@ -149,10 +147,10 @@ describe('resolvePolicy', () => {
   })
 
   const slippage = 'maxSlippageBps must be an integer from 0 to 10000'
-  const deadline = 'deadlineSeconds must be an integer from 1 to 86400'
+  const deadline = 'deadlineMs must be an integer from 1 to 86400000'
   const currency = 'maxPayment currency must be a non-empty string'
-  const amount = 'maxPayment amount must be a non-negative decimal string'
-  const money = (value: unknown) => untyped({ maxPayment: { amount: value, currency: 'USD' } })
+  const amount = 'maxPayment value must be a non-negative decimal string'
+  const money = (value: unknown) => untyped({ maxPayment: { value: value, currency: 'USD' } })
 
   test.each<{ name: string; policy: PaymentPolicy; message: string }>([
     { name: 'negative slippage', policy: { maxSlippageBps: -1 }, message: slippage },
@@ -160,17 +158,17 @@ describe('resolvePolicy', () => {
     { name: 'fractional slippage', policy: { maxSlippageBps: 0.5 }, message: slippage },
     { name: 'NaN slippage', policy: { maxSlippageBps: Number.NaN }, message: slippage },
     { name: 'string slippage', policy: untyped({ maxSlippageBps: '50' }), message: slippage },
-    { name: 'a zero deadline', policy: { deadlineSeconds: 0 }, message: deadline },
-    { name: 'a negative deadline', policy: { deadlineSeconds: -1 }, message: deadline },
-    { name: 'a deadline over one day', policy: { deadlineSeconds: 86_401 }, message: deadline },
-    { name: 'a fractional deadline', policy: { deadlineSeconds: 1.5 }, message: deadline },
-    { name: 'a NaN deadline', policy: { deadlineSeconds: Number.NaN }, message: deadline },
+    { name: 'a zero deadline', policy: { deadlineMs: 0 }, message: deadline },
+    { name: 'a negative deadline', policy: { deadlineMs: -1 }, message: deadline },
+    { name: 'a deadline over one day', policy: { deadlineMs: 86_400_001 }, message: deadline },
+    { name: 'a fractional deadline', policy: { deadlineMs: 1.5 }, message: deadline },
+    { name: 'a NaN deadline', policy: { deadlineMs: Number.NaN }, message: deadline },
     {
       name: 'an infinite deadline',
-      policy: { deadlineSeconds: Number.POSITIVE_INFINITY },
+      policy: { deadlineMs: Number.POSITIVE_INFINITY },
       message: deadline,
     },
-    { name: 'a string deadline', policy: untyped({ deadlineSeconds: '30' }), message: deadline },
+    { name: 'a string deadline', policy: untyped({ deadlineMs: '30000' }), message: deadline },
     ...['true', 1, 0, null].map((value) => ({
       name: `sameCurrencyOnly ${JSON.stringify(value)}`,
       policy: untyped({ sameCurrencyOnly: value }),
@@ -185,7 +183,7 @@ describe('resolvePolicy', () => {
     },
     ...['', ' ', 1].map((value) => ({
       name: `maxPayment currency ${JSON.stringify(value)}`,
-      policy: untyped({ maxPayment: { amount: '1', currency: value } }),
+      policy: untyped({ maxPayment: { value: '1', currency: value } }),
       message: currency,
     })),
     ...[
@@ -204,14 +202,14 @@ describe('resolvePolicy', () => {
       '1_000',
       '１',
     ].map((value) => ({
-      name: `maxPayment amount ${JSON.stringify(value)}`,
+      name: `maxPayment value ${JSON.stringify(value)}`,
       policy: money(value),
       message: amount,
     })),
-    { name: 'a numeric maxPayment amount', policy: money(1), message: amount },
-    { name: 'a missing maxPayment amount', policy: money(undefined), message: amount },
+    { name: 'a numeric maxPayment value', policy: money(1), message: amount },
+    { name: 'a missing maxPayment value', policy: money(undefined), message: amount },
     {
-      name: 'a maxPayment amount over 1024 characters',
+      name: 'a maxPayment value over 1024 characters',
       policy: money('1'.repeat(1_025)),
       message: amount,
     },
@@ -245,13 +243,13 @@ describe('resolvePolicy', () => {
   })
 
   test('returns an immutable policy snapshot', () => {
-    const maxPayment = { amount: '1', currency: 'USD' }
+    const maxPayment = { value: '1', currency: 'USD' }
     const maxFundingSpend = [limit('eip155:1', evmAsset, 1n)]
     const policy = resolvePolicy({ maxPayment, maxFundingSpend })
 
-    maxPayment.amount = '100'
+    maxPayment.value = '100'
     maxFundingSpend.push(limit('eip155:8453', evmAsset, 1n))
-    expect(policy.maxPayment).toEqual({ amount: '1', currency: 'USD' })
+    expect(policy.maxPayment).toEqual({ value: '1', currency: 'USD' })
     expect(policy.maxFundingSpend).toEqual([limit('eip155:1', evmAsset, 1n)])
     expect(Object.isFrozen(policy)).toBe(true)
     expect(Object.isFrozen(policy.maxPayment)).toBe(true)
@@ -265,7 +263,7 @@ const none: readonly TrustedField[] = []
 describe('assertRequirement', () => {
   const display = (value: string, decimals: number, payment: bigint) => ({
     payment: { ...requirement, amount: payment, currency: 'USD', decimals },
-    policy: { maxPayment: { amount: value, currency: 'USD' } },
+    policy: { maxPayment: { value: value, currency: 'USD' } },
     trusted: [both],
   })
   const untrusted = invalidPayment(
@@ -392,7 +390,7 @@ describe('assertRequirement', () => {
     {
       name: 'a large payment whose challenge overstates its decimals',
       payment: { ...requirement, amount: 10n ** 12n, currency: 'USD', decimals: 18 },
-      policy: { maxPayment: { amount: '0.25', currency: 'USD' } },
+      policy: { maxPayment: { value: '0.25', currency: 'USD' } },
       error: untrusted,
       trusted: [none, ['currency'], ['decimals']],
     },
@@ -498,7 +496,7 @@ describe('parseUnits', () => {
       fc.property(limitAmount, ({ whole, fraction }) => {
         const value = fraction ? `${whole}.${fraction}` : `${whole}`
         const decimals = fraction.length
-        const policy = resolvePolicy({ maxPayment: { amount: value, currency: 'USD' } })
+        const policy = resolvePolicy({ maxPayment: { value: value, currency: 'USD' } })
         const at = parseUnits(value, decimals)
         const payment = { ...requirement, currency: 'USD', decimals }
 

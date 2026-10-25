@@ -52,3 +52,8 @@ export function parseNetwork(network: string): string {
 export function invalidPayment(message: string, cause?: unknown): PaymentPolicyError {
   return new InvalidPaymentError(message, { cause })
 }
+
+/** A signing failure as an `Error`, for `paymentFailed`; non-errors get a fixed message. */
+export function signingError(cause: unknown): Error {
+  return cause instanceof Error ? cause : new Error('Payment signing failed')
+}

@@ -79,7 +79,7 @@ const backends = [
     create: () => {
       const path = mkdtempSync(join(tmpdir(), 'machine-fetch-model-'))
       directories.push(path)
-      return () => fileStore(path)
+      return () => fileStore({ directory: path })
     },
   },
 ]

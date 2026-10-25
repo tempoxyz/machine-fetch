@@ -1,5 +1,5 @@
 import type { Address } from 'viem'
-import { FundingError, InvalidConfigurationError, SourceBalanceError } from '../core/errors.js'
+import { FundingError, InvalidConfigurationError } from '../core/errors.js'
 import { immutableSnapshot } from '../core/immutable.js'
 import { assetKey, isRecord } from '../core/validate.js'
 import type {
@@ -10,17 +10,18 @@ import type {
   EvmTokenAccount,
 } from '../interfaces/cross-chain.js'
 import type { EvmClient } from '../interfaces/evm.js'
+import { viemBalance, viemDelivered } from './evm-delivery.js'
+import { clientsOf } from './evm-tx.js'
+import { depositoriesOf, relayChains } from './relay-order.js'
+import { viemStatus } from './relay-status.js'
+import { type RelayViem, viemGuarantees, viemSubmit } from './relay-viem.js'
 import {
-  clientsOf,
-  depositoriesOf,
-  type RelayViem,
-  relayChains,
-  viemBalance,
-  viemDelivered,
-  viemGuarantees,
-  viemStatus,
-  viemSubmit,
-} from './relay-viem.js'
+  assertCovers,
+  assertSpendLimit,
+  readSourceBalance,
+  type SpendLimit,
+  same,
+} from './shared.js'
 
 /** Transaction fields returned in a Relay Protocol step. Execution must validate them before use. */
 export type RelayTx = Readonly<Record<string, unknown>> &
@@ -123,6 +124,16 @@ export type RelayProtocolRouteOptions = Readonly<{
    */
   balance?: boolean | ((account: EvmTokenAccount) => bigint | Promise<bigint>) | undefined
   /**
+   * Reads how much of a token the source account's signer may still spend, in atomic units, or
+   * `undefined` when it is unrestricted, such as an access key's remaining spending limit from
+   * Viem's `Actions.accessKey.getRemainingLimit`; called with these options as `this`. Each
+   * approval of the input and each pull of it counts against the limit, so a contract deposit
+   * with its approval needs twice the quoted input and a deposit-address transfer once. A quote
+   * the limit cannot cover is refused with `Funder.FundingLimitError` (`setting: 'spendLimit'`)
+   * before gas is estimated.
+   */
+  spendLimit?: SpendLimit | undefined
+  /**
    * Validate executable source debits, gas maxima, and quote validity before submission. Return
    * gas and other fees outside Relay's itemization: `quote` adds the relayer and app fees Relay
    * itemizes in the source asset as provider fees inside the input.
@@ -219,6 +230,8 @@ export function relayProtocolRoute(
     typeof options.balance !== 'function'
   )
     throw new InvalidConfigurationError('Relay Protocol balance must be a boolean or a function')
+  if (options.spendLimit !== undefined && typeof options.spendLimit !== 'function')
+    throw new InvalidConfigurationError('Relay Protocol spendLimit must be a function')
   if (options.balance === true && options.clients === undefined)
     throw new InvalidConfigurationError('Relay Protocol balance: true needs Viem clients')
   const clients = clientsOf(options.clients ?? {})
@@ -242,6 +255,7 @@ export function relayProtocolRoute(
       : typeof options.balance === 'function'
         ? options.balance.bind(options)
         : undefined
+  const spendLimit = options.spendLimit?.bind(options)
   return Object.freeze({
     name: options.name ?? 'relay-protocol',
     executionMode: 'bounded',
@@ -254,15 +268,27 @@ export function relayProtocolRoute(
             .filter((chainId) => pinned.has(chainId))
             .map((chainId) => viem.chains(chainId, request.signal)),
         )
-      const held = sourceBalance ? await readSourceBalance(sourceBalance, request) : undefined
+      const held = sourceBalance
+        ? await readSourceBalance(sourceBalance, request, 'Relay Protocol')
+        : undefined
       // Before guarantees: estimating gas for a deposit the account cannot cover would revert.
-      assertCovers(request, held, amountIn, '')
+      assertCovers(request, held, amountIn, 'Relay Protocol deposit', '')
+      // Each approval of the input and each pull of it counts against a spending limit.
+      if (spendLimit)
+        await assertSpendLimit(
+          spendLimit,
+          request,
+          request.from.asset,
+          amountIn * BigInt(Math.max(1, transactionCount(quote))),
+          'Relay Protocol deposit',
+        )
       const limits = limitsOf(await guarantees({ quote, request }))
       // Then with the gas the guarantees charge in the source asset, which the same balance pays.
       assertCovers(
         request,
         held,
         limits.maxAmountIn + sourceFees(limits, request),
+        'Relay Protocol deposit',
         ', gas included',
       )
       // The funder validates these bounds against the quote and policy before claiming.
@@ -297,37 +323,6 @@ export function relayProtocolRoute(
             viemDelivered(viem, input),
         }),
   })
-}
-
-/** The funding account's balance of the source asset, checked to be a non-negative bigint. */
-async function readSourceBalance(
-  read: (account: EvmTokenAccount) => bigint | Promise<bigint>,
-  request: CrossChainRequest,
-): Promise<bigint> {
-  const held: unknown = await read(request.from)
-  if (typeof held !== 'bigint' || held < 0n)
-    throw new FundingError('Relay Protocol source balance must be a non-negative bigint')
-  return held
-}
-
-/**
- * Refuses a quote whose debit the funding account does not hold, before anything is signed; an
- * unread balance refuses nothing.
- */
-function assertCovers(
-  request: CrossChainRequest,
-  held: bigint | undefined,
-  required: bigint,
-  what: string,
-): void {
-  // Stryker disable next-line ConditionalExpression: undefined < bigint is false, so the guard only narrows
-  if (held !== undefined && held < required)
-    throw new SourceBalanceError(
-      { network: request.from.network, asset: request.from.asset, required, held },
-      {
-        message: `Relay Protocol deposit needs ${required} atomic units of ${request.from.asset}${what}; the funding account holds ${held}`,
-      },
-    )
 }
 
 /** Fees outside the input that the source account pays in the source asset, such as Tempo gas. */
@@ -392,17 +387,17 @@ function parseQuote(value: unknown, request: CrossChainRequest): Parsed {
     throw new FundingError('Relay Protocol quote is missing currency details')
   if (
     input.currency.chainId !== request.from.chainId ||
-    !sameAddress(input.currency.address, request.from.asset)
+    !same(input.currency.address, request.from.asset)
   )
     throw new FundingError('Relay Protocol quote changed the source asset')
   if (
     output.currency.chainId !== request.to.chainId ||
-    !sameAddress(output.currency.address, request.to.asset)
+    !same(output.currency.address, request.to.asset)
   )
     throw new FundingError('Relay Protocol quote changed the destination asset')
-  if (!sameAddress(sender, request.from.owner))
+  if (!same(sender, request.from.owner))
     throw new FundingError('Relay Protocol quote changed the source account')
-  if (!sameAddress(recipient, request.to.owner))
+  if (!same(recipient, request.to.owner))
     throw new FundingError('Relay Protocol quote changed the destination account')
   if (output.amount !== request.amountOut.toString())
     throw new FundingError('Relay Protocol quote changed the exact output amount')
@@ -456,7 +451,7 @@ function providerFees(
     if (amount === 0n) continue
     if (
       fee.currency.chainId !== request.from.chainId ||
-      !sameAddress(fee.currency.address, request.from.asset)
+      !same(fee.currency.address, request.from.asset)
     )
       throw new FundingError(`Relay Protocol ${name} fee is not in the source asset`)
     fees.push({
@@ -507,6 +502,10 @@ function isList(shape: Shape | readonly [Shape]): shape is readonly [Shape] {
   return Array.isArray(shape)
 }
 
-function sameAddress(value: unknown, expected: string): boolean {
-  return typeof value === 'string' && value.toLowerCase() === expected.toLowerCase()
+/** Source transactions the quote's steps ask for: one per item carrying transaction data. */
+function transactionCount(quote: RelayApiQuote): number {
+  return quote.steps.reduce(
+    (count, step) => count + (step.items ?? []).filter((item) => item.data !== undefined).length,
+    0,
+  )
 }

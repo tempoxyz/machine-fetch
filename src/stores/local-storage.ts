@@ -1,11 +1,20 @@
 import { OperationStoreError } from '../core/errors.js'
-import type { CrossChainOperation, CrossChainOperationStore } from '../interfaces/cross-chain.js'
+import type {
+  CrossChainOperation,
+  CrossChainOperationListError,
+  CrossChainOperationStore,
+} from '../interfaces/cross-chain.js'
 import {
+  checkComplete,
   checkReference,
   checkRelease,
   deserialize,
   guardStore,
+  isPrunable,
+  pruneCutoff,
   serialize,
+  serializeClaim,
+  storeError,
 } from './serialization.js'
 
 /** Browser storage and same-origin locks; use the same prefix in every tab sharing operations. */
@@ -31,6 +40,14 @@ export function localStorageStore(
     const value = storage.getItem(key(id))
     return value === null ? undefined : deserialize(value, id)
   }
+  /** The operation, or undefined when it is absent or unreadable. */
+  const readable = (id: string) => {
+    try {
+      return get(id)
+    } catch {
+      return undefined
+    }
+  }
   /** The ID candidate in a storage key; only keys that `key` reproduces exactly belong here. */
   const candidateId = (storageKey: string | null): unknown => {
     try {
@@ -39,23 +56,35 @@ export function localStorageStore(
       // Not JSON, so not a key this store wrote; the result is undefined and the key is skipped.
     }
   }
+  /** IDs of every record under this prefix, collected first since removal shifts indices. */
+  const ids = () => {
+    const found: string[] = []
+    for (let index = 0; index < storage.length; index++) {
+      const storageKey = storage.key(index)
+      const id = candidateId(storageKey)
+      if (typeof id === 'string' && key(id) === storageKey) found.push(id)
+    }
+    return found
+  }
   return guardStore({
     get,
     list() {
       const operations: CrossChainOperation[] = []
-      for (let index = 0; index < storage.length; index++) {
-        const storageKey = storage.key(index)
-        const id = candidateId(storageKey)
-        if (typeof id !== 'string' || key(id) !== storageKey) continue
-        // Another tab may remove an operation while this one enumerates.
-        const operation = get(id)
-        if (operation) operations.push(operation)
+      const errors: CrossChainOperationListError[] = []
+      for (const id of ids()) {
+        try {
+          // Another tab may remove an operation while this one enumerates.
+          const operation = get(id)
+          if (operation) operations.push(operation)
+        } catch (cause) {
+          errors.push({ key: key(id), error: storeError(cause) })
+        }
       }
-      return operations
+      return { operations, errors }
     },
     claim(operation) {
       // Snapshot before waiting for another tab's lock.
-      const value = serialize(operation)
+      const value = serializeClaim(operation)
       const id = operation.id
       return locks.request(key(id), () => {
         if (storage.getItem(key(id)) !== null) return false
@@ -75,6 +104,29 @@ export function localStorageStore(
         checkRelease(get(id))
         storage.removeItem(key(id))
       })
+    },
+    complete(id) {
+      return locks.request(key(id), () => {
+        const operation = get(id)
+        checkComplete(operation)
+        if (operation.completedAt !== undefined) return
+        storage.setItem(key(id), serialize({ ...operation, completedAt: Date.now() }))
+      })
+    },
+    async prune(options) {
+      const cutoff = pruneCutoff(options)
+      const pruned: string[] = []
+      for (const id of ids()) {
+        // Unreadable records are left for list to report; prune never deletes what it cannot read.
+        const removed = await locks.request(key(id), () => {
+          const operation = readable(id)
+          if (!operation || !isPrunable(operation, cutoff)) return false
+          storage.removeItem(key(id))
+          return true
+        })
+        if (removed) pruned.push(id)
+      }
+      return pruned
     },
   })
 }

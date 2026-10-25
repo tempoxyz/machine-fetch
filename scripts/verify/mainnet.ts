@@ -11,9 +11,9 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { x402Client } from '@x402/core/client'
 import { ExactEvmScheme } from '@x402/evm/exact/client'
-import { MachineFetch } from 'machine-fetch'
 import { type CrossChain, CrossChainFunder } from 'machine-fetch/cross-chain'
 import type { Evm } from 'machine-fetch/evm'
+import { MppxFetch } from 'machine-fetch/mppx'
 import { RelayProtocolRoute } from 'machine-fetch/relay'
 import { X402Fetch } from 'machine-fetch/x402'
 
@@ -77,7 +77,7 @@ const receiptTimeoutMs = 60_000
 const logPageBlocks = 500n // Base's public RPC limits eth_getLogs to 500 blocks per request.
 const quoteAmounts = ['10000', '50000'] // Exact outputs allowed for read-only quote cases.
 // Funding limits for payments and top-ups; maxPayment applies only to payments.
-const fundingLimits = { maxSlippageBps: 50, deadlineSeconds: 120 }
+const fundingLimits = { maxSlippageBps: 50, deadlineMs: 120_000 }
 const policy = {
   maxPayment: [{ network: 'eip155:8453', asset: baseUsdc, amount: paymentAmount }],
   ...fundingLimits,
@@ -328,10 +328,7 @@ export async function verify() {
                 })
           return {
             maxAmountIn: BigInt(quote.details?.currencyIn?.amount ?? '0'),
-            expiresAt: Math.min(
-              request.deadline,
-              Math.floor(Date.now() / 1000) + quoteValiditySeconds,
-            ),
+            expiresAt: Math.min(request.deadlineAt, Date.now() + quoteValiditySeconds * 1_000),
             fees: [
               {
                 kind: 'gas' as const,
@@ -452,9 +449,10 @@ export async function verify() {
         return existsSync(file) ? read<CrossChain.Operation>(file) : undefined
       },
       list() {
-        return readdirSync(runDir)
+        const operations = readdirSync(runDir)
           .filter((name) => name.endsWith('-operation.json'))
           .map((name) => read<CrossChain.Operation>(join(runDir, name)))
+        return { operations, errors: [] }
       },
       claim(operation: CrossChain.Operation) {
         try {
@@ -778,7 +776,7 @@ export async function verify() {
         }
         const paid =
           adapter === 'mppx'
-            ? MachineFetch.create({
+            ? MppxFetch.create({
                 ...options,
                 methods: [evm({ account: guardedPayer, currencies: [evm.assets.base.USDC] })],
                 maxPaymentRetries: 1,
@@ -947,7 +945,7 @@ export async function verify() {
             guarantees: ({ quote, request }) => ({
               maxAmountIn: BigInt(quote.details?.currencyIn?.amount ?? '0'),
               fees: [],
-              expiresAt: request.deadline,
+              expiresAt: request.deadlineAt,
             }),
             status: () => ({ status: 'actionRequired' }),
             submit: () => {
@@ -961,7 +959,7 @@ export async function verify() {
               from: asset(quote.from),
               to: asset(quote.to),
               amountOut: BigInt(quote.amount),
-              deadline: Math.floor(Date.now() / 1000) + fundingLimits.deadlineSeconds,
+              deadlineAt: Date.now() + fundingLimits.deadlineMs,
               maxSlippageBps: fundingLimits.maxSlippageBps,
               signal: AbortSignal.timeout(20_000),
             })

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { MachineFetch, Policy } from 'machine-fetch'
+import { Policy } from 'machine-fetch'
+import { MppxFetch } from 'machine-fetch/mppx'
 import { Receipt } from 'mppx'
 import { tempo } from 'mppx/client'
 import {
@@ -165,7 +166,7 @@ export async function verifyTempo() {
         }
       }
       const events: string[] = []
-      const fetchPaid = MachineFetch.create({
+      const fetchPaid = MppxFetch.create({
         methods: [
           tempo.charge({
             account,
@@ -177,7 +178,7 @@ export async function verifyTempo() {
         autoSwap: {
           tokens: [defineToken({ addresses: { 4217: token }, currency: 'USD', decimals: 6 })],
         },
-        maxPayment: { amount: formatUnits(paymentAmount, 6), currency: 'USD' },
+        maxPayment: { value: formatUnits(paymentAmount, 6), currency: 'USD' },
         maxSlippageBps: 50,
         maxPaymentRetries: 1,
         onPaymentRequired: () => void events.push('payment.challenge'),

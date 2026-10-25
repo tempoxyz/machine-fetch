@@ -6,8 +6,8 @@ Behavior is specified in [SPEC.md](../SPEC.md); guides are in [INTEGRATIONS.md](
 
 | Entry point | Modules |
 | --- | --- |
-| [`machine-fetch`](#machine-fetch) | [`Errors`](#errors), [`Funder`](#funder), [`MachineFetch`](#machinefetch), [`Payment`](#payment), [`Policy`](#policy) |
-| [`machine-fetch/cross-chain`](#machine-fetchcross-chain) | [`CrossChain`](#crosschain), [`CrossChainFunder`](#crosschainfunder) |
+| [`machine-fetch`](#machine-fetch) | [`Budget`](#budget), [`Errors`](#errors), [`Funder`](#funder), [`MachineFetch`](#machinefetch), [`Payment`](#payment), [`Policy`](#policy) |
+| [`machine-fetch/cross-chain`](#machine-fetchcross-chain) | [`CrossChain`](#crosschain), [`CrossChainFunder`](#crosschainfunder), [`OperationStore`](#operationstore) |
 | [`machine-fetch/evm`](#machine-fetchevm) | [`Evm`](#evm), [`EvmFunder`](#evmfunder), [`EvmRoute`](#evmroute) |
 | [`machine-fetch/mppx`](#machine-fetchmppx) | [`MppxFetch`](#mppxfetch) |
 | [`machine-fetch/privy`](#machine-fetchprivy) | [`PrivyRoute`](#privyroute) |
@@ -20,24 +20,102 @@ Behavior is specified in [SPEC.md](../SPEC.md); guides are in [INTEGRATIONS.md](
 
 ## `machine-fetch`
 
+### `Budget`
+
+Spending caps shared by many payments. A budget is an `authorize` hook: pass it as `authorize`, or call it from your own hook, to reserve each payment against one total.
+
+#### `Budget.create`
+
+Creates a budget of `total`, shared by every payment it authorizes, concurrent ones included. A payment reserves its amount when authorized, is committed once its credential may have reached the server, and is released when nothing was signed or sent. A payment that does not fit what remains fails with `Policy.LimitExceededError` before funding or signing.
+
+```ts
+const budget = Budget.create({ total: { value: '5', currency: 'USD' } })
+const fetchPaid = MachineFetch.from(client, { funders, authorize: budget })
+await fetchPaid(url)
+console.log(budget.remaining())
+```
+
+```ts
+const create: <const total extends Budget.Total>(options: create.Options<total>) => BudgetType<total>
+```
+
+#### `Budget.create.ErrorType`
+
+Errors `create` can throw while validating `total`.
+
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+```
+
+#### `Budget.create.Options`
+
+Options for `create`.
+
+```ts
+type Options<total extends Budget.Total = Budget.Total> = Readonly<{
+    /**
+     * Most the budget lets payments spend. A currency total counts only payments whose currency and
+     * decimals a matching funder vouched for; an asset total counts only payments in that asset.
+     */
+    total: total;
+}>;
+```
+
+#### `Budget.Amount`
+
+The shape of a budget's amounts: `Policy.Money` for a currency total, else `Policy.AssetAmount`.
+
+```ts
+type Amount<total extends Budget.Total> = total extends Policy.Money ? Policy.Money : Policy.AssetAmount;
+```
+
+#### `Budget.Budget`
+
+A spending cap shared by concurrent payments, usable as machine-fetch's `authorize` hook. Each authorized payment reserves its amount; machine-fetch commits it when a credential may have reached the server and releases it when nothing was signed or sent.
+
+```ts
+type Budget<total extends Budget.Total = Budget.Total> = {
+    /** Reserves the plan's amount, or throws when it does not fit the remaining budget. */
+    <context>(plan: Payment.Plan<context>, context: Payment.Context): MachineFetch.Authorization;
+    /** The configured total. */
+    readonly total: Budget.Amount<total>;
+    /** Total minus spent and reserved amounts. */
+    remaining(): Budget.Amount<total>;
+    /** Amounts committed by payments whose credential may have reached a server. */
+    spent(): Budget.Amount<total>;
+    /** Amounts held by payments in flight. */
+    reserved(): Budget.Amount<total>;
+};
+```
+
+#### `Budget.Total`
+
+A budget's total: a display amount in a reference currency, or an amount of one asset.
+
+```ts
+type Total = Policy.Money | Policy.AssetAmount;
+```
+
 ### `Errors`
 
 The base error, shared configuration and store errors, and the union of every error machine-fetch raises. Policy and funding errors live in {@link Policy} and {@link Funder}.
 
 #### `class Errors.BaseError`
 
-Base error for machine-fetch failures. Narrow with `instanceof` or on the namespaced `name`, never on the message. `shortMessage` is the one-line summary; `message` adds context, a hint, and a link to the error reference.
+Base error for machine-fetch failures. Narrow with `instanceof` or on the namespaced `name`, never on the message. `shortMessage` is the one-line summary; `message` adds context, a hint, details, a link to the error's reference, and the machine-fetch version.
 
 ```ts
 class BaseError extends Error {
   constructor(shortMessage: string, options?: Errors.Options & Readonly<{
         hint?: string | undefined;
+        docsPath?: string | undefined;
     }>);
   readonly details: string | undefined;
   readonly docsUrl: string;
   readonly hint: string | undefined;
   readonly metaMessages: readonly string[] | undefined;
   readonly shortMessage: string;
+  readonly version: string;
   walk(): unknown;
   walk(match: (error: unknown) => boolean): unknown;
 }
@@ -78,7 +156,7 @@ type BaseErrorType = Errors.BaseError & {
 Every error machine-fetch raises, discriminated by `name`. A paid request can also reject with upstream errors from Fetch, the protocol client, or a funder, so keep a default branch.
 
 ```ts
-type ErrorType = MachineFetch.DisposedErrorType | Errors.InvalidConfigurationErrorType | Policy.InvalidPaymentErrorType | Policy.LimitExceededErrorType | Funder.FundingErrorType | Funder.NoRouteErrorType | Funder.InsufficientFundsErrorType | Funder.FundingLimitErrorType | Funder.SourceBalanceErrorType | Funder.FundingRecoveryErrorType | Errors.OperationStoreErrorType;
+type ErrorType = Errors.ErrorType | Errors.GlobalErrorType;
 ```
 
 #### `Errors.GlobalErrorType`
@@ -99,6 +177,14 @@ type GlobalErrorType<name extends string = 'Error'> = Error & {
 type InvalidConfigurationErrorType = Errors.InvalidConfigurationError & {
     name: 'Errors.InvalidConfigurationError';
 };
+```
+
+#### `Errors.Name`
+
+The `name` of every error machine-fetch raises.
+
+```ts
+type Name = 'Errors.BaseError' | 'Errors.InvalidConfigurationError' | 'Errors.OperationStoreError' | 'MachineFetch.DisposedError' | 'Policy.InvalidPaymentError' | 'Policy.LimitExceededError' | 'Funder.FundingError' | 'Funder.NoRouteError' | 'Funder.InsufficientFundsError' | 'Funder.SourceBalanceError' | 'Funder.FundingLimitError' | 'Funder.FundingRecoveryError' | 'CrossChainFunder.OperationMismatchError';
 ```
 
 #### `Errors.OperationStoreErrorType`
@@ -158,6 +244,7 @@ A funder could not prepare the required asset, and no funds moved. Custom funder
 class FundingError extends Errors.BaseError {
   constructor(shortMessage: string, options?: Errors.Options & Readonly<{
         hint?: string | undefined;
+        docsPath?: string | undefined;
     }>);
 }
 ```
@@ -206,6 +293,7 @@ The configured account does not have enough spendable balance.
 class InsufficientFundsError extends Funder.FundingError {
   constructor(shortMessage: string, options?: Errors.Options & Readonly<{
         hint?: string | undefined;
+        docsPath?: string | undefined;
     }>);
 }
 ```
@@ -296,7 +384,7 @@ type Context = Payment.Context & Readonly<{
     policy: Policy.Policy & Readonly<{
         sameCurrencyOnly: boolean;
         maxSlippageBps: number;
-        deadlineSeconds: number;
+        deadlineMs: number;
     }>;
 }>;
 ```
@@ -312,13 +400,13 @@ type Funder<context = never> = Readonly<{
     /** Declares that preparation enforces every configured `maxFundingSpend` ceiling. */
     enforcesFundingSpend?: boolean | undefined;
     /**
-     * Funding deadline, an integer from 1 to 86400 seconds, that this funder receives in
-     * `context.policy.deadlineSeconds` when policy leaves `deadlineSeconds` unset. An explicit policy
+     * Funding deadline in milliseconds, an integer from 1 to 86400000, that this funder receives in
+     * `context.policy.deadlineMs` when policy leaves `deadlineMs` unset. An explicit policy
      * deadline always wins. Declare it when funding routinely outlasts the policy default, as
      * cross-chain delivery does.
-     * @default the policy default, 30
+     * @default the policy default, 30000
      */
-    defaultDeadlineSeconds?: number | undefined;
+    defaultDeadlineMs?: number | undefined;
     /**
      * Return undefined to decline, or enrich missing metadata while preserving the selected payment.
      * Funders are tried in order; omitting resolve makes this funder a catch-all.
@@ -329,6 +417,12 @@ type Funder<context = never> = Readonly<{
      * are trusted. Never list a field whose value the server sent.
      */
     resolve?: ((requirement: Payment.Requirement) => Payment.Requirement | Funder.Resolution | undefined | Promise<Payment.Requirement | Funder.Resolution | undefined>) | undefined;
+    /**
+     * Quotes how the funder would fund `requirement`, one entry per viable route in its preference
+     * order, without claiming an operation or moving funds. Return an empty list when no route
+     * applies. Omitting it makes `Payment.quote` return no quotes for this funder.
+     */
+    quote?: ((requirement: Payment.Requirement, context: Funder.QuoteContext) => readonly Funder.Quote[] | Promise<readonly Funder.Quote[]>) | undefined;
     /**
      * Called only for the first matching funder, after policy validation.
      * Ensure the requested balance or return adapter context; rejection aborts credential creation.
@@ -395,6 +489,34 @@ type NoRouteErrorType = Funder.NoRouteError & {
 };
 ```
 
+#### `Funder.Quote`
+
+A funder's estimate of what funding one payment would cost, without moving funds. Amounts are what funding debits on top of the payment itself.
+
+```ts
+type Quote = Readonly<{
+    /** Route that would fund the payment, or the funder's name when it has a single route. */
+    route: string;
+    /**
+     * Most of each asset funding may debit, fees and gas included, in atomic units; empty when the
+     * payment asset is already held.
+     */
+    maxDebit: readonly Policy.AssetAmount[];
+    /** Fees and gas, already included in `maxDebit`, itemized per asset. @default [] */
+    fees?: readonly Policy.AssetAmount[] | undefined;
+    /** When the quote stops being valid, in milliseconds since the Unix epoch; unset never expires. */
+    expiresAt?: number | undefined;
+}>;
+```
+
+#### `Funder.QuoteContext`
+
+Context available while a funder quotes; quoting claims no operation and moves no funds.
+
+```ts
+type QuoteContext = Omit<Funder.Context, 'operationId'>;
+```
+
 #### `Funder.Receipt`
 
 Evidence that a payment asset was already available or acquired.
@@ -459,42 +581,7 @@ type TrustedField = 'currency' | 'decimals';
 
 ### `MachineFetch`
 
-The paid Fetch function. `create` pays MPP and x402 challenges through Mppx; `from` wraps any other protocol client.
-
-#### `MachineFetch.create`
-
-Creates a paid Fetch function from Mppx methods plus machine-fetch funders and policy. Mppx pays both MPP and x402 challenges: add the `evm` method for x402 offers on EVM chains. Tempo payments in pathUSD or USDC swap from the other atomically when the wallet lacks the requested token; see `autoSwap`.
-
-```ts
-import { MachineFetch } from 'machine-fetch'
-import { evm, tempo } from 'mppx/client'
-
-const fetchPaid = MachineFetch.create({
-  methods: [tempo({ account }), evm({ account })],
-  maxPayment: { amount: '0.25', currency: 'USD' },
-})
-const response = await fetchPaid('https://api.example.com/data')
-```
-
-```ts
-const create: <const methods extends Mppx.Methods, const transport extends Transport.AnyTransport = Transport.Transport>(options: create.Options<methods, transport>) => MachineFetch.MachineFetch
-```
-
-#### `MachineFetch.create.ErrorType`
-
-Errors `create` can throw while validating options.
-
-```ts
-type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
-```
-
-#### `MachineFetch.create.Options`
-
-Options for `create`: Mppx's own options, minus `onChallenge` and `polyfill`, plus machine-fetch's.
-
-```ts
-type Options<methods extends Mppx.Methods = Mppx.Methods, transport extends Transport.AnyTransport = Transport.Transport> = Readonly<Omit<Mppx.create.Config<methods, transport>, 'onChallenge' | 'polyfill'> & Omit<MachineFetchOptions<unknown>, 'client'> & MppxAutoSwapOptions>;
-```
+The paid Fetch function. `from` wraps any protocol client; `MppxFetch.create` in `machine-fetch/mppx` builds one from Mppx methods.
 
 #### `MachineFetch.from`
 
@@ -505,7 +592,7 @@ const fetchPaid = MachineFetch.from(MppxFetch.client(mppx), { funders, maxPaymen
 ```
 
 ```ts
-const from: <context = never>(client: Payment.Client<context>, options?: from.Options<context>) => MachineFetch.MachineFetch
+const from: <context = never>(client: Payment.Client<context>, options?: MachineFetch.Options<context>) => X402Fetch.MachineFetch
 ```
 
 #### `MachineFetch.from.ErrorType`
@@ -516,12 +603,18 @@ Errors `from` can throw while validating options.
 type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
 ```
 
-#### `MachineFetch.from.Options`
+#### `MachineFetch.receipt`
 
-Options for `from`: funders, policy, payer, and lifecycle callbacks.
+Decodes the protocol receipt of a paid response: an MPP `Payment-Receipt` or x402 `PAYMENT-RESPONSE` header that reports success. Returns undefined for a response without one or with a malformed one. The receipt is server data: evidence, not proof of settlement.
 
 ```ts
-type Options<context = never> = Omit<MachineFetchOptions<context>, 'client'>;
+const response = await fetchPaid(url)
+const receipt = MachineFetch.receipt(response)
+if (receipt?.transactionHash) console.log(receipt.transactionHash)
+```
+
+```ts
+const receipt: (response: Response) => MachineFetch.Receipt | undefined
 ```
 
 #### `class MachineFetch.DisposedError`
@@ -534,87 +627,23 @@ class DisposedError extends Errors.BaseError {
 }
 ```
 
-#### `MachineFetch.AutoSwap`
+#### `MachineFetch.Authorization`
 
-Tempo auto-swap settings for Mppx charges. `false` never swaps; `true` swaps from Mppx's default inputs (pathUSD, USDC, and OUSD); `{ tokens }` also trusts and swaps from the given Viem tokens, first and in order. Only inputs with the requested token's decimals are offered, so Mppx's parity bound on each swap's input holds in every input's units.
+Settles one authorized payment. Machine-fetch calls exactly one of them, at most once: `commit` when a credential may have reached the server, `release` when nothing was signed or sent.
 
 ```ts
-type AutoSwap = boolean | Readonly<{
-    /**
-     * Viem tokens to swap from first, in order, on each chain in their `addresses`. They are also
-     * trusted payment tokens: a Tempo payment in one resolves the token's `currency` and
-     * `decimals`, which a currency `maxPayment` needs. Each must declare a `currency`. Mppx
-     * appends its default inputs to every swap list, so this sets priority and is not an
-     * allowlist, unless the requested token's decimals differ from those defaults' six.
-     * @default []
-     */
-    tokens?: readonly Token[] | undefined;
-    /**
-     * Reads how much of an input token the signer may still spend, in atomic units, or
-     * `undefined` when it is unrestricted: an access key's remaining spending limit, such as
-     * from Viem's `Actions.accessKey.getRemainingLimit`. A swap's `approve` of the DEX and the
-     * DEX's pull of the input each count against that limit, so an input is offered only when it
-     * covers twice the swap's maximum input, the payment amount plus `maxSlippageBps`. A key with
-     * less passes a single-spend check and then reverts in simulation. With this set, the
-     * context asks Mppx to swap only from the inputs offered (`fallback: false`, Mppx 0.13.6 and
-     * later), and auto-swap is disabled when none qualifies.
-     */
-    spendLimit?: MachineFetch.AutoSwapSpendLimit | undefined;
-    /**
-     * Reads the payer's balance of a Tempo token, in atomic units. With it, a payer that holds
-     * the requested token is not offered a swap, and the payment gets an `available` receipt;
-     * otherwise only inputs it holds at least the swap's maximum input of, the payment amount
-     * plus `maxSlippageBps`, are offered (`fallback: false`). When no input qualifies, `prepare`
-     * rejects before signing with `Funder.NoRouteError`, whose cause holds one refusal per
-     * input: `Funder.SourceBalanceError` when the payer holds too little, else
-     * `Funder.FundingLimitError` with `setting: 'spendLimit'` when `spendLimit` is too low.
-     * Without it, a `spendLimit` that rules out every input disables the swap instead, because
-     * the payer may already hold the requested token.
-     */
-    balance?: MachineFetch.AutoSwapBalance | undefined;
-    /**
-     * Return `true` to leave the payment to another settlement the method supports, such as a
-     * machine token Mppx tries first: auto-swap is disabled for it, and no balance or limit is
-     * read. Called before any other read, for every payment the funder would prepare.
-     */
-    defer?: MachineFetch.AutoSwapDefer | undefined;
+type Authorization = Readonly<{
+    commit?: (() => void) | undefined;
+    release?: (() => void) | undefined;
 }>;
 ```
 
-#### `MachineFetch.AutoSwapBalance`
+#### `MachineFetch.Authorize`
 
-Balance of a Tempo token held by one payment's payer, in atomic units.
-
-```ts
-type AutoSwapBalance = (input: Readonly<{
-    network: string;
-    token: Address;
-    /** The account that will sign the payment, when the host supplied it. */
-    payer?: string | undefined;
-}>) => bigint | Promise<bigint>;
-```
-
-#### `MachineFetch.AutoSwapDefer`
-
-Whether another settlement takes a payment, so the Tempo funder must not swap for it.
+Approves a planned payment after metadata resolution and policy, before funding. Throw to block it, such as with `Policy.LimitExceededError`; return an authorization to learn how it settled.
 
 ```ts
-type AutoSwapDefer = (requirement: Payment.Requirement, context: Readonly<{
-    payer?: string | undefined;
-}>) => boolean | Promise<boolean>;
-```
-
-#### `MachineFetch.AutoSwapSpendLimit`
-
-Remaining spendable amount of a Tempo token for one payment's signer.
-
-```ts
-type AutoSwapSpendLimit = (input: Readonly<{
-    network: string;
-    token: Address;
-    /** The account that will sign the payment, when the host supplied it. */
-    payer?: string | undefined;
-}>) => bigint | undefined | Promise<bigint | undefined>;
+type Authorize<context = never> = (plan: Payment.Plan<context>, context: Payment.Context) => MachineFetch.Authorization | undefined | void | Promise<MachineFetch.Authorization | undefined | void>;
 ```
 
 #### `MachineFetch.DisposedErrorType`
@@ -667,13 +696,42 @@ Lifecycle observers. Each runs beside the payment without blocking it, and throw
 ```ts
 type Observers = Readonly<{
     /** Called when a request receives a payment challenge. */
-    onPaymentRequired?: ((event: MachineFetch.PaymentEvent) => void | Promise<void>) | undefined;
+    onPaymentRequired?: ((event: MachineFetch.PaymentEvent) => unknown) | undefined;
     /** Called after a funder acquired or confirmed the payment asset. */
-    onFundingComplete?: ((event: MachineFetch.FundingCompleteEvent) => void | Promise<void>) | undefined;
+    onFundingComplete?: ((event: MachineFetch.FundingCompleteEvent) => unknown) | undefined;
     /** Called when the payment passed policy and funding, just before the credential is signed. */
-    onPaymentReady?: ((event: MachineFetch.PaymentEvent) => void | Promise<void>) | undefined;
-    /** Called when policy, funding, or preparation rejected the payment. */
-    onPaymentFailed?: ((event: MachineFetch.PaymentFailedEvent) => void | Promise<void>) | undefined;
+    onPaymentReady?: ((event: MachineFetch.PaymentEvent) => unknown) | undefined;
+    /** Called when policy, authorization, funding, signing, or the paid request failed. */
+    onPaymentFailed?: ((event: MachineFetch.PaymentFailedEvent) => unknown) | undefined;
+    /** Called when the paid request returned a response after a credential was sent. */
+    onPaymentComplete?: ((event: MachineFetch.PaymentCompleteEvent) => unknown) | undefined;
+}>;
+```
+
+#### `MachineFetch.Options`
+
+Options for `from`: funders, policy, payer, and lifecycle callbacks.
+
+```ts
+type Options<context = never> = MachineFetchFromOptions<context>;
+```
+
+#### `MachineFetch.PaymentCompleteEvent`
+
+Payload of `onPaymentComplete`: the response to the paid request. `requirement` and `amount` are the last payment signed; `credentials` counts every credential sent for this request.
+
+```ts
+type PaymentCompleteEvent = MachineFetch.PaymentEvent & Readonly<{
+    /** Atomic amount of the last payment signed. */
+    amount: bigint;
+    /** Credentials signed and sent for this request; above one only with `allowRepay`. */
+    credentials: number;
+    /** HTTP status of the final response. */
+    status: number;
+    /** The response's protocol receipt, when it carries one. */
+    receipt?: MachineFetch.Receipt | undefined;
+    /** The receipt's transaction hash, when it has one. */
+    transactionHash?: `0x${string}` | undefined;
 }>;
 ```
 
@@ -690,11 +748,28 @@ type PaymentEvent = Readonly<{
 
 #### `MachineFetch.PaymentFailedEvent`
 
-Payload of `onPaymentFailed`: the error that stopped the payment.
+Payload of `onPaymentFailed`: the error that stopped the payment. `credentials` counts the credentials already sent for this request; when it is above zero, funds may have moved.
 
 ```ts
 type PaymentFailedEvent = MachineFetch.PaymentEvent & Readonly<{
     error: Error;
+    credentials: number;
+}>;
+```
+
+#### `MachineFetch.Receipt`
+
+A decoded protocol receipt: an MPP `Payment-Receipt` or x402 `PAYMENT-RESPONSE` header that reports success. Decoded from server data, so it is untrusted evidence, not proof of settlement.
+
+```ts
+type Receipt = Readonly<{
+    protocol: 'mpp' | 'x402';
+    /** Settlement reference: the MPP receipt's `reference` or the x402 `transaction`. */
+    reference?: string | undefined;
+    /** The reference when it is a 32-byte hex transaction hash. */
+    transactionHash?: `0x${string}` | undefined;
+    /** The decoded header JSON. */
+    raw: Readonly<Record<string, unknown>>;
 }>;
 ```
 
@@ -767,6 +842,36 @@ type Options<context = never> = Readonly<{
     }> & Policy.Policy;
 ```
 
+#### `Payment.quote`
+
+Quotes how the plan's funder would fund it, without claiming an operation or moving funds. A funder without `quote`, or a plan without a funder, yields no quotes. Quotes over `maxFundingSpend` and expired ones are dropped; the rest are ranked, those debiting nothing first, then cheapest first among quotes whose first debit is in the same asset.
+
+```ts
+const plan = await Payment.plan(requirement, { funders, maxFundingSpend })
+const [best] = await Payment.quote(plan)
+if (best) console.log(best.route, best.maxDebit)
+```
+
+```ts
+const quote: <context = never>(plan: Payment.Plan<context>, context?: quote.Context) => Promise<readonly Payment.Quote[]>
+```
+
+#### `Payment.quote.Context`
+
+Optional cancellation and payer passed to the funder's `quote`.
+
+```ts
+type Context = Partial<Pick<Payment.Context, 'payer' | 'signal'>>;
+```
+
+#### `Payment.quote.ErrorType`
+
+Errors `quote` can throw. A funder's `quote` may also throw its own errors.
+
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+```
+
 #### `Payment.BeforePayment`
 
 Hook called immediately before a protocol client creates a credential.
@@ -797,12 +902,11 @@ Adapter implemented by an MPP, x402, or future payment client. `context` is the 
 ```ts
 type Client<context = never> = Readonly<{
     /**
-     * Bind the pre-payment hook. Hook rejection must stop signing and propagate to the caller.
-     * Declared as a property so the credential context type is checked strictly.
+     * Bind the payment hooks. `beforePayment` rejection must stop signing and propagate to the
+     * caller; a signing failure after it resolved must be reported with `paymentFailed`. Declared as
+     * a property so the credential context type is checked strictly.
      */
-    bind: (options: Readonly<{
-        beforePayment: Payment.BeforePayment<context>;
-    }>) => Payment.BoundClient;
+    bind: (hooks: Payment.Hooks<context>) => Payment.BoundClient;
     /**
      * Funders the client supplies for payments it knows how to fund, tried after the configured
      * ones. The Mppx client supplies Tempo auto-swap.
@@ -833,6 +937,30 @@ type Context = Readonly<{
 }>;
 ```
 
+#### `Payment.Hooks`
+
+Hooks machine-fetch hands a protocol client when binding it.
+
+```ts
+type Hooks<context = never> = Readonly<{
+    /** Runs policy, authorization, and funding; rejection must stop signing. */
+    beforePayment: Payment.BeforePayment<context>;
+    /**
+     * Call when signing fails after `beforePayment` resolved, then propagate the error. Machine-fetch
+     * always supplies it; it is optional only for hosts that bind a client themselves.
+     */
+    paymentFailed?: Payment.PaymentFailed | undefined;
+}>;
+```
+
+#### `Payment.PaymentFailed`
+
+Reports that credential creation failed after `Payment.BeforePayment` resolved for `context`, so nothing was signed or sent: the payment is released and `onPaymentFailed` fires.
+
+```ts
+type PaymentFailed = (error: Error, context: Payment.Context) => void;
+```
+
 #### `Payment.Plan`
 
 A selected payment after metadata resolution and policy validation. Only plans returned by `planPayment` can be funded; copies and hand-built plans are rejected.
@@ -843,6 +971,8 @@ type Plan<context = never> = Readonly<{
     policy: Funder.Context['policy'];
     /** The first matching funder; absent when the payment proceeds directly. */
     funder?: Funder.Funder<context> | undefined;
+    /** Requirement fields the matching funder vouched for from integrator configuration. */
+    trusted: readonly Funder.TrustedField[];
 }>;
 ```
 
@@ -855,6 +985,16 @@ type Preparation<context = never> = Readonly<{
     context?: context | undefined;
     /** Optional funding evidence; does not establish final payment settlement. */
     funding?: Funder.Receipt | undefined;
+}>;
+```
+
+#### `Payment.Quote`
+
+A `Funder.Quote` that passed policy, labeled with the funder that gave it.
+
+```ts
+type Quote = Funder.Quote & Readonly<{
+    funder: string;
 }>;
 ```
 
@@ -953,8 +1093,11 @@ type Funding = Readonly<{
     sameCurrencyOnly?: boolean | undefined;
     /** Maximum funding slippage, an integer from 0 to 10000 basis points. @default 100 */
     maxSlippageBps?: number | undefined;
-    /** Funding deadline, an integer from 1 to 86400 seconds; not an HTTP/RPC timeout. @default 30 */
-    deadlineSeconds?: number | undefined;
+    /**
+     * Funding deadline in milliseconds, an integer from 1 to 86400000; not an HTTP/RPC timeout.
+     * @default 30000
+     */
+    deadlineMs?: number | undefined;
 }>;
 ```
 
@@ -985,7 +1128,7 @@ A human-readable payment ceiling.
 ```ts
 type Money = Readonly<{
     /** Non-negative base-10 decimal string, without exponent notation. */
-    amount: string;
+    value: string;
     /** Reference currency matched case-insensitively against the payment metadata. */
     currency: string;
 }>;
@@ -1060,6 +1203,16 @@ type Fee = Policy.AssetAmount & Readonly<{
 }>;
 ```
 
+#### `CrossChain.MetadataValue`
+
+A JSON value that operation metadata may hold: finite numbers and plain objects only.
+
+```ts
+type MetadataValue = string | number | boolean | null | readonly MetadataValue[] | Readonly<{
+    [key: string]: MetadataValue;
+}>;
+```
+
 #### `CrossChain.Operation`
 
 Durable identity and immutable funding intent saved before any submission.
@@ -1072,6 +1225,50 @@ type Operation<quote extends CrossChain.Quote = CrossChain.Quote> = Readonly<{
     request: Omit<CrossChain.Request, 'signal'>;
     quote: quote;
     reference?: string | undefined;
+    /**
+     * Caller-supplied JSON, such as an order or invoice ID, persisted with the operation and returned
+     * by `get` and `list`. At most 4096 bytes as UTF-8 JSON; never put secrets in it.
+     */
+    metadata?: CrossChain.OperationMetadata | undefined;
+    /**
+     * Unix time in milliseconds at which the store recorded the operation settled through
+     * `complete`. Set only by the store; a claimed operation must not carry it.
+     */
+    completedAt?: number | undefined;
+}>;
+```
+
+#### `CrossChain.OperationList`
+
+Every readable operation, plus each record that could not be read.
+
+```ts
+type OperationList = Readonly<{
+    operations: readonly CrossChain.Operation[];
+    errors: readonly CrossChain.OperationListError[];
+}>;
+```
+
+#### `CrossChain.OperationListError`
+
+A stored record that could not be read, reported by `list` instead of failing the listing.
+
+```ts
+type OperationListError = Readonly<{
+    /** Where the record lives in the backend, such as a localStorage key or a file name. */
+    key: string;
+    /** Why the record could not be read; its message never includes record contents. */
+    error: Error;
+}>;
+```
+
+#### `CrossChain.OperationMetadata`
+
+Caller-supplied operation metadata: a JSON object of at most 4096 bytes.
+
+```ts
+type OperationMetadata = Readonly<{
+    [key: string]: CrossChain.MetadataValue;
 }>;
 ```
 
@@ -1083,10 +1280,15 @@ Application-owned durable storage; claim must atomically insert only when absent
 type OperationStore = Readonly<{
     get(id: string): CrossChain.Operation | undefined | Promise<CrossChain.Operation | undefined>;
     /**
-     * Every claimed operation that was not released, with its reference when attached, in no
-     * particular order. Completed operations are retained, so reconcile each with `recover`.
+     * Every claimed operation that was neither released nor pruned, with its reference when attached,
+     * in no particular order, and each record that could not be read under `errors`. Operations are
+     * retained until pruned, so reconcile each one without `completedAt` with `recover`.
      */
-    list(): readonly CrossChain.Operation[] | Promise<readonly CrossChain.Operation[]>;
+    list(): CrossChain.OperationList | Promise<CrossChain.OperationList>;
+    /**
+     * Validates the operation like a stored record, then atomically inserts it only when its ID is
+     * absent. Rejects an operation that carries `completedAt`.
+     */
     claim(operation: CrossChain.Operation): boolean | Promise<boolean>;
     /** Atomically attach a reference; reject attempts to replace a different reference. */
     setReference(id: string, reference: string): void | Promise<void>;
@@ -1095,6 +1297,18 @@ type OperationStore = Readonly<{
      * quote. Must reject when a reference is attached. Without it, such operations stay claimed.
      */
     release?: ((id: string) => void | Promise<void>) | undefined;
+    /**
+     * Records that a submitted operation settled, setting `completedAt` to the store's clock once;
+     * later calls keep the first time. Must reject an operation without a reference.
+     */
+    complete?: ((id: string) => void | Promise<void>) | undefined;
+    /**
+     * Deletes every operation whose `completedAt` is before `completedBefore` and returns their
+     * IDs. A pruned ID can be claimed again, so never reuse an operation ID after pruning it.
+     */
+    prune?: ((options: Readonly<{
+        completedBefore: Date;
+    }>) => readonly string[] | Promise<readonly string[]>) | undefined;
 }>;
 ```
 
@@ -1119,7 +1333,7 @@ type QuoteBase = Readonly<{
     amountIn: bigint;
     /** Opaque provider-owned quote data; execution must independently validate it. */
     data?: unknown;
-    /** Unix timestamp in seconds; an expired quote cannot execute. */
+    /** Unix time in milliseconds; an expired quote cannot execute. */
     expiresAt?: number | undefined;
     reference: string;
 }>;
@@ -1133,8 +1347,8 @@ Inputs shared by every quote for one exact-output relay operation.
 type Request = Readonly<{
     /** Exact destination shortfall in atomic units of the destination asset. */
     amountOut: bigint;
-    /** Unix timestamp in seconds bounding the funding operation. */
-    deadline: number;
+    /** Unix time in milliseconds bounding the funding operation. */
+    deadlineAt: number;
     from: Evm.TokenAccount;
     maxSlippageBps: number;
     /**
@@ -1150,12 +1364,12 @@ type Request = Readonly<{
 
 #### `CrossChain.Route`
 
-Resumable relay integration. `bounded` routes (the default) must return `CrossChain.BoundedQuote` guarantees; `provider-managed` routes return estimates and are ineligible under `maxFundingSpend`. Quotes are validated against the mode at runtime.
+Resumable relay integration. `bounded` routes (the default) must return `CrossChain.BoundedQuote` guarantees; `providerManaged` routes return estimates and are ineligible under `maxFundingSpend`. Quotes are validated against the mode at runtime.
 
 ```ts
 type Route<quote extends CrossChain.Quote = CrossChain.Quote> = Readonly<{
     name: string;
-    executionMode?: 'bounded' | 'provider-managed' | undefined;
+    executionMode?: 'bounded' | 'providerManaged' | undefined;
     quote(request: CrossChain.Request): quote | Promise<quote>;
     /**
      * Use `request.operationId` for provider idempotency and recovery, before broadcasting. When the
@@ -1254,7 +1468,21 @@ type Options = Readonly<{
      * @default the first route's `delivered`, if any
      */
     delivered?: CrossChain.DeliveredReader | undefined;
-    from: Evm.TokenAccount;
+    /**
+     * Source accounts the funder may spend, in priority order. Every route is quoted from every
+     * source, and the cheapest eligible quote wins: sources are grouped by currency in the order the
+     * group first appears, and within a currency quotes compare by source cost scaled to the same
+     * decimals; ties keep the earlier source, then the earlier route.
+     */
+    from: Evm.TokenAccount | readonly Evm.TokenAccount[];
+    /**
+     * Metadata saved with each payment's operation, such as an order ID: a JSON object of at most
+     * 4096 bytes, or a function that returns one for the operation. Never put secrets in it.
+     */
+    metadata?: CrossChain.OperationMetadata | ((input: Readonly<{
+        operationId: string;
+        requirement: Payment.Requirement;
+    }>) => CrossChain.OperationMetadata | undefined) | undefined;
     routes: readonly CrossChain.Route[];
     to: Evm.TokenAccount;
     /** Maximum simultaneous route quote calls. @default 4 */
@@ -1266,14 +1494,28 @@ type Options = Readonly<{
     /** Status polling interval. @default 1000 */
     pollIntervalMs?: number | undefined;
     /**
-     * Funding deadline in seconds, an integer from 1 to 86400, for payments whose policy leaves
-     * `deadlineSeconds` unset, and for `ensureBalance` and `recover` without one. Bridges routinely
-     * outlast the 30-second policy default, so an explicit policy deadline applies to cross-chain
-     * funding only when set.
-     * @default 300
+     * Funding deadline in milliseconds, an integer from 1 to 86400000, for payments whose policy
+     * leaves `deadlineMs` unset, and for `ensureBalance` and `recover` without one. Bridges
+     * routinely outlast the 30-second policy default, so an explicit policy deadline applies to
+     * cross-chain funding only when set.
+     * @default 300000
      */
-    deadlineSeconds?: number | undefined;
+    deadlineMs?: number | undefined;
 }>;
+```
+
+#### `class CrossChainFunder.OperationMismatchError`
+
+An operation ID was reused for a different payment, or a different funder configuration: the operation saved under it funds other terms. Nothing was quoted or submitted for this call. `operation` is the saved operation and `status` its route's report, when it could be read.
+
+Recipe: reconcile the saved operation with `recover(error.operation.id)` (its funds may have moved), then retry this payment under a new operation ID. Never reuse an ID for other terms.
+
+```ts
+class OperationMismatchError extends Errors.BaseError {
+  constructor(operation: CrossChain.Operation, status: CrossChain.Status | undefined, options?: Errors.Options);
+  readonly operation: CrossChain.Operation;
+  readonly status: CrossChain.Status | undefined;
+}
 ```
 
 #### `CrossChainFunder.CrossChainFunder`
@@ -1282,14 +1524,20 @@ Payment funding plus explicit, independently budgeted balance replenishment.
 
 ```ts
 type CrossChainFunder = Funder.Funder & Readonly<{
+    /**
+     * Quotes every route from every source for the destination shortfall, ranked like `prepare`
+     * ranks them, without claiming an operation or moving funds; one entry per eligible route and
+     * source, or one with an empty `maxDebit` when the destination already holds the payment.
+     */
+    quote(requirement: Payment.Requirement, context: Funder.QuoteContext): Promise<readonly Funder.Quote[]>;
     ensureBalance(options: CrossChainFunder.EnsureBalanceOptions): Promise<Funder.Receipt | undefined>;
     /**
      * Reconciles an existing operation without quoting or submitting again, within
-     * `deadlineSeconds`, which defaults to the funder's own.
+     * `deadlineMs`, which defaults to the funder's own.
      */
     recover(operationId: string, options?: Readonly<{
         signal?: AbortSignal | undefined;
-        deadlineSeconds?: number | undefined;
+        deadlineMs?: number | undefined;
     }> | undefined): Promise<Funder.Receipt>;
 }>;
 ```
@@ -1305,7 +1553,103 @@ type EnsureBalanceOptions = Readonly<{
     /** Identity shared by quoting and execution; persist it to reconcile ambiguous submission. */
     operationId: string;
     signal?: AbortSignal | undefined;
+    /** Metadata saved with the operation; a JSON object of at most 4096 bytes. */
+    metadata?: CrossChain.OperationMetadata | undefined;
 }> & Policy.Funding;
+```
+
+#### `CrossChainFunder.OperationMismatchErrorType`
+
+`CrossChainFunder.OperationMismatchError` narrowed by `name`.
+
+```ts
+type OperationMismatchErrorType = CrossChainFunder.OperationMismatchError & {
+    name: 'CrossChainFunder.OperationMismatchError';
+};
+```
+
+### `OperationStore`
+
+The record format the built-in operation stores persist, for custom stores to reuse: versioned JSON that round-trips bigints and validates every field on both write and read.
+
+#### `OperationStore.deserialize`
+
+Decodes and validates a record that `serialize` wrote for operation `id`. A corrupt, incompatible, or incomplete record, or one for another ID, throws instead of reading as absent.
+
+```ts
+const deserialize: (serialized: string, id: string) => CrossChain.Operation
+```
+
+#### `OperationStore.deserialize.ErrorType`
+
+Errors `deserialize` can throw.
+
+```ts
+type ErrorType = Errors.OperationStoreErrorType | Errors.GlobalErrorType;
+```
+
+#### `OperationStore.serialize`
+
+Encodes an operation as one versioned JSON string, after validating it exactly as `deserialize` validates a stored record, so an operation that could not be read back is never written. Strings that look like the format's internal tags are escaped.
+
+```ts
+const serialize: (operation: CrossChain.Operation) => string
+```
+
+#### `OperationStore.serialize.ErrorType`
+
+Errors `serialize` can throw.
+
+```ts
+type ErrorType = Errors.OperationStoreErrorType | Errors.GlobalErrorType;
+```
+
+#### `OperationStore.maxMetadataBytes`
+
+Largest operation `metadata`, in bytes of UTF-8 JSON.
+
+```ts
+const maxMetadataBytes: number
+```
+
+#### `OperationStore.OperationStore`
+
+Durable storage for cross-chain operations; the same type as `CrossChain.OperationStore`.
+
+```ts
+type OperationStore = Readonly<{
+    get(id: string): CrossChain.Operation | undefined | Promise<CrossChain.Operation | undefined>;
+    /**
+     * Every claimed operation that was neither released nor pruned, with its reference when attached,
+     * in no particular order, and each record that could not be read under `errors`. Operations are
+     * retained until pruned, so reconcile each one without `completedAt` with `recover`.
+     */
+    list(): CrossChain.OperationList | Promise<CrossChain.OperationList>;
+    /**
+     * Validates the operation like a stored record, then atomically inserts it only when its ID is
+     * absent. Rejects an operation that carries `completedAt`.
+     */
+    claim(operation: CrossChain.Operation): boolean | Promise<boolean>;
+    /** Atomically attach a reference; reject attempts to replace a different reference. */
+    setReference(id: string, reference: string): void | Promise<void>;
+    /**
+     * Remove a claimed operation that was never submitted, so its ID can be retried with a fresh
+     * quote. Must reject when a reference is attached. Without it, such operations stay claimed.
+     */
+    release?: ((id: string) => void | Promise<void>) | undefined;
+    /**
+     * Records that a submitted operation settled, setting `completedAt` to the store's clock once;
+     * later calls keep the first time. Must reject an operation without a reference.
+     */
+    complete?: ((id: string) => void | Promise<void>) | undefined;
+    /**
+     * Deletes every operation whose `completedAt` is before `completedBefore` and returns their
+     * IDs. A pruned ID can be claimed again, so never reuse an operation ID after pruning it.
+     */
+    prune?: ((options: Readonly<{
+        completedBefore: Date;
+    }>) => readonly string[] | Promise<readonly string[]>) | undefined;
+}>;
 ```
 
 ## `machine-fetch/evm`
@@ -1322,12 +1666,12 @@ A per-asset limit for `maxPayment` or `maxFundingSpend`, from a Viem token, a ch
 import { base } from 'viem/chains'
 import { usdc } from 'viem/tokens'
 
-Evm.amount({ token: usdc, chainId: base.id, amount: '0.10' })
+Evm.amount({ token: usdc, chainId: base.id, value: '0.10' })
 // { network: 'eip155:8453', asset: '0x8335…2913', amount: 100000n }
 ```
 
 ```ts
-const amount: (parameters: amount.Parameters) => Policy.AssetAmount
+const amount: (options: amount.Options) => Policy.AssetAmount
 ```
 
 #### `Evm.amount.ErrorType`
@@ -1338,18 +1682,18 @@ Errors `amount` can throw.
 type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
 ```
 
-#### `Evm.amount.Parameters`
+#### `Evm.amount.Options`
 
-Parameters for `amount`.
+Options for `amount`.
 
 ```ts
-type Parameters = Readonly<{
+type Options = Readonly<{
         /** Viem token, such as `usdc` from `viem/tokens`. */
         token: ViemToken;
         /** Chain the token is paid on; the token must have an address there. */
         chainId: number;
         /** Decimal amount in the token's units, such as `'0.10'`. Atomic bigints are rejected. */
-        amount: string;
+        value: string;
     }>;
 ```
 
@@ -1362,7 +1706,7 @@ Evm.tokenAccount({ token: usdc, chainId: base.id, owner: account.address })
 ```
 
 ```ts
-const tokenAccount: (parameters: tokenAccount.Parameters) => Evm.TokenAccount
+const tokenAccount: (options: tokenAccount.Options) => Evm.TokenAccount
 ```
 
 #### `Evm.tokenAccount.ErrorType`
@@ -1373,12 +1717,12 @@ Errors `tokenAccount` can throw.
 type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
 ```
 
-#### `Evm.tokenAccount.Parameters`
+#### `Evm.tokenAccount.Options`
 
-Parameters for `tokenAccount`.
+Options for `tokenAccount`.
 
 ```ts
-type Parameters = Readonly<{
+type Options = Readonly<{
         /** Viem token with a reference currency, such as `usdc` from `viem/tokens`. */
         token: ViemToken;
         /** Chain the account holds the token on. */
@@ -1436,7 +1780,7 @@ Swaps ERC-20 tokens into the payment token through caller-trusted routes before 
 Creates a funder that acquires the payment token on the same EVM chain through `routes`.
 
 ```ts
-const create: (options: create.Options) => Funder.Funder
+const create: (options: create.Options) => EvmFunder
 ```
 
 #### `EvmFunder.create.ErrorType`
@@ -1458,7 +1802,7 @@ type Options = Readonly<{
     /** Trusted funding assets the account may spend. */
     inputs: readonly Token[];
     /** Caller-trusted exact-output integrations; never populate from server metadata. */
-    routes: readonly EvmRoute.EvmRoute[];
+    routes: readonly EvmRoute[];
     /** Resolve a client for the requested chain; undefined means unavailable. */
     client(chainId: number): Evm.Client | undefined | Promise<Evm.Client | undefined>;
     /** Payer address override. @default the resolved client's account */
@@ -1476,6 +1820,14 @@ type Options = Readonly<{
 }>;
 ```
 
+#### `EvmFunder.EvmFunder`
+
+The funder `create` returns: a `Funder.Funder` that swaps on one EVM chain.
+
+```ts
+interface EvmFunder extends Funder.Funder
+```
+
 ### `EvmRoute`
 
 The swap integration an `EvmFunder` quotes and executes.
@@ -1485,7 +1837,7 @@ The swap integration an `EvmFunder` quotes and executes.
 Validates a route and returns a frozen copy, so later mutation cannot change trusted behavior.
 
 ```ts
-const from: (route: EvmRoute.EvmRoute) => EvmRoute.EvmRoute
+const from: (route: EvmRoute) => EvmRoute
 ```
 
 #### `EvmRoute.from.ErrorType`
@@ -1496,30 +1848,9 @@ Errors `from` can throw while validating the route.
 type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
 ```
 
-#### `EvmRoute.EvmRoute`
-
-Trusted swap or acquisition integration configured entirely by the caller.
-
-```ts
-type EvmRoute = Readonly<{
-    name: string;
-    /** Omission requires execution to enforce maxAmountIn; provider-managed is estimate-only. */
-    executionMode?: 'bounded' | 'provider-managed' | undefined;
-    quote(request: EvmRoute.QuoteRequest): EvmRoute.Quote | undefined | Promise<EvmRoute.Quote | undefined>;
-    /** Report `amountIn` when actual spend is known; receipts otherwise carry only the quote. */
-    execute(request: EvmRoute.ExecuteRequest): Readonly<{
-        amountIn?: bigint | undefined;
-        reference?: string | undefined;
-    }> | undefined | Promise<Readonly<{
-        amountIn?: bigint | undefined;
-        reference?: string | undefined;
-    }> | undefined>;
-}>;
-```
-
 #### `EvmRoute.ExecuteRequest`
 
-Parameters used to execute a previously returned quote.
+Request to execute a previously returned quote.
 
 ```ts
 type ExecuteRequest = EvmRoute.QuoteRequest & Readonly<{
@@ -1537,7 +1868,7 @@ A trusted exact-output route quote.
 type Quote = Readonly<{
     /** Quoted input in atomic units of tokenIn. */
     amountIn: bigint;
-    /** Unix timestamp in seconds after which the quote is invalid. */
+    /** Unix time in milliseconds after which the quote is invalid. */
     expiresAt?: number | undefined;
     /** Opaque route-owned quote data; execution must independently validate it. */
     data?: unknown;
@@ -1546,7 +1877,7 @@ type Quote = Readonly<{
 
 #### `EvmRoute.QuoteRequest`
 
-Parameters used to quote an exact target amount.
+Request to quote an exact target amount.
 
 ```ts
 type QuoteRequest = Readonly<{
@@ -1558,8 +1889,8 @@ type QuoteRequest = Readonly<{
     amountOut: bigint;
     chainId: number;
     client: Evm.Client;
-    /** Unix timestamp in seconds; execution must enforce this bound. */
-    deadline: number;
+    /** Unix time in milliseconds by which execution must finish; execution must enforce it. */
+    deadlineAt: number;
     /** Maximum execution slippage from local policy, in basis points. */
     maxSlippageBps: number;
     signal: AbortSignal;
@@ -1568,11 +1899,19 @@ type QuoteRequest = Readonly<{
 }>;
 ```
 
+#### `EvmRoute.EvmRoute`
+
+Trusted swap or acquisition integration configured entirely by the caller.
+
+```ts
+interface EvmRoute
+```
+
 ## `machine-fetch/mppx`
 
 ### `MppxFetch`
 
-Mppx integration beyond `MachineFetch.create`: adapt an existing Mppx client, extend the Mppx CLI, or normalize an Mppx challenge.
+Mppx integration: create a paid Fetch function from Mppx methods, adapt an existing Mppx client, extend the Mppx CLI, or normalize an Mppx challenge.
 
 #### `MppxFetch.client`
 
@@ -1587,12 +1926,12 @@ import { Mppx, tempo } from 'mppx/client'
 
 const mppx = Mppx.create({ methods: [tempo({ account })], polyfill: false })
 const fetchPaid = MachineFetch.from(MppxFetch.client(mppx), {
-  maxPayment: { amount: '0.25', currency: 'USD' },
+  maxPayment: { value: '0.25', currency: 'USD' },
 })
 ```
 
 ```ts
-const client: <const methods extends Mppx.Methods, const transport extends Transport.AnyTransport>(client: MppxFetch.Client<methods, transport>, options?: client.Options<methods, transport>) => Payment.Client<unknown>
+const client: <const methods extends Mppx.Methods, const transport extends Transport.AnyTransport>(client: MppxFetch.Client<methods, transport>, options?: client.Options<methods, transport>) => Payment.Client
 ```
 
 #### `MppxFetch.client.ErrorType`
@@ -1608,7 +1947,42 @@ type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
 Mppx create-time settings the existing client does not expose.
 
 ```ts
-type Options<methods extends Mppx.Methods = Mppx.Methods, transport extends Transport.AnyTransport = Transport.Transport> = Readonly<Omit<Mppx.create.Config<methods, transport>, 'fetch' | 'methods' | 'onChallenge' | 'polyfill' | 'transport'> & MppxAutoSwapOptions>;
+type Options<methods extends Mppx.Methods = Mppx.Methods, transport extends Transport.AnyTransport = Transport.Transport> = Readonly<Omit<Mppx.create.Config<methods, transport>, 'fetch' | 'methods' | 'onChallenge' | 'polyfill' | 'transport'> & MppxFetch.AutoSwapOptions>;
+```
+
+#### `MppxFetch.create`
+
+Creates a paid Fetch function from Mppx methods plus machine-fetch funders and policy. Mppx pays both MPP and x402 challenges: add the `evm` method for x402 offers on EVM chains. Tempo payments in pathUSD, USDC.e, or OUSD swap from the others atomically when the wallet lacks the requested token; see `autoSwap`.
+
+```ts
+import { MppxFetch } from 'machine-fetch/mppx'
+import { evm, tempo } from 'mppx/client'
+
+const fetchPaid = MppxFetch.create({
+  methods: [tempo({ account }), evm({ account })],
+  maxPayment: { value: '0.25', currency: 'USD' },
+})
+const response = await fetchPaid('https://api.example.com/data')
+```
+
+```ts
+const create: <const methods extends Mppx.Methods, const transport extends Transport.AnyTransport = Transport.Transport>(options: create.Options<methods, transport>) => X402Fetch.MachineFetch
+```
+
+#### `MppxFetch.create.ErrorType`
+
+Errors `create` can throw while validating options.
+
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+```
+
+#### `MppxFetch.create.Options`
+
+Options for `create`: Mppx's own options, minus `onChallenge` and `polyfill`, plus machine-fetch's.
+
+```ts
+type Options<methods extends Mppx.Methods = Mppx.Methods, transport extends Transport.AnyTransport = Transport.Transport> = Readonly<Omit<Mppx.create.Config<methods, transport>, 'onChallenge' | 'polyfill'> & MachineFetchFromOptions<unknown> & MppxFetch.AutoSwapOptions>;
 ```
 
 #### `MppxFetch.createCredential`
@@ -1620,7 +1994,7 @@ import { MppxFetch } from 'machine-fetch/mppx'
 import { Mppx, tempo } from 'mppx/client'
 
 const mppx = Mppx.create({ methods: [tempo({ account })], polyfill: false })
-const extension = MppxFetch.extension({ maxPayment: { amount: '0.25', currency: 'USD' } })
+const extension = MppxFetch.extension({ maxPayment: { value: '0.25', currency: 'USD' } })
 
 const challenge = await mppx.rawFetch(url)
 if (challenge.status === 402) {
@@ -1648,7 +2022,7 @@ Options for `createCredential`.
 ```ts
 type Options = Readonly<{
     /** Extension from {@link mppxExtension} whose policy and funders gate signing. */
-    extension: MppxFetch.Extension;
+    extension: MppxExtension;
     /** Method-specific credential context the host would pass to Mppx. */
     credentialContext?: unknown;
     /**
@@ -1659,7 +2033,7 @@ type Options = Readonly<{
     operationId?: string | undefined;
     /** Cancels preparation; checked again just before signing. */
     signal?: AbortSignal | undefined;
-    /** Account that will sign the credential; see {@link MppxFetch.Extension}. */
+    /** Account that will sign the credential; see {@link MppxExtension}. */
     payer?: string | undefined;
 }>;
 ```
@@ -1671,7 +2045,7 @@ Creates an Mppx CLI extension backed by machine-fetch policy and funders. Each p
 A host that drives Mppx itself must call `createCredential`. Never call `preparePayment` from Mppx's `onChallengeReceived` or another event listener: Mppx ignores listener errors, so a policy rejection there would not stop signing.
 
 ```ts
-const extension: (options?: extension.Options) => MppxFetch.Extension
+const extension: (options?: extension.Options) => MppxExtension
 ```
 
 #### `MppxFetch.extension.ErrorType`
@@ -1687,7 +2061,7 @@ type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
 Options for `extension`.
 
 ```ts
-type Options = Readonly<Omit<MachineFetchOptions<unknown>, 'client'> & MppxAutoSwapOptions & {
+type Options = Readonly<MachineFetchFromOptions<unknown> & MppxFetch.AutoSwapOptions & {
     /** Combines existing method context with context returned by a funder. */
     compose?: ((current: unknown, prepared: unknown) => unknown) | undefined;
 }>;
@@ -1699,6 +2073,121 @@ Normalizes an Mppx challenge into the payment requirement policy and funders eva
 
 ```ts
 const requirement: (challenge: Challenge.Challenge) => Payment.Requirement
+```
+
+#### `MppxFetch.AutoSwap`
+
+Tempo auto-swap settings for Mppx charges. `false` never swaps; `true` swaps from the default inputs (pathUSD, USDC.e, and OUSD, on the Tempo chains Viem lists them for); `{ tokens }` also trusts and swaps from the given Viem tokens, first and in order, and `{ tokens, only: true }` swaps from those tokens alone. Mppx swaps only from the inputs machine-fetch offers (`fallback: false`), and only inputs with the requested token's decimals are offered, so the parity bound on each swap's input holds in every input's units.
+
+```ts
+type AutoSwap = boolean | Readonly<{
+    /**
+     * Viem tokens to swap from first, in order, on each Tempo chain in their `addresses`;
+     * addresses on other chains are ignored, and a token with no TIP-20 address is rejected.
+     * They are also trusted payment tokens: a Tempo payment in one resolves the token's
+     * `currency` and `decimals`, which a currency `maxPayment` needs. Each must declare a
+     * `currency`.
+     * @default []
+     */
+    tokens?: readonly Token[] | undefined;
+    /**
+     * `true` swaps only from `tokens`, never from the default inputs, which stay trusted payment
+     * tokens. Requires at least one token.
+     * @default false
+     */
+    only?: boolean | undefined;
+    /**
+     * Reads how much of a token the signer may still spend, in atomic units, or `undefined` when
+     * it is unrestricted: an access key's remaining spending limit, such as from Viem's
+     * `Actions.accessKey.getRemainingLimit`. It is read for the requested token, which must cover
+     * the payment amount, else `prepare` rejects with `Funder.FundingLimitError`, and for each
+     * input: a swap's `approve` of the DEX and the DEX's pull of the input each count against
+     * that limit, so an input is offered only when it covers twice the swap's maximum input. A
+     * failed read of an input skips that input; a failed read of the requested token rejects.
+     */
+    spendLimit?: StargateRoute.SpendLimit | undefined;
+    /**
+     * Reads the payer's balance of a Tempo token, in atomic units. With it, a payer that holds
+     * the requested token is not offered a swap, and the payment gets an `available` receipt;
+     * otherwise the swap is offered from the first input the payer holds at least the swap's
+     * maximum input of (the shortfall plus `maxSlippageBps`), and the payment gets an
+     * `acquired` receipt naming it, whose `input.quotedAmount` is that maximum. When no input
+     * qualifies, `prepare` rejects before signing with `Funder.NoRouteError`, whose cause holds
+     * one refusal per input. A failed read of an input skips that input; a failed read of the
+     * requested token rejects. Without it, a `spendLimit` or `maxFundingSpend` that rules out
+     * every input disables the swap instead, because the payer may already hold the requested
+     * token.
+     */
+    balance?: MppxFetch.AutoSwapBalance | undefined;
+    /**
+     * Return `true` to leave the payment to another settlement the method supports, such as a
+     * machine token Mppx tries first: auto-swap is disabled for it, and no balance or limit is
+     * read. Called before any other read, for every payment the funder would prepare; the
+     * requested token is `requirement.asset`.
+     */
+    defer?: MppxFetch.AutoSwapDefer | undefined;
+}>;
+```
+
+#### `MppxFetch.AutoSwapBalance`
+
+Balance of a Tempo token held by one payment's payer, in atomic units.
+
+```ts
+type AutoSwapBalance = (input: Readonly<{
+    network: string;
+    token: Address;
+    /** The account that will sign the payment, when the host supplied it. */
+    payer?: string | undefined;
+}>) => bigint | Promise<bigint>;
+```
+
+#### `MppxFetch.AutoSwapDefer`
+
+Whether another settlement takes a payment, so the Tempo funder must not swap for it.
+
+```ts
+type AutoSwapDefer = (requirement: Payment.Requirement, context: Readonly<{
+    payer?: string | undefined;
+}>) => boolean | Promise<boolean>;
+```
+
+#### `MppxFetch.AutoSwapOptions`
+
+Tempo auto-swap setting shared by every Mppx entry point.
+
+```ts
+type AutoSwapOptions = Readonly<{
+    /**
+     * Swaps into the requested Tempo stablecoin atomically with a charge, through Mppx and the
+     * Tempo Stablecoin DEX, under machine-fetch's `maxSlippageBps` and `sameCurrencyOnly`. `false`
+     * never swaps; `{ tokens }` adds Viem tokens to trust and swap from first, and
+     * `{ tokens, only: true }` swaps from those tokens alone. Machine-fetch supplies this per
+     * payment, so it overrides the Tempo method's own `autoSwap`, and Mppx swaps only from the
+     * inputs it offers (`fallback: false`). Each swap's input is capped at the shortfall (the whole
+     * amount when no `balance` reader measured it) plus `maxSlippageBps`, at parity, whatever the
+     * DEX quotes: machine-fetch passes that cap as `maxAmountIn` under `maxFundingSpend` or a
+     * measured shortfall, and Mppx applies the same cap to its own deficit otherwise.
+     * `maxFundingSpend` is enforced: an input is offered only when its ceiling covers that cap.
+     * @default true
+     */
+    autoSwap?: MppxFetch.AutoSwap | undefined;
+}>;
+```
+
+#### `MppxFetch.AutoSwapSpendLimit`
+
+Remaining spendable amount of a Tempo token for one payment's signer.
+
+```ts
+type AutoSwapSpendLimit = (input: Readonly<{
+    /** Network of the token. */
+    network: string;
+    /** Token the limit applies to. */
+    token: Address;
+    /** Account that holds the token; its signer, such as an access key, carries the limit. */
+    owner: Address;
+}>) => bigint | undefined | Promise<bigint | undefined>;
 ```
 
 #### `MppxFetch.Client`
@@ -1726,29 +2215,18 @@ type CredentialClient<transport extends Transport.AnyTransport = Transport.Trans
 }>;
 ```
 
-#### `MppxFetch.Extension`
+#### `MppxFetch.MachineFetch`
 
-Mppx CLI payment-extension contract, also usable by hosts that drive Mppx directly.
+A Fetch-compatible function with an unwrapped escape hatch.
 
 ```ts
-type Extension = Readonly<{
-    preparePayment(context: Readonly<{
-        challenge: Challenge.Challenge;
-        credentialContext?: unknown;
-        signal?: AbortSignal | undefined;
-        /**
-         * Caller-chosen operation ID. Persist it before calling so funding interrupted by a crash
-         * can be recovered; use one ID per payment.
-         * @default crypto.randomUUID()
-         */
-        operationId?: string | undefined;
-        /**
-         * Account that will sign the credential; funders reject delivering funds to another. Defaults
-         * to the extension's configured `payer` and must match it when both are set.
-         */
-        payer?: string | undefined;
-    }>): MppxFetch.Preparation | undefined | Promise<MppxFetch.Preparation | undefined>;
-}>;
+type MachineFetch = {
+    (input: RequestInfo | URL, init?: MachineFetch.RequestInit): Promise<Response>;
+    /** Unwrapped Fetch transport; explicitly bypasses payment handling and policy. */
+    readonly raw: typeof globalThis.fetch;
+    /** Release adapter state after all requests finish; later calls reject. */
+    dispose(): void;
+};
 ```
 
 #### `MppxFetch.Preparation`
@@ -1764,6 +2242,22 @@ type Preparation = Readonly<{
 }>;
 ```
 
+#### `MppxFetch.Extension`
+
+Mppx CLI payment-extension contract, also usable by hosts that drive Mppx directly.
+
+```ts
+interface Extension
+```
+
+#### `MppxFetch.PaymentClient`
+
+The payment client `client` returns: a `Payment.Client` that pays through Mppx.
+
+```ts
+interface PaymentClient extends PaymentClientBase<unknown>
+```
+
 ## `machine-fetch/privy`
 
 ### `PrivyRoute`
@@ -1775,7 +2269,7 @@ Routes that fund through Privy wallet actions.
 Creates a cross-chain route for `CrossChainFunder.create` through Privy wallet actions.
 
 ```ts
-const crossChain: (options: PrivyRoute.Options) => CrossChain.Route<CrossChain.EstimatedQuote>
+const crossChain: (options: PrivyRoute.Options) => CrossChain.Route
 ```
 
 #### `PrivyRoute.crossChain.ErrorType`
@@ -1791,7 +2285,7 @@ type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
 Creates a same-chain swap route for `EvmFunder.create` through Privy wallet actions.
 
 ```ts
-const evm: (options: PrivyRoute.Options) => EvmRoute.EvmRoute
+const evm: (options: PrivyRoute.Options) => EvmRoute
 ```
 
 #### `PrivyRoute.evm.ErrorType`
@@ -1802,6 +2296,38 @@ Errors `evm` can throw while validating options.
 type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
 ```
 
+#### `PrivyRoute.Action`
+
+Privy wallet-action fields used for reconciliation and actual-spend reporting.
+
+```ts
+type Action = Readonly<{
+    id: string;
+    type: string;
+    status: 'pending' | 'succeeded' | 'rejected' | 'failed';
+    wallet_id: string;
+    caip2: string;
+    destination_caip2?: string;
+    input_token: string;
+    output_token: string;
+    input_amount: string | null;
+    output_amount: string | null;
+}>;
+```
+
+#### `PrivyRoute.AuthorizationContext`
+
+Privy request authorization material passed directly to the SDK. Like the other request types here, it mirrors the SDK's shape exactly, so optional fields do not accept `undefined`.
+
+```ts
+type AuthorizationContext = Readonly<{
+    authorization_private_keys?: string[];
+    user_jwts?: string[];
+    signatures?: string[];
+    sign_fns?: ((payload: Uint8Array) => Promise<string>)[];
+}>;
+```
+
 #### `PrivyRoute.Client`
 
 Narrow Privy SDK surface consumed by the adapters.
@@ -1810,8 +2336,8 @@ Narrow Privy SDK surface consumed by the adapters.
 type Client = Readonly<{
     wallets(): Readonly<{
         swaps(): Readonly<{
-            quote(walletId: string, parameters: PrivySwapParameters): Promise<PrivyQuoteResponse>;
-            execute(walletId: string, parameters: PrivySwapParameters): Promise<PrivyAction>;
+            quote(walletId: string, parameters: PrivyRoute.SwapRequest): Promise<PrivyRoute.QuoteResponse>;
+            execute(walletId: string, parameters: PrivyRoute.SwapRequest): Promise<PrivyRoute.Action>;
         }>;
         actions: Readonly<{
             get(actionId: string, parameters: Readonly<{
@@ -1829,12 +2355,79 @@ Configuration for Privy-managed swap routes.
 ```ts
 type Options = Readonly<{
     client: PrivyRoute.Client;
-    wallet: PrivyWallet;
+    wallet: PrivyRoute.Wallet;
     /** Privy signer authorization; retained privately and never copied into quotes or receipts. */
-    authorizationContext?: PrivyAuthorizationContext | undefined;
+    authorizationContext?: PrivyRoute.AuthorizationContext | undefined;
     /** Status polling interval for same-chain swaps. @default 1000 */
     pollIntervalMs?: number | undefined;
 }>;
+```
+
+#### `PrivyRoute.QuoteResponse`
+
+Privy quote fields validated by machine-fetch.
+
+```ts
+type QuoteResponse = Readonly<{
+    caip2: string;
+    destination_caip2?: string;
+    input_token: string;
+    output_token: string;
+    input_amount: string;
+    est_output_amount: string;
+    minimum_output_amount: string;
+    expires_at?: number | undefined;
+}>;
+```
+
+#### `PrivyRoute.SwapRequest`
+
+Exact-output request body shared by Privy quote and execution calls.
+
+```ts
+type SwapRequest = Readonly<{
+    base_amount: string;
+    amount_type: 'exact_output';
+    source: Readonly<{
+        asset_address: string;
+        caip2: string;
+    }>;
+    destination: Readonly<{
+        asset_address: string;
+        caip2: string;
+        destination_address?: string;
+    }>;
+    slippage_bps: number;
+    authorization_context?: PrivyRoute.AuthorizationContext;
+    idempotency_key?: string;
+}>;
+```
+
+#### `PrivyRoute.Wallet`
+
+Privy wallet identity used for signing and wallet actions.
+
+```ts
+type Wallet = Readonly<{
+    id: string;
+    address: Address;
+}>;
+```
+
+#### `PrivyRoute.CrossChainRoute`
+
+The estimated cross-chain route `crossChain` returns: a `CrossChain.Route` through Privy.
+
+```ts
+interface CrossChainRoute extends CrossChainRouteBase<CrossChain.EstimatedQuote>
+```
+
+#### `PrivyRoute.EvmRoute`
+
+The same-chain swap route `evm` returns: an `EvmRoute.EvmRoute` through Privy.
+
+```ts
+interface EvmRoute extends EvmRouteBase
 ```
 
 ## `machine-fetch/relay`
@@ -1848,7 +2441,7 @@ A cross-chain route through Relay Protocol.
 Creates a bounded cross-chain route that quotes, submits, and tracks Relay Protocol requests.
 
 ```ts
-const create: (options: create.Options) => CrossChain.Route<CrossChain.BoundedQuote>
+const create: (options: create.Options) => RelayProtocolRoute
 ```
 
 #### `RelayProtocolRoute.create.ErrorType`
@@ -1900,6 +2493,16 @@ type Options = Readonly<{
      */
     balance?: boolean | ((account: Evm.TokenAccount) => bigint | Promise<bigint>) | undefined;
     /**
+     * Reads how much of a token the source account's signer may still spend, in atomic units, or
+     * `undefined` when it is unrestricted, such as an access key's remaining spending limit from
+     * Viem's `Actions.accessKey.getRemainingLimit`; called with these options as `this`. Each
+     * approval of the input and each pull of it counts against the limit, so a contract deposit
+     * with its approval needs twice the quoted input and a deposit-address transfer once. A quote
+     * the limit cannot cover is refused with `Funder.FundingLimitError` (`setting: 'spendLimit'`)
+     * before gas is estimated.
+     */
+    spendLimit?: StargateRoute.SpendLimit | undefined;
+    /**
      * Validate executable source debits, gas maxima, and quote validity before submission. Return
      * gas and other fees outside Relay's itemization: `quote` adds the relayer and app fees Relay
      * itemizes in the source asset as provider fees inside the input.
@@ -1937,12 +2540,42 @@ A parsed Relay Protocol quote response. Typed fields are validated, and `details
 ```ts
 type ApiQuote = Readonly<Record<string, unknown>> & Readonly<{
     details: Readonly<Record<string, unknown>> & Readonly<{
-        currencyIn: RelayProtocolCurrencyAmount;
-        currencyOut: RelayProtocolCurrencyAmount;
+        currencyIn: RelayProtocolRoute.CurrencyAmount;
+        currencyOut: RelayProtocolRoute.CurrencyAmount;
         recipient: string;
         sender: string;
     }>;
-    steps: readonly RelayStep[];
+    steps: readonly RelayProtocolRoute.Step[];
+}>;
+```
+
+#### `RelayProtocolRoute.CurrencyAmount`
+
+A source or destination amount in a Relay Protocol quote.
+
+```ts
+type CurrencyAmount = Readonly<Record<string, unknown>> & Readonly<{
+    /** Canonical decimal integer string in atomic units. */
+    amount: string;
+    currency: Readonly<Record<string, unknown>> & Readonly<{
+        address: string;
+        chainId: number;
+    }>;
+}>;
+```
+
+#### `RelayProtocolRoute.Item`
+
+One executable or checkable item in a Relay Protocol step.
+
+```ts
+type Item = Readonly<Record<string, unknown>> & Readonly<{
+    check?: (Readonly<Record<string, unknown>> & Readonly<{
+        endpoint?: string | undefined;
+        method?: string | undefined;
+    }>) | undefined;
+    data?: RelayProtocolRoute.Tx | undefined;
+    status?: string | undefined;
 }>;
 ```
 
@@ -1952,6 +2585,59 @@ Executable spending bounds; `submit` enforces them against the signed wallet act
 
 ```ts
 type Limits = Pick<CrossChain.BoundedQuote, 'maxAmountIn' | 'fees' | 'expiresAt'>;
+```
+
+#### `RelayProtocolRoute.SpendLimit`
+
+Reads how much of a token the signer of a source account may still spend, in atomic units, or `undefined` when it is unrestricted, such as an access key's remaining spending limit.
+
+```ts
+type SpendLimit = (input: Readonly<{
+    /** Network of the token. */
+    network: string;
+    /** Token the limit applies to. */
+    token: Address;
+    /** Account that holds the token; its signer, such as an access key, carries the limit. */
+    owner: Address;
+}>) => bigint | undefined | Promise<bigint | undefined>;
+```
+
+#### `RelayProtocolRoute.Step`
+
+One Relay Protocol execution step.
+
+```ts
+type Step = Readonly<Record<string, unknown>> & Readonly<{
+    id?: string | undefined;
+    items?: readonly RelayProtocolRoute.Item[] | undefined;
+    kind?: string | undefined;
+    requestId?: string | undefined;
+    depositAddress?: string | undefined;
+}>;
+```
+
+#### `RelayProtocolRoute.Tx`
+
+Transaction fields returned in a Relay Protocol step. Execution must validate them before use.
+
+```ts
+type Tx = Readonly<Record<string, unknown>> & Readonly<{
+    chainId?: number | undefined;
+    data?: string | undefined;
+    from?: string | undefined;
+    /** Provider gas estimate; used only as an upper bound, never as the signed gas limit. */
+    gas?: string | undefined;
+    to?: string | undefined;
+    value?: string | undefined;
+}>;
+```
+
+#### `RelayProtocolRoute.RelayProtocolRoute`
+
+The bounded cross-chain route `create` returns, through Relay Protocol. An interface, so consumers' inferred types name it.
+
+```ts
+interface RelayProtocolRoute extends CrossChain.Route<CrossChain.BoundedQuote>
 ```
 
 ## `machine-fetch/stargate`
@@ -1973,7 +2659,7 @@ const route = StargateRoute.create({
 ```
 
 ```ts
-const create: (options: create.Options) => CrossChain.Route<CrossChain.BoundedQuote>
+const create: (options: create.Options) => StargateRoute
 ```
 
 #### `StargateRoute.create.ErrorType`
@@ -2015,11 +2701,12 @@ type Options = Readonly<{
     /** Fetch implementation override. @default globalThis.fetch */
     fetch?: typeof globalThis.fetch | undefined;
     /**
-     * Validity of a quote, and of the transaction signed for it, an integer from 1 to 25 seconds:
-     * messaging fees move with gas prices, and 25 seconds is the longest an expiring nonce allows.
-     * @default 25
+     * Validity of a quote, and of the transaction signed for it, in milliseconds, an integer from
+     * 1000 to 25000: messaging fees move with gas prices, and 25 seconds is the longest an expiring
+     * nonce allows. The transaction's `validBefore` rounds it down to a whole second.
+     * @default 25000
      */
-    quoteTtlSeconds?: number | undefined;
+    quoteTtlMs?: number | undefined;
     /**
      * Reads the funding account's balance of `token`, and refuses a quote with
      * `Funder.SourceBalanceError` when it holds less than the amount plus the messaging fee, before
@@ -2029,6 +2716,16 @@ type Options = Readonly<{
      * @default false
      */
     balance?: boolean | ((account: Evm.TokenAccount) => bigint | Promise<bigint>) | undefined;
+    /**
+     * Reads how much of a token the source account's signer may still spend, in atomic units, or
+     * `undefined` when it is unrestricted, such as an access key's remaining spending limit from
+     * Viem's `Actions.accessKey.getRemainingLimit`; called with these options as `this`. A send
+     * approves and pulls both the amount and the messaging fee in `token`, so it needs twice the
+     * quoted input of `token`, and approves and pulls the wrapped fee in `feeWrapper`, twice the
+     * fee. A quote either limit cannot cover is refused with `Funder.FundingLimitError`
+     * (`setting: 'spendLimit'`) before gas is estimated.
+     */
+    spendLimit?: StargateRoute.SpendLimit | undefined;
 }>;
 ```
 
@@ -2037,7 +2734,38 @@ type Options = Readonly<{
 Stargate's USDC.e OFT on Tempo mainnet (`0x8c76…4392`), its LZEndpointDollar fee wrapper (`0x0cEb…4cBb`), and native USDC on Base, LayerZero endpoint 30184. Spread it into `create` with `clients`.
 
 ```ts
-const tempoUsdce: Readonly<Omit<create.Options, 'clients'>>
+const tempoUsdce: Preset
+```
+
+#### `StargateRoute.SpendLimit`
+
+Reads how much of a token the signer of a source account may still spend, in atomic units, or `undefined` when it is unrestricted, such as an access key's remaining spending limit.
+
+```ts
+type SpendLimit = (input: Readonly<{
+    /** Network of the token. */
+    network: string;
+    /** Token the limit applies to. */
+    token: Address;
+    /** Account that holds the token; its signer, such as an access key, carries the limit. */
+    owner: Address;
+}>) => bigint | undefined | Promise<bigint | undefined>;
+```
+
+#### `StargateRoute.Preset`
+
+A route preset: every `create` option except `clients`.
+
+```ts
+interface Preset extends Readonly<Omit<StargateRoute.create.Options, 'clients'>>
+```
+
+#### `StargateRoute.StargateRoute`
+
+The bounded cross-chain route `create` returns, through Stargate's OFT. An interface, so consumers' inferred types name it.
+
+```ts
+interface StargateRoute extends CrossChain.Route<CrossChain.BoundedQuote>
 ```
 
 ## `machine-fetch/stores/file`
@@ -2048,10 +2776,10 @@ A Node operation store that keeps one file per operation on a local macOS or Lin
 
 #### `FileStore.create`
 
-Creates an operation store in `directory`, which must not be shared with other data.
+Creates an operation store in `options.directory`, which must not be shared with other data.
 
 ```ts
-const create: (directory: string) => CrossChain.OperationStore
+const create: (options: create.Options) => FileStore
 ```
 
 #### `FileStore.create.ErrorType`
@@ -2060,6 +2788,25 @@ Errors `create` can throw.
 
 ```ts
 type ErrorType = Errors.InvalidConfigurationErrorType | Errors.OperationStoreErrorType | Errors.GlobalErrorType;
+```
+
+#### `FileStore.create.Options`
+
+Options for `create`.
+
+```ts
+type Options = Readonly<{
+    /** Directory that holds the records; must not be shared with other data. */
+    directory: string;
+}>;
+```
+
+#### `FileStore.FileStore`
+
+The operation store `create` returns: a `CrossChain.OperationStore` kept in files. An interface, so consumers' inferred types name it.
+
+```ts
+interface FileStore extends CrossChain.OperationStore
 ```
 
 ## `machine-fetch/stores/local-storage`
@@ -2073,7 +2820,7 @@ A browser operation store backed by `localStorage`, with Web Locks coordinating 
 Creates an operation store in browser storage. Site-data clearing erases its records.
 
 ```ts
-const create: (options?: create.Options) => CrossChain.OperationStore
+const create: (options?: create.Options) => LocalStorageStore
 ```
 
 #### `LocalStorageStore.create.ErrorType`
@@ -2099,6 +2846,14 @@ type Options = Readonly<{
 }>;
 ```
 
+#### `LocalStorageStore.LocalStorageStore`
+
+The operation store `create` returns: a `CrossChain.OperationStore` kept in browser storage. An interface, so consumers' inferred types name it.
+
+```ts
+interface LocalStorageStore extends CrossChain.OperationStore
+```
+
 ## `machine-fetch/stores/memory`
 
 ### `MemoryStore`
@@ -2110,7 +2865,15 @@ An in-memory operation store for tests and short-lived processes; records do not
 Creates an empty in-memory operation store.
 
 ```ts
-const create: () => CrossChain.OperationStore
+const create: () => MemoryStore
+```
+
+#### `MemoryStore.MemoryStore`
+
+The operation store `create` returns: a `CrossChain.OperationStore` held in memory. An interface, so consumers' inferred types name it.
+
+```ts
+interface MemoryStore extends CrossChain.OperationStore
 ```
 
 ## `machine-fetch/x402`
@@ -2124,7 +2887,7 @@ Paid Fetch for an existing official x402 client. Mppx also pays x402 challenges;
 Exposes a configured x402 client as a payment client for `MachineFetch.from`.
 
 ```ts
-const client: (client: x402Client, options?: client.Options) => Payment.Client<never>
+const client: (client: x402Client, options?: client.Options) => Client
 ```
 
 #### `X402Fetch.client.Options`
@@ -2149,7 +2912,7 @@ const fetchPaid = X402Fetch.from(x402, { maxPayment })
 ```
 
 ```ts
-const from: (client: x402Client, options?: from.Options) => MachineFetch.MachineFetch
+const from: (client: x402Client, options?: from.Options) => X402Fetch.MachineFetch
 ```
 
 #### `X402Fetch.from.ErrorType`
@@ -2165,7 +2928,7 @@ type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
 Options for `from`: machine-fetch's options plus the transport for paid requests.
 
 ```ts
-type Options = Omit<MachineFetchOptions, 'client'> & X402Fetch.client.Options;
+type Options = MachineFetchFromOptions & X402Fetch.client.Options;
 ```
 
 #### `X402Fetch.requirement`
@@ -2174,4 +2937,26 @@ Normalizes an x402 payment context into the requirement policy and funders evalu
 
 ```ts
 const requirement: (context: PaymentCreationContext) => Payment.Requirement
+```
+
+#### `X402Fetch.MachineFetch`
+
+A Fetch-compatible function with an unwrapped escape hatch.
+
+```ts
+type MachineFetch = {
+    (input: RequestInfo | URL, init?: MachineFetch.RequestInit): Promise<Response>;
+    /** Unwrapped Fetch transport; explicitly bypasses payment handling and policy. */
+    readonly raw: typeof globalThis.fetch;
+    /** Release adapter state after all requests finish; later calls reject. */
+    dispose(): void;
+};
+```
+
+#### `X402Fetch.Client`
+
+The payment client `client` returns: a `Payment.Client` that pays through x402.
+
+```ts
+interface Client extends Payment.Client<never>
 ```

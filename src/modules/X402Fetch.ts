@@ -14,6 +14,11 @@ import {
 import type { MachineFetch, PaymentClient, PaymentRequirement } from '../interfaces/payment.js'
 import type * as Errors from './Errors.js'
 
+export type { MachineFetch } from '../interfaces/payment.js'
+
+/** The payment client {@link client} returns: a `Payment.Client` that pays through x402. */
+export interface Client extends PaymentClient<never> {}
+
 /**
  * Wraps a configured x402 client, keeping its registered schemes and hooks.
  *
@@ -34,8 +39,7 @@ export declare namespace from {
 }
 
 /** Exposes a configured x402 client as a payment client for `MachineFetch.from`. */
-export const client: (client: x402Client, options?: client.Options) => PaymentClient<never> =
-  fromX402
+export const client: (client: x402Client, options?: client.Options) => Client = fromX402
 
 export declare namespace client {
   /** Transport options for {@link client}. */

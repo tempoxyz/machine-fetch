@@ -221,7 +221,7 @@ describe('Mppx live HTTP integration', () => {
             amountOut: _request.amountOut,
             minAmountOut: _request.amountOut,
             fees: [],
-            expiresAt: _request.deadline,
+            expiresAt: _request.deadlineAt,
             amountIn: 101n,
 
             reference: 'quote-1',

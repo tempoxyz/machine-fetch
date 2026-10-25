@@ -41,7 +41,7 @@ const wallet = { id: 'wallet-id', address: walletAddress }
 const policy: FundContext['policy'] = {
   sameCurrencyOnly: true,
   maxSlippageBps: 50,
-  deadlineSeconds: 30,
+  deadlineMs: 30_000,
 }
 const now = 1_900_000_000
 
@@ -129,7 +129,7 @@ function quoteRequest(overrides: Partial<EvmQuoteRequest> = {}): EvmQuoteRequest
     amountOut: 100n,
     chainId: 8453,
     client: {} as EvmClient,
-    deadline: Math.floor(Date.now() / 1_000) + 30,
+    deadlineAt: Date.now() + 30_000,
     maxSlippageBps: 100,
     signal: new AbortController().signal,
     tokenIn: { address: inputAddress, decimals: 6 },
@@ -147,7 +147,7 @@ function relayRequest(overrides: Partial<CrossChainRequest> = {}): CrossChainReq
   const to = baseUsdcAccount(walletAddress)
   return {
     amountOut: 100n,
-    deadline: Math.floor(Date.now() / 1_000) + 30,
+    deadlineAt: Date.now() + 30_000,
     from,
     maxSlippageBps: 50,
     operationId: 'operation-id',
@@ -180,7 +180,7 @@ function savedQuote(request: CrossChainRequest): EstimatedCrossChainQuote {
     amountIn: 50n,
     amountOut: 100n,
     minAmountOut: 100n,
-    expiresAt: request.deadline,
+    expiresAt: request.deadlineAt,
     reference: request.operationId,
   }
 }
@@ -227,7 +227,7 @@ describe('privy routes', () => {
     },
   ])('$name is a frozen provider-managed route', ({ create }) => {
     const route = create(mockPrivy().client)
-    expect(route).toMatchObject({ name: 'privy', executionMode: 'provider-managed' })
+    expect(route).toMatchObject({ name: 'privy', executionMode: 'providerManaged' })
     expect(Object.isFrozen(route)).toBe(true)
   })
 
@@ -362,7 +362,7 @@ describe('privyEvmRoute', () => {
     {
       name: 'with expiry',
       response: quote({ expires_at: now + 1 }),
-      expected: { amountIn: 50n, expiresAt: now + 1 },
+      expected: { amountIn: 50n, expiresAt: (now + 1) * 1_000 },
     },
     {
       name: 'explicit same-chain destination',
@@ -553,7 +553,7 @@ describe('privyEvmRoute', () => {
     vi.setSystemTime(now * 1_000)
     const privy = mockPrivy()
     await expect(
-      swap(privy.client).execute(execRequest({ deadline: now + offset })),
+      swap(privy.client).execute(execRequest({ deadlineAt: now * 1_000 + offset })),
     ).rejects.toStrictEqual(new FundingError(deadlineExpired))
     expect(privy.execute).not.toHaveBeenCalled()
   })
@@ -563,7 +563,7 @@ describe('privyEvmRoute', () => {
     vi.setSystemTime(now * 1_000)
     const privy = mockPrivy()
     const route = swap(privy.client)
-    const request = execRequest({ deadline: now + 1 })
+    const request = execRequest({ deadlineAt: (now + 1) * 1_000 })
     await expect(route.quote(request)).resolves.toStrictEqual({ amountIn: 50n })
     vi.setSystemTime((now + 1) * 1_000)
     await expect(route.execute(request)).rejects.toStrictEqual(new FundingError(deadlineExpired))
@@ -744,7 +744,7 @@ describe('privyEvmRoute', () => {
     vi.setSystemTime(now * 1_000)
     const privy = mockPrivy({ status: action({ status: 'pending' }) })
     const execution = swap(privy.client, { pollIntervalMs: 5_000 }).execute(
-      execRequest({ deadline: now + 2 }),
+      execRequest({ deadlineAt: (now + 2) * 1_000 }),
     )
     const rejection = expect(execution).rejects.toStrictEqual(
       recovery(new FundingError('Privy swap confirmation timed out'), 'action-id'),
@@ -871,7 +871,7 @@ describe('privyCrossChainRoute', () => {
     const privy = mockPrivy({
       quote: relayQuote(request, {
         est_output_amount: '101',
-        ...(offset === undefined ? {} : { expires_at: request.deadline + offset }),
+        ...(offset === undefined ? {} : { expires_at: request.deadlineAt / 1_000 + offset }),
       }),
     })
     const quoted = await privyCrossChainRoute({ client: privy.client, wallet }).quote(request)
@@ -879,7 +879,7 @@ describe('privyCrossChainRoute', () => {
       amountIn: 50n,
       amountOut: 101n,
       minAmountOut: 100n,
-      expiresAt: request.deadline + expiry,
+      expiresAt: request.deadlineAt + expiry * 1_000,
       reference: 'operation-id',
     })
     expect(Object.isFrozen(quoted)).toBe(true)
@@ -906,7 +906,7 @@ describe('privyCrossChainRoute', () => {
   test('does not submit at or after the request deadline', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(now * 1_000)
-    const request = relayRequest({ deadline: now })
+    const request = relayRequest({ deadlineAt: now * 1_000 })
     const privy = mockPrivy()
     await expect(
       privyCrossChainRoute({ client: privy.client, wallet }).submit({

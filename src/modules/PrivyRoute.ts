@@ -2,12 +2,28 @@
  * Routes that fund through Privy wallet actions.
  * @module
  */
-import type { CrossChainRoute, EstimatedCrossChainQuote } from '../interfaces/cross-chain.js'
-import type { EvmRoute } from '../interfaces/evm.js'
+import type {
+  CrossChainRoute as CrossChainRouteBase,
+  EstimatedCrossChainQuote,
+} from '../interfaces/cross-chain.js'
+import type { EvmRoute as EvmRouteBase } from '../interfaces/evm.js'
 import { type PrivyRouteOptions, privyCrossChainRoute, privyEvmRoute } from '../routes/privy.js'
 import type * as Errors from './Errors.js'
 
-export type { PrivyClient as Client, PrivyRouteOptions as Options } from '../routes/privy.js'
+/** The same-chain swap route {@link evm} returns: an `EvmRoute.EvmRoute` through Privy. */
+export interface EvmRoute extends EvmRouteBase {}
+
+/** The estimated cross-chain route {@link crossChain} returns: a `CrossChain.Route` through Privy. */
+export interface CrossChainRoute extends CrossChainRouteBase<EstimatedCrossChainQuote> {}
+export type {
+  PrivyAction as Action,
+  PrivyAuthorizationContext as AuthorizationContext,
+  PrivyClient as Client,
+  PrivyQuoteResponse as QuoteResponse,
+  PrivyRouteOptions as Options,
+  PrivySwapRequest as SwapRequest,
+  PrivyWallet as Wallet,
+} from '../routes/privy.js'
 
 /** Creates a same-chain swap route for `EvmFunder.create` through Privy wallet actions. */
 export const evm: (options: PrivyRouteOptions) => EvmRoute = privyEvmRoute
@@ -18,8 +34,7 @@ export declare namespace evm {
 }
 
 /** Creates a cross-chain route for `CrossChainFunder.create` through Privy wallet actions. */
-export const crossChain: (options: PrivyRouteOptions) => CrossChainRoute<EstimatedCrossChainQuote> =
-  privyCrossChainRoute
+export const crossChain: (options: PrivyRouteOptions) => CrossChainRoute = privyCrossChainRoute
 
 export declare namespace crossChain {
   /** Errors {@link crossChain} can throw while validating options. */

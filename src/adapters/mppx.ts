@@ -5,10 +5,11 @@ import { InvalidConfigurationError } from '../core/errors.js'
 import { immutableSnapshot } from '../core/immutable.js'
 import { machineFetch } from '../core/machine-fetch.js'
 import { assertFlatPolicy } from '../core/policy.js'
-import { createBeforePayment } from '../core/prepare.js'
+import { createPaymentLifecycle } from '../core/prepare.js'
 import { neverAborted } from '../core/time.js'
 import { assertOperationId, assertPayer, isPayer, isRecord } from '../core/validate.js'
 import {
+  assertAutoSwapPolicy,
   autoSwapDisabled,
   isTempoContext,
   type TempoAutoSwap,
@@ -18,7 +19,7 @@ import {
 import type { FundingReceipt } from '../interfaces/funder.js'
 import type {
   MachineFetch,
-  MachineFetchOptions,
+  MachineFetchFromOptions,
   PaymentClient,
   PaymentRequirement,
 } from '../interfaces/payment.js'
@@ -26,12 +27,14 @@ import {
   invalidPayment,
   parseAtomicAmount,
   parseNetwork,
+  signingError,
   x402PaymentRequirement,
 } from './shared.js'
 
 /** Mppx CLI payment-extension contract, also usable by hosts that drive Mppx directly. */
-export type MppxExtension = Readonly<{
-  preparePayment(
+export interface MppxExtension {
+  /** Resolves, checks policy for, and funds the challenge before the host signs it. */
+  readonly preparePayment: (
     context: Readonly<{
       challenge: Challenge.Challenge
       credentialContext?: unknown
@@ -48,8 +51,8 @@ export type MppxExtension = Readonly<{
        */
       payer?: string | undefined
     }>,
-  ): MppxPreparation | undefined | Promise<MppxPreparation | undefined>
-}>
+  ) => MppxPreparation | undefined | Promise<MppxPreparation | undefined>
+}
 
 /** Credential context for Mppx and, when a funder reported it, the funding evidence. */
 export type MppxPreparation = Readonly<{
@@ -62,11 +65,16 @@ export type MppxPreparation = Readonly<{
 /** Tempo auto-swap setting shared by every Mppx entry point. */
 export type MppxAutoSwapOptions = Readonly<{
   /**
-   * Swaps into the requested Tempo stablecoin atomically with payment, through Mppx and the Tempo
-   * Stablecoin DEX, under machine-fetch's `maxSlippageBps` and `sameCurrencyOnly`. `false` never
-   * swaps; `{ tokens }` adds Viem tokens to trust and swap from first. Machine-fetch supplies this
-   * per payment, so it overrides the Tempo method's own `autoSwap`. Mppx cannot cap a swap's input,
-   * so a policy with `maxFundingSpend` must set `false`.
+   * Swaps into the requested Tempo stablecoin atomically with a charge, through Mppx and the
+   * Tempo Stablecoin DEX, under machine-fetch's `maxSlippageBps` and `sameCurrencyOnly`. `false`
+   * never swaps; `{ tokens }` adds Viem tokens to trust and swap from first, and
+   * `{ tokens, only: true }` swaps from those tokens alone. Machine-fetch supplies this per
+   * payment, so it overrides the Tempo method's own `autoSwap`, and Mppx swaps only from the
+   * inputs it offers (`fallback: false`). Each swap's input is capped at the shortfall (the whole
+   * amount when no `balance` reader measured it) plus `maxSlippageBps`, at parity, whatever the
+   * DEX quotes: machine-fetch passes that cap as `maxAmountIn` under `maxFundingSpend` or a
+   * measured shortfall, and Mppx applies the same cap to its own deficit otherwise.
+   * `maxFundingSpend` is enforced: an input is offered only when its ceiling covers that cap.
    * @default true
    */
   autoSwap?: TempoAutoSwap | undefined
@@ -74,7 +82,7 @@ export type MppxAutoSwapOptions = Readonly<{
 
 /** Machine-fetch options accepted by {@link mppxExtension}; funders may return any Mppx context. */
 export type MppxExtensionOptions = Readonly<
-  Omit<MachineFetchOptions<unknown>, 'client'> &
+  MachineFetchFromOptions<unknown> &
     MppxAutoSwapOptions & {
       /** Combines existing method context with context returned by a funder. */
       compose?: ((current: unknown, prepared: unknown) => unknown) | undefined
@@ -112,7 +120,7 @@ export type MppxFetchOptions<
   transport extends Transport.AnyTransport = Transport.Transport,
 > = Readonly<
   Omit<Mppx.create.Config<methods, transport>, 'onChallenge' | 'polyfill'> &
-    Omit<MachineFetchOptions<unknown>, 'client'> &
+    MachineFetchFromOptions<unknown> &
     MppxAutoSwapOptions
 >
 
@@ -122,14 +130,17 @@ export function mppxFetch<
   const transport extends Transport.AnyTransport = Transport.Transport,
 >(options: MppxFetchOptions<methods, transport>): MachineFetch {
   assertFlatPolicy(options)
+  assertAutoSwapPolicy(options.autoSwap, options)
   const {
     allowRepay,
-    deadlineSeconds,
+    authorize,
+    deadlineMs,
     funders,
     maxFundingSpend,
     maxPayment,
     maxSlippageBps,
     onFundingComplete,
+    onPaymentComplete,
     onPaymentFailed,
     onPaymentReady,
     onPaymentRequired,
@@ -139,13 +150,15 @@ export function mppxFetch<
   } = options
   return machineFetch({
     allowRepay,
+    authorize,
     client: createMppxPayment(mppx),
-    deadlineSeconds,
+    deadlineMs,
     funders,
     maxFundingSpend,
     maxPayment,
     maxSlippageBps,
     onFundingComplete,
+    onPaymentComplete,
     onPaymentFailed,
     onPaymentReady,
     onPaymentRequired,
@@ -200,14 +213,28 @@ function assertNotPolyfilled(rawFetch: unknown): void {
     throw new InvalidConfigurationError('The Mppx client raw fetch must not be a payment wrapper')
 }
 
+/** An extension preparation whose settlement waits for the caller: an error fails it. */
+type DeferredPreparation = (context: Parameters<MppxExtension['preparePayment']>[0]) => Promise<
+  Readonly<{
+    prepared: MppxPreparation | undefined
+    settle: (error?: unknown) => void
+  }>
+>
+
+/** Extensions made by {@link mppxExtension}, which settle after signing in {@link mppxCreateCredential}. */
+const deferred = new WeakMap<MppxExtension, DeferredPreparation>()
+
 /**
  * Creates an Mppx CLI extension backed by machine-fetch policy and funders. Each payment uses the
- * host's operation ID, or a random one, and the host's signal, when it supplies one.
+ * host's operation ID, or a random one, and the host's signal, when it supplies one. The host
+ * signs and sends the credential, so a payment counts as settled (its authorization commits) once
+ * `preparePayment` returns, and `onPaymentComplete` never fires.
  */
 export function mppxExtension(options: MppxExtensionOptions = {}): MppxExtension {
   const { autoSwap, compose, payer: configuredPayer, ...machineFetchOptions } = options
   if (configuredPayer !== undefined) assertPayer(configuredPayer)
-  const beforePayment = createBeforePayment({
+  assertAutoSwapPolicy(autoSwap, machineFetchOptions)
+  const lifecycle = createPaymentLifecycle({
     ...machineFetchOptions,
     funders: [...(machineFetchOptions.funders ?? []), tempoFunder(autoSwap)],
   })
@@ -221,41 +248,59 @@ export function mppxExtension(options: MppxExtensionOptions = {}): MppxExtension
       {},
     )
   }
-  return Object.freeze({
-    async preparePayment({
-      operationId = crypto.randomUUID(),
-      challenge,
-      credentialContext,
-      payer: requestPayer,
-      signal,
-    }) {
-      assertOperationId(operationId)
-      if (requestPayer !== undefined) assertPayer(requestPayer)
-      if (configuredPayer !== undefined && !isPayer(requestPayer, configuredPayer))
-        throw new InvalidConfigurationError('Payment payer differs from the configured payer')
-      const payer = requestPayer ?? configuredPayer
-      const prepared = await beforePayment(
-        mppxRequirement(challenge),
-        Object.freeze({
-          operationId,
-          signal: signal ?? neverAborted,
-          // Stryker disable next-line ConditionalExpression: funding drops an explicit undefined payer exactly like an omitted one
-          ...(payer === undefined ? {} : { payer }),
-        }),
-      )
+  const prepare: DeferredPreparation = async ({
+    operationId = crypto.randomUUID(),
+    challenge,
+    credentialContext,
+    payer: requestPayer,
+    signal,
+  }) => {
+    assertOperationId(operationId)
+    if (requestPayer !== undefined) assertPayer(requestPayer)
+    if (configuredPayer !== undefined && !isPayer(requestPayer, configuredPayer))
+      throw new InvalidConfigurationError('Payment payer differs from the configured payer')
+    const payer = requestPayer ?? configuredPayer
+    const paymentContext = Object.freeze({
+      operationId,
+      signal: signal ?? neverAborted(),
+      // Stryker disable next-line ConditionalExpression: funding drops an explicit undefined payer exactly like an omitted one
+      ...(payer === undefined ? {} : { payer }),
+    })
+    const prepared = await lifecycle.beforePayment(mppxRequirement(challenge), paymentContext)
+    const settle = (error?: unknown) => {
+      if (error === undefined) lifecycle.paymentSettled(paymentContext)
+      else lifecycle.paymentFailed(signingError(error), paymentContext)
+    }
+    try {
       const funding = prepared?.funding ? { funding: immutableSnapshot(prepared.funding) } : {}
       const context = preparedContext(challenge, prepared?.context)
-      if (context === undefined) return prepared?.funding ? Object.freeze(funding) : undefined
-      return Object.freeze({
-        // Machine-fetch's own Tempo context sets only `autoSwap`, outside `compose`, which sees only
-        // the configured funders' contexts.
-        credentialContext: isTempoContext(context)
-          ? withAutoSwap(credentialContext, context)
-          : combine(credentialContext, context),
-        ...funding,
-      })
+      if (context === undefined)
+        return { prepared: prepared?.funding ? Object.freeze(funding) : undefined, settle }
+      return {
+        prepared: Object.freeze({
+          // Machine-fetch's own Tempo context sets only `autoSwap`, outside `compose`, which sees
+          // only the configured funders' contexts.
+          credentialContext: isTempoContext(context)
+            ? withAutoSwap(credentialContext, context)
+            : combine(credentialContext, context),
+          ...funding,
+        }),
+        settle,
+      }
+    } catch (error) {
+      settle(error)
+      throw error
+    }
+  }
+  const extension: MppxExtension = Object.freeze({
+    async preparePayment(context: Parameters<DeferredPreparation>[0]) {
+      const { prepared, settle } = await prepare(context)
+      settle()
+      return prepared
     },
   })
+  deferred.set(extension, prepare)
+  return extension
 }
 
 /**
@@ -303,22 +348,28 @@ export async function mppxCreateCredential<const transport extends Transport.Any
   const { credentialContext, extension, operationId, payer, signal } = options
   const payment = await mppx.preparePayment(response)
   const { challenge } = payment
-  const prepared = await extension.preparePayment({
-    challenge,
-    credentialContext,
-    operationId,
-    payer,
-    signal,
-  })
-  signal?.throwIfAborted()
-  const context =
-    prepared?.credentialContext === undefined ? credentialContext : prepared.credentialContext
-  const credential = await payment.createCredential(context as never)
-  // A challenge.received listener may substitute its own credential; never return one for a
-  // challenge policy did not check.
-  if (Credential.deserialize(credential).challenge.id !== challenge.id)
-    throw new InvalidConfigurationError('The signed credential answers a different challenge')
-  return credential
+  const request = { challenge, credentialContext, operationId, payer, signal }
+  // An extension from mppxExtension settles after signing, so a signing failure releases the
+  // payment; any other extension settles on its own terms.
+  const prepare = deferred.get(extension)
+  const { prepared, settle } = prepare
+    ? await prepare(request)
+    : { prepared: await extension.preparePayment(request), settle: () => undefined }
+  try {
+    signal?.throwIfAborted()
+    const context =
+      prepared?.credentialContext === undefined ? credentialContext : prepared.credentialContext
+    const credential = await payment.createCredential(context as never)
+    // A challenge.received listener may substitute its own credential; never return one for a
+    // challenge policy did not check.
+    if (Credential.deserialize(credential).challenge.id !== challenge.id)
+      throw new InvalidConfigurationError('The signed credential answers a different challenge')
+    settle()
+    return credential
+  } catch (error) {
+    settle(error)
+    throw error
+  }
 }
 
 function createMppxPayment<
@@ -336,7 +387,7 @@ function createMppxPayment<
   const config = { ...settings, maxPaymentRetries: maxPaymentRetries ?? 1 }
   return Object.freeze({
     funders: Object.freeze([tempoFunder(autoSwap)]),
-    bind({ beforePayment }) {
+    bind({ beforePayment, paymentFailed }) {
       const raw = Mppx.create({ ...config, polyfill: false }).rawFetch
       return Object.freeze({
         // Mppx event listeners are observational and swallow listener errors. A request-local
@@ -351,9 +402,16 @@ function createMppxPayment<
             polyfill: false,
             async onChallenge(challenge, { createCredential }) {
               const prepared = await beforePayment(mppxRequirement(challenge), context)
-              // Observers and other callbacks may cancel after the hook settles; never sign then.
-              context.signal.throwIfAborted()
-              return createCredential(preparedContext(challenge, prepared?.context) as never)
+              try {
+                // Observers and other callbacks may cancel after the hook settles; never sign then.
+                context.signal.throwIfAborted()
+                return await createCredential(
+                  preparedContext(challenge, prepared?.context) as never,
+                )
+              } catch (error) {
+                paymentFailed?.(signingError(error), context)
+                throw error
+              }
             },
           }).fetch(input, init)
         },

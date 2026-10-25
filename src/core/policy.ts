@@ -8,18 +8,18 @@ import type {
 } from '../interfaces/policy.js'
 import { InvalidConfigurationError, InvalidPaymentError, LimitExceededError } from './errors.js'
 import { immutableSnapshot } from './immutable.js'
-import { assetKey, isRecord, isTokenDecimals } from './validate.js'
+import { assetKey, isAssetAmount, isTokenDecimals } from './validate.js'
 
 const defaults = {
   sameCurrencyOnly: true,
   maxSlippageBps: 100,
-  deadlineSeconds: 30,
+  deadlineMs: 30_000,
 } as const
 
 /** Longest funding deadline; also keeps every derived timer far below the setTimeout limit. */
-const maxDeadlineSeconds = 86_400
+const maxDeadlineMs = 86_400_000
 
-/** Resolved policies whose `deadlineSeconds` is the default, so a funder may apply its own. */
+/** Resolved policies whose `deadlineMs` is the default, so a funder may apply its own. */
 const defaultedDeadlines = new WeakSet<object>()
 
 /** Bounds human-readable policy input before decimal expansion. */
@@ -52,7 +52,7 @@ export function resolvePolicy(options: PaymentPolicy = {}): ResolvedPaymentPolic
     ...(maxFundingSpend === undefined ? {} : { maxFundingSpend }),
     sameCurrencyOnly: pick('sameCurrencyOnly'),
     maxSlippageBps: pick('maxSlippageBps'),
-    deadlineSeconds: pick('deadlineSeconds'),
+    deadlineMs: pick('deadlineMs'),
   })
   if (
     !Number.isInteger(resolved.maxSlippageBps) ||
@@ -60,35 +60,33 @@ export function resolvePolicy(options: PaymentPolicy = {}): ResolvedPaymentPolic
     resolved.maxSlippageBps > 10_000
   )
     throw new InvalidConfigurationError('maxSlippageBps must be an integer from 0 to 10000')
-  assertDeadlineSeconds(resolved.deadlineSeconds, 'deadlineSeconds')
+  assertDeadlineMs(resolved.deadlineMs, 'deadlineMs')
   if (typeof resolved.sameCurrencyOnly !== 'boolean')
     throw new InvalidConfigurationError('sameCurrencyOnly must be a boolean')
   if (resolved.maxPayment !== undefined)
     if (isAssetLimits(resolved.maxPayment)) assertAssetLimits(resolved.maxPayment, 'maxPayment')
-    else assertMoney(resolved.maxPayment)
+    else assertMoney(resolved.maxPayment, 'maxPayment')
   if (resolved.maxFundingSpend) assertAssetLimits(resolved.maxFundingSpend, 'maxFundingSpend')
-  if (options.deadlineSeconds === undefined) defaultedDeadlines.add(resolved)
+  if (options.deadlineMs === undefined) defaultedDeadlines.add(resolved)
   return resolved
 }
 
 /**
- * Applies a funder's own default deadline to a policy that left `deadlineSeconds` unset. An
+ * Applies a funder's own default deadline to a policy that left `deadlineMs` unset. An
  * explicit deadline always wins, so a caller can still shorten cross-chain funding.
  */
 export function withDefaultDeadline(
   policy: ResolvedPaymentPolicy,
-  deadlineSeconds: number | undefined,
+  deadlineMs: number | undefined,
 ): ResolvedPaymentPolicy {
-  if (deadlineSeconds === undefined || !defaultedDeadlines.has(policy)) return policy
-  return immutableSnapshot({ ...policy, deadlineSeconds })
+  if (deadlineMs === undefined || !defaultedDeadlines.has(policy)) return policy
+  return immutableSnapshot({ ...policy, deadlineMs })
 }
 
-/** Rejects a deadline that is not an integer from 1 to 86400 seconds. */
-export function assertDeadlineSeconds(value: unknown, name: string): void {
-  if (!Number.isInteger(value) || (value as number) <= 0 || (value as number) > maxDeadlineSeconds)
-    throw new InvalidConfigurationError(
-      `${name} must be an integer from 1 to ${maxDeadlineSeconds}`,
-    )
+/** Rejects a deadline that is not an integer from 1 to 86400000 milliseconds. */
+export function assertDeadlineMs(value: unknown, name: string): void {
+  if (!Number.isInteger(value) || (value as number) <= 0 || (value as number) > maxDeadlineMs)
+    throw new InvalidConfigurationError(`${name} must be an integer from 1 to ${maxDeadlineMs}`)
 }
 
 /**
@@ -123,7 +121,7 @@ export function assertRequirement(
     throw new InvalidPaymentError('Payment currency cannot be compared with maxPayment')
   if (requirement.decimals === undefined)
     throw new InvalidPaymentError('Payment decimals are required to enforce maxPayment')
-  if (requirement.amount > parseUnits(maxPayment.amount, requirement.decimals))
+  if (requirement.amount > parseUnits(maxPayment.value, requirement.decimals))
     throw new LimitExceededError('Payment exceeds maxPayment')
 }
 
@@ -150,31 +148,23 @@ function isAssetLimits(limit: Money | readonly AssetAmount[]): limit is readonly
   return Array.isArray(limit)
 }
 
-function assertMoney(money: unknown): void {
-  const { amount, currency } = (money ?? {}) as Partial<Record<'amount' | 'currency', unknown>>
+/** Rejects a {@link Money} value that is not a non-negative decimal in a named currency. */
+export function assertMoney(money: unknown, name: string): void {
+  const { value, currency } = (money ?? {}) as Partial<Record<'value' | 'currency', unknown>>
   if (typeof currency !== 'string' || !currency.trim())
-    throw new InvalidConfigurationError('maxPayment currency must be a non-empty string')
+    throw new InvalidConfigurationError(`${name} currency must be a non-empty string`)
   if (
-    typeof amount !== 'string' ||
-    amount.length > maxDecimalAmountLength ||
-    !decimalPattern.test(amount)
+    typeof value !== 'string' ||
+    value.length > maxDecimalAmountLength ||
+    !decimalPattern.test(value)
   )
-    throw new InvalidConfigurationError('maxPayment amount must be a non-negative decimal string')
+    throw new InvalidConfigurationError(`${name} value must be a non-negative decimal string`)
 }
 
 function assertAssetLimits(limits: readonly AssetAmount[], name: string): void {
   const keys = new Set<string>()
   for (const limit of limits) {
-    if (
-      !isRecord(limit) ||
-      typeof limit.network !== 'string' ||
-      !limit.network.trim() ||
-      typeof limit.asset !== 'string' ||
-      !limit.asset.trim() ||
-      typeof limit.amount !== 'bigint' ||
-      limit.amount < 0n
-    )
-      throw new InvalidConfigurationError(`Invalid ${name} limit`)
+    if (!isAssetAmount(limit)) throw new InvalidConfigurationError(`Invalid ${name} limit`)
     const key = assetKey(limit)
     if (keys.has(key)) throw new InvalidConfigurationError(`Duplicate ${name} limit`)
     keys.add(key)

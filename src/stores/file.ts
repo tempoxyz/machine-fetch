@@ -3,15 +3,24 @@ import { lstatSync, mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs
 import { link, open, readdir, readFile, unlink } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { InvalidConfigurationError, OperationStoreError } from '../core/errors.js'
-import type { CrossChainOperation, CrossChainOperationStore } from '../interfaces/cross-chain.js'
+import { isRecord, isText } from '../core/validate.js'
+import type {
+  CrossChainOperation,
+  CrossChainOperationListError,
+  CrossChainOperationStore,
+} from '../interfaces/cross-chain.js'
 import {
+  checkComplete,
   checkReference,
   checkRelease,
   deserialize,
   guardStore,
+  isPrunable,
+  pruneCutoff,
   recordId,
   releasedReference,
-  serialize,
+  serializeClaim,
+  storeError,
 } from './serialization.js'
 
 /** Generation-0 record files, one per operation ID ever claimed. */
@@ -32,13 +41,20 @@ const maxGenerations = 100
  */
 const staleTemporaryMs = 60 * 60 * 1000
 
+/** Options for {@link fileStore}. */
+export type FileStoreOptions = Readonly<{
+  /** Directory that holds the records; must not be shared with other data. */
+  directory: string
+}>
+
 /**
  * Creates a persistent store in a private directory on a local POSIX filesystem supporting hard links.
  *
  * Each ID holds numbered generations of immutable files. A generation's single reference file holds
  * either its submission reference or a release marker, so publishing one excludes the other.
- * Releasing lets the next claim create a new generation; nothing is ever deleted, so no write can
- * race a removal. Generation 0 uses the original `<hash>.json` and `<hash>.reference` names, so
+ * Releasing lets the next claim create a new generation. A settled generation's completion file
+ * holds the time `complete` first recorded. Only `prune` deletes, and only the files of operations
+ * completed before its cutoff, newest generation first. Generation 0 uses the original `<hash>.json` and `<hash>.reference` names, so
  * stores written by, and workers running, earlier versions contend for the same claims.
  *
  * The directory must be owned by the current user and not writable by group or others, since
@@ -46,7 +62,10 @@ const staleTemporaryMs = 60 * 60 * 1000
  * generations. Temporary files older than an hour, left by interrupted writes, are removed on
  * creation.
  */
-export function fileStore(directory: string): CrossChainOperationStore {
+export function fileStore(options: FileStoreOptions): CrossChainOperationStore {
+  const directory: unknown = isRecord(options) ? options.directory : undefined
+  if (!isText(directory))
+    throw new InvalidConfigurationError('FileStore directory must be a non-empty path')
   const root = resolve(directory)
   try {
     mkdirSync(root, { recursive: true, mode: 0o700 })
@@ -56,7 +75,7 @@ export function fileStore(directory: string): CrossChainOperationStore {
   checkDirectory(root)
   removeStaleTemporaryFiles(root)
   const hash = (id: string) => createHash('sha256').update(id).digest('hex')
-  const path = (id: string, generation: number, suffix: 'json' | 'reference') =>
+  const path = (id: string, generation: number, suffix: 'json' | 'reference' | 'completed') =>
     join(root, `${hash(id)}${generation ? `.${generation}` : ''}.${suffix}`)
   /** The newest generation for an ID, with its raw record and reference file. */
   const latest = async (id: string) => {
@@ -77,9 +96,37 @@ export function fileStore(directory: string): CrossChainOperationStore {
     if (current.reference === undefined) return { generation: current.generation, operation }
     // Persisted references are validated like new ones, so corrupt recovery state fails closed.
     checkReference(operation, current.reference)
+    const completed = await read(path(id, current.generation, 'completed'))
+    if (completed !== undefined && !/^\d{1,15}$/.test(completed))
+      throw new OperationStoreError('Invalid operation record')
     return {
       generation: current.generation,
-      operation: { ...operation, reference: current.reference },
+      operation: {
+        ...operation,
+        reference: current.reference,
+        ...(completed === undefined ? {} : { completedAt: Number(completed) }),
+      },
+    }
+  }
+  /** The ID a generation-0 file holds; a file named for another ID is corrupt. */
+  const fileId = async (name: string, digest: string) => {
+    const record = await read(join(root, name))
+    // Pruning may remove a record while this enumerates.
+    if (record === undefined) return undefined
+    const id = recordId(record)
+    // Never report a record under the wrong identity.
+    if (hash(id) !== digest) throw new OperationStoreError('Invalid operation record')
+    return id
+  }
+  /** A generation-0 file's live operation; unreadable records are left for list to report. */
+  const readable = async (name: string, digest: string) => {
+    try {
+      const id = await fileId(name, digest)
+      if (id === undefined) return undefined
+      const current = await live(id)
+      return current && { id, ...current }
+    } catch {
+      return undefined
     }
   }
   /** Publishes a generation's reference file; returns the value that won when another came first. */
@@ -91,22 +138,24 @@ export function fileStore(directory: string): CrossChainOperationStore {
     get: async (id) => (await live(id))?.operation,
     async list() {
       const operations: CrossChainOperation[] = []
+      const errors: CrossChainOperationListError[] = []
       for (const name of await readdir(root)) {
         const digest = firstGeneration.exec(name)?.[1]
         if (!digest) continue
-        // Records are never deleted, so a listed generation-0 file is always readable.
-        const id = recordId(String(await readFile(join(root, name))))
-        // A file named for another ID is corrupt; never report it under the wrong identity.
-        if (hash(id) !== digest) throw new OperationStoreError('Invalid operation record')
-        const current = await live(id)
-        if (current) operations.push(current.operation)
+        try {
+          const id = await fileId(name, digest)
+          const current = id === undefined ? undefined : await live(id)
+          if (current) operations.push(current.operation)
+        } catch (cause) {
+          errors.push({ key: name, error: storeError(cause) })
+        }
       }
-      return operations
+      return { operations, errors }
     },
     claim(operation) {
       // Snapshot before any read, so later caller mutations cannot reach the saved record.
       const id = operation.id
-      const record = serialize(operation)
+      const record = serializeClaim(operation)
       return (async () => {
         const current = await latest(id)
         if (current && current.reference !== releasedReference) return false
@@ -131,6 +180,31 @@ export function fileStore(directory: string): CrossChainOperationStore {
       checkRelease(current.operation)
       if ((await settle(id, current.generation, releasedReference)) !== releasedReference)
         throw new OperationStoreError('Cannot release a submitted operation')
+    },
+    async complete(id) {
+      const current = await live(id)
+      if (!current) throw new OperationStoreError('Unknown operation')
+      checkComplete(current.operation)
+      if (current.operation.completedAt !== undefined) return
+      // The first completion wins; a concurrent one recorded nearly the same time.
+      await publish(root, path(id, current.generation, 'completed'), String(Date.now()))
+    },
+    async prune(options) {
+      const cutoff = pruneCutoff(options)
+      const pruned: string[] = []
+      for (const name of await readdir(root)) {
+        const digest = firstGeneration.exec(name)?.[1]
+        if (!digest) continue
+        const found = await readable(name, digest)
+        if (!found || !isPrunable(found.operation, cutoff)) continue
+        // Newest first, so a concurrent read never sees an older generation as the latest.
+        for (let generation = found.generation; generation >= 0; generation--)
+          for (const suffix of ['completed', 'reference', 'json'] as const)
+            await remove(path(found.id, generation, suffix))
+        pruned.push(found.id)
+      }
+      if (pruned.length) await syncDirectory(root)
+      return pruned
     },
   })
 }
@@ -174,6 +248,14 @@ async function read(path: string): Promise<string | undefined> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
     throw error
+  }
+}
+
+async function remove(path: string): Promise<void> {
+  try {
+    await unlink(path)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
 }
 

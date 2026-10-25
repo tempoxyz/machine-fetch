@@ -6,5 +6,11 @@
 import type { CrossChainOperationStore } from '../interfaces/cross-chain.js'
 import { memoryStore } from '../stores/memory.js'
 
+/**
+ * The operation store {@link create} returns: a `CrossChain.OperationStore` held in memory. An interface, so
+ * consumers' inferred types name it.
+ */
+export interface MemoryStore extends CrossChainOperationStore {}
+
 /** Creates an empty in-memory operation store. */
-export const create: () => CrossChainOperationStore = memoryStore
+export const create: () => MemoryStore = memoryStore

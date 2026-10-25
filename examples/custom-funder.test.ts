@@ -16,7 +16,7 @@ const charge = {
 const funder = treasuryFunder({ ensureBalance: async () => undefined }, [
   { network, asset: pathUsd, currency: 'USD', decimals: 6 },
 ])
-const maxPayment = { amount: '0.25', currency: 'USD' }
+const maxPayment = { value: '0.25', currency: 'USD' }
 
 describe('treasury funder example', () => {
   test('vouches for configured metadata', async () => {

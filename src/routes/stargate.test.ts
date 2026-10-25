@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { fakeChain, relayAccount, tempoChain } from '../../test/fixtures/relay.js'
 import {
   FundingError,
+  FundingLimitError,
   InvalidConfigurationError,
   NoRouteError,
   SourceBalanceError,
@@ -31,6 +32,7 @@ import type {
   CrossChainRequest,
 } from '../interfaces/cross-chain.js'
 import { memoryStore } from '../stores/memory.js'
+import { same } from './shared.js'
 import { type StargateRouteOptions, stargateAbi, stargateRoute, tempoUsdce } from './stargate.js'
 
 const now = 1_800_000_000
@@ -55,7 +57,7 @@ afterEach(() => vi.useRealTimers())
 function request(overrides: Partial<CrossChainRequest> = {}): CrossChainRequest {
   return {
     amountOut: 10_000n,
-    deadline: now + 120,
+    deadlineAt: (now + 120) * 1_000,
     from: evmTokenAccount({ token: usdce, chainId: tempo.id, owner }),
     to: evmTokenAccount({ token: usdc, chainId: base.id, owner }),
     maxSlippageBps: 50,
@@ -239,10 +241,10 @@ describe('options', () => {
     ],
     ['an empty name', { name: ' ' }, 'Stargate route name must be a non-empty string'],
     ['a non-string name', { name: 1 }, 'Stargate route name must be a non-empty string'],
-    ...[0, 26, 1.5, '25'].map((ttl): [string, Record<string, unknown>, string] => [
+    ...[0, 999, 25_001, 1_000.5, '25000'].map((ttl): [string, Record<string, unknown>, string] => [
       `a quote TTL of ${ttl}`,
-      { quoteTtlSeconds: ttl },
-      'Stargate quoteTtlSeconds must be an integer from 1 to 25',
+      { quoteTtlMs: ttl },
+      'Stargate quoteTtlMs must be an integer from 1000 to 25000',
     ]),
     [
       'a non-function balance',
@@ -250,6 +252,7 @@ describe('options', () => {
       'Stargate balance must be a boolean or a function',
     ],
     ['a non-function fetch', { fetch: 'fetch' }, 'Stargate fetch must be a function'],
+    ['a non-function spendLimit', { spendLimit: 1n }, 'Stargate spendLimit must be a function'],
     ...[
       '',
       '/scan',
@@ -303,7 +306,7 @@ describe('options', () => {
 
   test('accepts the largest endpoint ID, a one-second TTL, and null-prototype maps', () => {
     expect(() => stargateRoute({ ...valid, endpointIds: { [base.id]: 2 ** 32 - 1 } })).not.toThrow()
-    expect(() => stargateRoute({ ...valid, quoteTtlSeconds: 1 })).not.toThrow()
+    expect(() => stargateRoute({ ...valid, quoteTtlMs: 1_000 })).not.toThrow()
     const endpointIds = Object.assign(Object.create(null), { [base.id]: dstEid })
     expect(() => stargateRoute({ ...valid, endpointIds })).not.toThrow()
     expect(() => stargateRoute({ ...valid, scanUrl: 'http://127.0.0.1:8080/' })).not.toThrow()
@@ -360,7 +363,7 @@ describe('quote', () => {
       maxAmountIn: 11_001n,
       amountOut: 10_000n,
       minAmountOut: 10_000n,
-      expiresAt: now + 25,
+      expiresAt: (now + 25) * 1_000,
       reference: 'stargate:operation',
       data: { dstEid, amountLD: 10_001n, nativeFee: 1_000n, validBefore: now + 25 },
       fees: [
@@ -461,13 +464,15 @@ describe('quote', () => {
   })
 
   test.each([
-    ['the request deadline', { deadline: now + 10 }, {}, now + 10],
-    ['its TTL', {}, { quoteTtlSeconds: 5 }, now + 5],
-  ])('expires with %s when it comes first', async (_name, changes, options, expiresAt) => {
+    ['the request deadline', { deadlineAt: (now + 10) * 1_000 }, {}, now + 10],
+    ['a mid-second request deadline', { deadlineAt: (now + 10) * 1_000 + 500 }, {}, now + 10],
+    ['its TTL', {}, { quoteTtlMs: 5_000 }, now + 5],
+    ['a mid-second TTL', {}, { quoteTtlMs: 5_500 }, now + 5],
+  ])('expires with %s when it comes first', async (_name, changes, options, validBefore) => {
     const f = setup(options)
     const quote = await f.route.quote(request(changes))
-    expect(quote.expiresAt).toBe(expiresAt)
-    expect((quote.data as { validBefore: number }).validBefore).toBe(expiresAt)
+    expect(quote.expiresAt).toBe(validBefore * 1_000)
+    expect((quote.data as { validBefore: number }).validBefore).toBe(validBefore)
   })
 
   test.each<[string, Partial<CrossChainRequest>, unknown]>([
@@ -544,6 +549,54 @@ describe('quote', () => {
     await expect(route.quote(request())).rejects.toStrictEqual(
       new InvalidConfigurationError(`No Viem client configured for chain ${tempo.id}`),
     )
+  })
+})
+
+describe('spend limit', () => {
+  test.each<{
+    name: string
+    limits: Record<string, bigint | undefined>
+    refused?: [string, bigint, bigint]
+  }>([
+    { name: 'unrestricted tokens', limits: {} },
+    { name: 'limits that cover both approvals and pulls', limits: { token: 22_002n, fee: 2_000n } },
+    {
+      name: 'a token limit below twice the debit',
+      limits: { token: 22_001n },
+      refused: ['token', 22_002n, 22_001n],
+    },
+    {
+      name: 'a fee token limit below twice the fee',
+      limits: { fee: 1_999n },
+      refused: ['fee', 2_000n, 1_999n],
+    },
+  ])('checks $name before estimating gas', async ({ limits, refused }) => {
+    const reads: unknown[] = []
+    const f = setup({
+      spendLimit(this: unknown, input) {
+        reads.push({ ...input, self: this })
+        return same(input.token, token) ? limits.token : limits.fee
+      },
+    })
+    const result = await Promise.resolve(f.route.quote(request())).catch((e: unknown) => e)
+    if (refused) {
+      const [which, required, limit] = refused
+      const asset = which === 'token' ? token : feeWrapper
+      expect(result).toStrictEqual(
+        new FundingLimitError(
+          { network: 'eip155:4217', asset, required, limit, setting: 'spendLimit' },
+          {
+            message: `Stargate send needs ${required} atomic units of the spending limit for ${asset}; ${limit} remains`,
+          },
+        ),
+      )
+      expect(f.log).not.toContain('eth_estimateGas')
+    } else expect(result).toMatchObject({ maxAmountIn: 11_001n })
+    expect(reads[0]).toMatchObject({
+      network: 'eip155:4217',
+      token,
+      owner: request().from.owner,
+    })
   })
 })
 
@@ -633,7 +686,7 @@ describe('source balance', () => {
         {
           operationId: 'operation',
           signal,
-          policy: { sameCurrencyOnly: true, maxSlippageBps: 50, deadlineSeconds: 30 },
+          policy: { sameCurrencyOnly: true, maxSlippageBps: 50, deadlineMs: 30_000 },
         },
       ),
     )
@@ -660,7 +713,7 @@ describe('submit', () => {
       validBefore: number
     }
     expect(tx.feeToken.toLowerCase()).toBe(token.toLowerCase())
-    expect(tx.validBefore).toBe(quote.expiresAt)
+    expect(tx.validBefore * 1_000).toBe(quote.expiresAt)
     const approve = (spender: Address, amount: bigint) =>
       encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [spender, amount] })
     expect(
@@ -1179,7 +1232,7 @@ describe('through CrossChainFunder', () => {
       {
         operationId: 'operation',
         signal,
-        policy: { sameCurrencyOnly: true, maxSlippageBps: 50, deadlineSeconds: 30 },
+        policy: { sameCurrencyOnly: true, maxSlippageBps: 50, deadlineMs: 30_000 },
       },
     )
     const hash = keccak256(f.raw[0] as Hex)

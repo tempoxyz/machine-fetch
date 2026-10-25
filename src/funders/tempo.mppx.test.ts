@@ -33,7 +33,7 @@ const requirement: PaymentRequirement = {
 const context: FundContext = {
   operationId: 'attempt-1',
   signal: new AbortController().signal,
-  policy: { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineSeconds: 30 },
+  policy: { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineMs: 30_000 },
 }
 
 /** A Tempo node whose DEX quotes every buy at quote, and whose payer holds held of pathUSD. */
@@ -60,8 +60,18 @@ function chain(quote: bigint, held = 0n) {
 }
 
 /** The swap Mppx builds from the funder's context against a book quoting quote. */
-async function swapFor(quote: bigint, held = 0n) {
-  const prepared = tempoFunder().prepare(requirement, context) as PaymentPreparation<TempoContext>
+async function swapFor(quote: bigint, held = 0n, ceiling?: bigint) {
+  const policy =
+    ceiling === undefined
+      ? context.policy
+      : {
+          ...context.policy,
+          maxFundingSpend: [{ network: requirement.network, asset: usdc, amount: ceiling }],
+        }
+  const prepared = (await tempoFunder().prepare(requirement, {
+    ...context,
+    policy,
+  })) as PaymentPreparation<TempoContext>
   const resolved = AutoSwap.resolve(
     prepared.context?.autoSwap as AutoSwap.resolve.Value,
     AutoSwap.defaultCurrencies,
@@ -99,5 +109,25 @@ describe('Tempo auto-swap against a skewed DEX book', () => {
     { name: 'above parity for the shortfall', quote: 404_001n, held: 600_000n },
   ])('refuses a quote $name before signing', async ({ quote, held }) => {
     await expect(swapFor(quote, held)).rejects.toThrow(AutoSwap.InsufficientFundsError)
+  })
+
+  test.each([
+    { name: 'the ceiling covers', quote: 1_000_000n, ceiling: 1_010_000n, limit: 1_010_000n },
+    { name: 'the ceiling exceeds', quote: 1_000_000n, ceiling: 5_000_000n, limit: 1_010_000n },
+  ])(
+    'caps the swap at parity plus slippage when $name it, under maxFundingSpend',
+    async ({ quote, ceiling, limit }) => {
+      expect(approved(await swapFor(quote, 0n, ceiling))).toBe(limit)
+    },
+  )
+
+  test('refuses a quote above the bound under maxFundingSpend', async () => {
+    await expect(swapFor(1_010_001n, 0n, 1_010_000n)).rejects.toThrow(
+      AutoSwap.InsufficientFundsError,
+    )
+  })
+
+  test('offers no swap under a ceiling below the bound', async () => {
+    await expect(swapFor(1_000_000n, 0n, 1_009_999n)).rejects.toThrow('auto-swap disabled')
   })
 })

@@ -5,14 +5,15 @@
  */
 export type {
   BaseErrorType,
+  ErrorName as Name,
+  ErrorOptions as Options,
+  ErrorType,
   GlobalErrorType,
   InvalidConfigurationErrorType,
-  MachineFetchErrorOptions as Options,
-  MachineFetchErrorType as ErrorType,
   OperationStoreErrorType,
 } from '../core/errors.js'
 export {
+  BaseError,
   InvalidConfigurationError,
-  MachineFetchError as BaseError,
   OperationStoreError,
 } from '../core/errors.js'

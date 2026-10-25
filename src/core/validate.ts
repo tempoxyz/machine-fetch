@@ -1,3 +1,4 @@
+import type { AssetAmount } from '../interfaces/policy.js'
 import { InvalidConfigurationError } from './errors.js'
 
 /** Largest ERC-20/TIP-20 decimal value representable by the uint8 convention. */
@@ -59,9 +60,25 @@ export function isPayer(payer: string | undefined, account: string): boolean {
   )
 }
 
+/** Whether a value is a string with a non-blank character. */
+export function isText(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== ''
+}
+
 /** Whether a value is a non-array object. */
 export function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/** Whether a value is an {@link AssetAmount} with non-empty identifiers and a non-negative amount. */
+export function isAssetAmount(value: unknown): value is AssetAmount {
+  return (
+    isRecord(value) &&
+    isText(value.network) &&
+    isText(value.asset) &&
+    typeof value.amount === 'bigint' &&
+    value.amount >= 0n
+  )
 }
 
 /** Validates the shared optional quote settings of route-quoting funders. */

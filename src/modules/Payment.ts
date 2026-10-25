@@ -3,8 +3,8 @@
  * before signing: {@link plan} and {@link fund}.
  * @module
  */
-import { fundPayment, planPayment } from '../core/prepare.js'
-import type { PaymentPlan, PaymentPreparation } from '../interfaces/funder.js'
+import { fundPayment, planPayment, quotePayment } from '../core/prepare.js'
+import type { PaymentPlan, PaymentPreparation, PaymentQuote } from '../interfaces/funder.js'
 import type { PaymentContext, PaymentRequirement } from '../interfaces/payment.js'
 import type { PaymentPolicy } from '../interfaces/policy.js'
 import type * as Errors from './Errors.js'
@@ -14,12 +14,15 @@ import type * as Policy from './Policy.js'
 export type {
   PaymentPlan as Plan,
   PaymentPreparation as Preparation,
+  PaymentQuote as Quote,
 } from '../interfaces/funder.js'
 export type {
   BeforePayment,
   BoundPaymentClient as BoundClient,
   PaymentClient as Client,
   PaymentContext as Context,
+  PaymentFailed,
+  PaymentHooks as Hooks,
   PaymentRequirement as Requirement,
 } from '../interfaces/payment.js'
 
@@ -73,4 +76,29 @@ export declare namespace fund {
     | Funder.FundingRecoveryErrorType
     | Errors.OperationStoreErrorType
     | Errors.GlobalErrorType
+}
+
+/**
+ * Quotes how the plan's funder would fund it, without claiming an operation or moving funds. A
+ * funder without `quote`, or a plan without a funder, yields no quotes. Quotes over
+ * `maxFundingSpend` and expired ones are dropped; the rest are ranked, those debiting nothing
+ * first, then cheapest first among quotes whose first debit is in the same asset.
+ *
+ * @example
+ * ```ts
+ * const plan = await Payment.plan(requirement, { funders, maxFundingSpend })
+ * const [best] = await Payment.quote(plan)
+ * if (best) console.log(best.route, best.maxDebit)
+ * ```
+ */
+export const quote: <context = never>(
+  plan: PaymentPlan<context>,
+  context?: quote.Context,
+) => Promise<readonly PaymentQuote[]> = quotePayment
+
+export declare namespace quote {
+  /** Optional cancellation and payer passed to the funder's `quote`. */
+  type Context = Partial<Pick<PaymentContext, 'payer' | 'signal'>>
+  /** Errors {@link quote} can throw. A funder's `quote` may also throw its own errors. */
+  type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType
 }

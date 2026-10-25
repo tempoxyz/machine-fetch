@@ -44,8 +44,9 @@
 
 - **[Drop-in Fetch](#usage)**: same signature as `fetch`; free endpoints are ordinary requests
 - **[Spending limits](#spending-limits)**: payments over the limit are rejected before anything is signed
-- **[Automatic swaps](#funding)**: pay in USDC while holding pathUSD, atomically on Tempo
-- **[Cross-chain funding](#cross-chain-funding)**: bridge through Relay Protocol or Privy
+- **[Budgets and receipts](#budgets-and-receipts)**: cap total spend across concurrent requests with `Budget.create` (pass it as `authorize`), observe completed payments and their receipts with `onPaymentComplete` / `MachineFetch.receipt`, and compare funding routes before paying with `Payment.quote`
+- **[Automatic swaps](#funding)**: pay in USDC.e while holding pathUSD, atomically on Tempo
+- **[Cross-chain funding](#cross-chain-funding)**: bridge through Relay Protocol, Stargate, or Privy, from one or several source accounts, choosing the cheapest eligible quote
 - **[Crash recovery](#crash-recovery)**: persist an operation ID so a retry never funds twice; payment idempotency needs server support
 - **[Typed errors](#typed-errors)**: one class per failure, such as `Policy.LimitExceededError`
 
@@ -57,20 +58,22 @@ Requires Node.js 22+ and ESM. Types support TypeScript 5.0+.
 npm i machine-fetch mppx viem
 ```
 
+Install `mppx` only when you use `machine-fetch/mppx`.
+
 ## Usage
 
 ### Mppx
 
 ```ts
-import { MachineFetch } from 'machine-fetch'
+import { MppxFetch } from 'machine-fetch/mppx'
 import { tempo } from 'mppx/client'
 import { privateKeyToAccount } from 'viem/accounts'
 
 const account = privateKeyToAccount(process.env.TEMPO_PRIVATE_KEY as `0x${string}`)
 
-const fetchPaid = MachineFetch.create({
+const fetchPaid = MppxFetch.create({
   methods: [tempo.charge({ account })],
-  maxPayment: { amount: '0.25', currency: 'USD' },
+  maxPayment: { value: '0.25', currency: 'USD' },
   maxSlippageBps: 50,
 })
 
@@ -84,7 +87,7 @@ node pay.js
 # → 200 OK
 ```
 
-Tempo charges in pathUSD or USDC swap from the other, atomically with the payment, when the wallet lacks the requested token. Machine-fetch's `maxSlippageBps` and `sameCurrencyOnly` govern the swap, and a swap never spends more than the payment plus `maxSlippageBps` at parity, whatever the DEX quotes. Policy accepts only charges, so sessions and subscriptions are rejected. Pass `autoSwap: { tokens: [ousd] }` to also spend other Viem tokens first, or `autoSwap: false` to never swap. A policy with `maxFundingSpend` needs `autoSwap: false`.
+Tempo charges in pathUSD, USDC.e, or OUSD swap from the others, atomically with the payment, when the wallet lacks the requested token. Machine-fetch's `maxSlippageBps` and `sameCurrencyOnly` govern the swap, and a swap never spends more than the payment plus `maxSlippageBps` at parity, whatever the DEX quotes. Policy accepts only charges, so sessions and subscriptions are rejected. Pass `autoSwap: { tokens }` to spend other Viem tokens first, add `only: true` to spend only them, or pass `autoSwap: false` to never swap. Under `maxFundingSpend`, only inputs with a ceiling are swapped from.
 
 ### Paying x402 endpoints
 
@@ -96,12 +99,12 @@ import { evm, tempo } from 'mppx/client'
 import { base, tempo as tempoChain } from 'viem/chains'
 import { pathusd, usdc } from 'viem/tokens'
 
-const fetchPaid = MachineFetch.create({
+const fetchPaid = MppxFetch.create({
   methods: [tempo({ account }), evm({ account })],
   // One limit per asset, in the token's own units.
   maxPayment: [
-    Evm.amount({ token: pathusd, chainId: tempoChain.id, amount: '1' }),
-    Evm.amount({ token: usdc, chainId: base.id, amount: '1' }),
+    Evm.amount({ token: pathusd, chainId: tempoChain.id, value: '1' }),
+    Evm.amount({ token: usdc, chainId: base.id, value: '1' }),
   ],
 })
 ```
@@ -120,7 +123,7 @@ npm i machine-fetch @x402/core @x402/fetch @x402/evm viem
 import { X402Fetch } from 'machine-fetch/x402'
 
 const fetchPaid = X402Fetch.from(x402, {
-  maxPayment: [Evm.amount({ token: usdc, chainId: base.id, amount: '0.10' })],
+  maxPayment: [Evm.amount({ token: usdc, chainId: base.id, value: '0.10' })],
 })
 ```
 
@@ -132,27 +135,48 @@ const fetchPaid = X402Fetch.from(x402, {
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-dark.svg">
-  <img src="./docs/assets/architecture-light.svg" alt="Your app calls MachineFetch.create, which pays the API over MPP or x402 after checking the policy, which calls funders when needed." width="100%">
+  <img src="./docs/assets/architecture-light.svg" alt="Your app calls MppxFetch.create, which pays the API over MPP or x402 after checking the policy, which calls funders when needed." width="100%">
 </picture>
 
-`MachineFetch.create` wraps Mppx, which handles MPP and x402. The policy caps every payment before anything is signed, and funders acquire the token when the wallet doesn't hold it.
+`MppxFetch.create` wraps Mppx, which handles MPP and x402. The policy caps every payment before anything is signed, and funders acquire the token when the wallet doesn't hold it.
 
 ### Spending limits
 
 The policy rejects any payment above the limit before anything is signed. Its fields sit directly in the options. A `Policy.Money` limit covers one currency across tokens; a `Policy.AssetAmount` list caps each asset and rejects every other asset. Build per-asset limits from Viem tokens with `Evm.amount`.
 
 ```ts
-MachineFetch.create({
+MppxFetch.create({
   methods,
-  maxPayment: { amount: '0.25', currency: 'USD' },  // or [Evm.amount({ token, chainId, amount })]
+  maxPayment: { value: '0.25', currency: 'USD' },  // or [Evm.amount({ token, chainId, value })]
   maxSlippageBps: 50,                                // default 100
-  deadlineSeconds: 30,                               // default 30; cross-chain 300
+  deadlineMs: 30_000,                           // default 30_000; cross-chain 300_000
 })
 ```
 
 ```sh
 node pay.js https://api.example.com/expensive
 # → onPaymentFailed  Policy.LimitExceededError: Payment exceeds maxPayment
+```
+
+### Budgets and receipts
+
+A `Budget` caps total spend across every request it authorizes, concurrent ones included. Each payment reserves its amount before funding, and one that doesn't fit what remains is rejected with `Policy.LimitExceededError`.
+
+```ts
+import { Budget, MachineFetch } from 'machine-fetch'
+
+const budget = Budget.create({ total: { value: '5', currency: 'USD' } })
+
+const fetchPaid = MppxFetch.create({
+  methods,
+  maxPayment: { value: '0.25', currency: 'USD' },
+  authorize: budget,
+  onPaymentComplete: ({ operationId, transactionHash }) => record(operationId, transactionHash),
+})
+
+const response = await fetchPaid('https://api.example.com/data')
+const receipt = MachineFetch.receipt(response) // server data: check the chain before crediting
+console.log(budget.remaining())
 ```
 
 ### Funding
@@ -192,11 +216,13 @@ CrossChainFunder.create({
   routes: [
     RelayProtocolRoute.create({ clients: { [tempo.id]: tempoClient, [base.id]: baseClient } }),
   ],
-  operations: FileStore.create('./private/operations'),
+  operations: FileStore.create({ directory: './private/operations' }),
 })
 ```
 
 The route checks each Relay quote against a recomputed order, caps gas before signing, signs with `tempoClient`, and polls Relay until Base confirms delivery. The funder reads the Base USDC balance through `baseClient`. To use your own signer, pass `submit`, `guarantees`, or `status`.
+
+Pass a list as `from` to fund from several source accounts; the funder takes the cheapest eligible quote. The funder's `quote` previews routes and costs without moving funds, and Relay and Stargate routes honor access-key spending limits (`spendLimit`). Built-in stores keep operations until you prune settled ones with `prune({ completedBefore })`.
 
 ### Crash recovery
 
@@ -221,7 +247,7 @@ node retry.js
 
 ### Typed errors
 
-Every failure has its own class with a namespaced `name`, in the style of viem and Mppx; narrow with `instanceof`. Each carries a one-line `shortMessage`, a `hint` with the next step, and `walk()` to search its `cause` chain. Funders must raise `Funder.FundingRecoveryError` whenever funds may have moved, so every other error means nothing left the wallet.
+Every failure has its own class with a literal, namespaced `name`, in the style of viem and Mppx; narrow with `instanceof` or on `name`. Each carries a one-line `shortMessage`, a `hint` with the next step, a `docsUrl` to its own entry in the API reference, and `walk()` to search its `cause` chain. Funders must raise `Funder.FundingRecoveryError` whenever funds may have moved, so every other error means nothing left the wallet.
 
 | Class | Funds | Next step |
 | --- | --- | --- |
@@ -233,6 +259,7 @@ Every failure has its own class with a namespaced `name`, in the style of viem a
 | `Funder.FundingLimitError` | untouched | Raise `maxFundingSpend` for `asset` to at least `required` |
 | `Funder.FundingError` | untouched | Retry under the same operation ID |
 | `Funder.FundingRecoveryError` | may have moved | Reconcile `error.operationId` before retrying |
+| `CrossChainFunder.OperationMismatchError` | untouched | Reconcile `error.operation.id` with `recover`, then use a new operation ID |
 | `Errors.OperationStoreError` | unknown | Fix the store, then retry under the same operation ID |
 | `Errors.InvalidConfigurationError` | untouched | Fix the options or API usage |
 | `MachineFetch.DisposedError` | untouched | Create a new client |
@@ -256,7 +283,8 @@ node pay.js https://api.example.com/expensive
 # → Policy.LimitExceededError: Payment exceeds maxPayment
 # →
 # → Hint: Raise `maxPayment`, or skip the request.
-# → Docs: https://github.com/tempoxyz/machine-fetch#typed-errors
+# → Docs: https://github.com/tempoxyz/machine-fetch/blob/main/docs/API.md#class-policylimitexceedederror
+# → Version: machine-fetch@0.4.1
 ```
 
 ## Examples

@@ -27,7 +27,7 @@ export async function run(
         routes: [StargateRoute.create({ ...stargate, balance: true })],
       }),
     ],
-    maxPayment: { amount: '0.25', currency: 'USD' },
+    maxPayment: { value: '0.25', currency: 'USD' },
     maxSlippageBps: 50,
   })
   try {

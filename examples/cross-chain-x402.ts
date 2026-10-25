@@ -9,8 +9,8 @@ export function createCrossChainX402Fetch(
 ) {
   return X402Fetch.from(client, {
     funders: [tempoOusdToBaseUsdc(funding)],
-    maxPayment: { amount: '0.25', currency: 'USD' },
+    maxPayment: { value: '0.25', currency: 'USD' },
     maxSlippageBps: 50,
-    deadlineSeconds: 20,
+    deadlineMs: 20_000,
   })
 }

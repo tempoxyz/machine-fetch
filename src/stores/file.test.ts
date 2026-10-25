@@ -9,7 +9,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { storedOperation as operation } from '../../test/fixtures/store.js'
 import { InvalidConfigurationError, OperationStoreError } from '../core/errors.js'
 import { fileStore } from './file.js'
-import { releasedReference, serialize } from './serialization.js'
+import { encode, releasedReference, serialize } from './serialization.js'
 
 vi.mock('node:fs', async (original) => {
   const actual = await original<typeof fs>()
@@ -54,9 +54,21 @@ afterEach(() => {
   for (const path of directories.splice(0)) fs.rmSync(path, { recursive: true, force: true })
 })
 
+test.each<{ name: string; options: unknown }>([
+  { name: 'missing options', options: undefined },
+  { name: 'a bare path', options: '/tmp/machine-fetch' },
+  { name: 'a missing directory', options: {} },
+  { name: 'a blank directory', options: { directory: ' ' } },
+  { name: 'a non-string directory', options: { directory: 1 } },
+])('$name is rejected before touching the filesystem', ({ options }) => {
+  expect(() => fileStore(options as never)).toThrow(
+    new InvalidConfigurationError('FileStore directory must be a non-empty path'),
+  )
+})
+
 test('private files use opaque names and persist across store recreation', async () => {
   const path = join(directory(), 'new')
-  const store = fileStore(path)
+  const store = fileStore({ directory: path })
   await store.claim(operation)
   await store.setReference(operation.id, 'tx')
   expect(fs.statSync(path).mode & 0o777).toBe(0o700)
@@ -64,12 +76,15 @@ test('private files use opaque names and persist across store recreation', async
     expect(name).toMatch(/^[a-f0-9]{64}\.(json|reference)$/)
     expect(fs.statSync(join(path, name)).mode & 0o777).toBe(0o600)
   }
-  expect(await fileStore(path).get(operation.id)).toEqual({ ...operation, reference: 'tx' })
+  expect(await fileStore({ directory: path }).get(operation.id)).toEqual({
+    ...operation,
+    reference: 'tx',
+  })
 })
 
 test('corruption and filesystem errors are not treated as absent state', async () => {
   const path = directory()
-  const store = fileStore(path)
+  const store = fileStore({ directory: path })
   await store.claim(operation)
   const record = fs.readdirSync(path)[0]
   if (!record) throw new Error('Missing record')
@@ -81,7 +96,7 @@ test('corruption and filesystem errors are not treated as absent state', async (
   })
   expect(await store.claim(operation)).toBe(false)
   const { quote: _quote, ...incomplete } = operation
-  fs.writeFileSync(join(path, record), serialize(incomplete as typeof operation))
+  fs.writeFileSync(join(path, record), encode(incomplete as typeof operation))
   await expect(store.get(operation.id)).rejects.toStrictEqual(
     new OperationStoreError('Invalid operation record'),
   )
@@ -98,7 +113,7 @@ test.each(['write', 'sync', 'link'] as const)(
   'failed %s never publishes an incomplete claim',
   async (stage) => {
     const path = directory()
-    const store = fileStore(path)
+    const store = fileStore({ directory: path })
     const error = new Error('Injected I/O failure')
     const fail = () => {
       throw error
@@ -123,27 +138,29 @@ test.each([
   { name: 'a failed directory sync', nth: 2, method: 'sync', status: 'rejected', opened: 2 },
 ] as const)('closes every file handle after $name', async ({ nth, method, status, opened }) => {
   const handles = failOnOpen(nth, method, new Error('Injected I/O failure'))
-  const [result] = await Promise.allSettled([fileStore(directory()).claim(operation)])
+  const [result] = await Promise.allSettled([
+    fileStore({ directory: directory() }).claim(operation),
+  ])
   expect(result.status).toBe(status)
   expect(handles.map((handle) => handle.fd)).toEqual(Array(opened).fill(-1))
 })
 
 test('an error after publication leaves the claim available for recovery and blocks resubmission', async () => {
   const path = directory()
-  const store = fileStore(path)
+  const store = fileStore({ directory: path })
   failOnOpen(2, 'sync', new Error('Directory sync failed'))
   await expect(store.claim(operation)).rejects.toMatchObject({
     name: 'Errors.OperationStoreError',
     cause: new Error('Directory sync failed'),
   })
   vi.mocked(promises.open).mockImplementation(actual.open)
-  expect(await fileStore(path).get(operation.id)).toEqual(operation)
+  expect(await fileStore({ directory: path }).get(operation.id)).toEqual(operation)
   expect(await store.claim(operation)).toBe(false)
 })
 
 test('a competing reference published after the read cannot be overwritten', async () => {
   const path = directory()
-  const store = fileStore(path)
+  const store = fileStore({ directory: path })
   await store.claim(operation)
   vi.mocked(promises.link).mockImplementationOnce(async (temporary, destination) => {
     fs.writeFileSync(destination, 'other', { mode: 0o600, flag: 'wx' })
@@ -155,7 +172,7 @@ test('a competing reference published after the read cannot be overwritten', asy
 
 test('a reference published after a concurrent release is rejected', async () => {
   const path = directory()
-  const store = fileStore(path)
+  const store = fileStore({ directory: path })
   await store.claim(operation)
   vi.mocked(promises.link).mockImplementationOnce(async (temporary, destination) => {
     fs.writeFileSync(destination, releasedReference, { mode: 0o600, flag: 'wx' })
@@ -167,7 +184,7 @@ test('a reference published after a concurrent release is rejected', async () =>
 
 test('a release that loses to a concurrent reference is rejected', async () => {
   const path = directory()
-  const store = fileStore(path)
+  const store = fileStore({ directory: path })
   await store.claim(operation)
   vi.mocked(promises.link).mockImplementationOnce(async (temporary, destination) => {
     fs.writeFileSync(destination, 'tx', { mode: 0o600, flag: 'wx' })
@@ -180,7 +197,7 @@ test('a release that loses to a concurrent reference is rejected', async () => {
 })
 
 test('releasing a submitted operation fails before writing a release marker', async () => {
-  const store = fileStore(directory())
+  const store = fileStore({ directory: directory() })
   await store.claim(operation)
   await store.setReference(operation.id, 'tx')
   vi.mocked(promises.open).mockClear()
@@ -195,8 +212,8 @@ test('releasing a submitted operation fails before writing a release marker', as
 test('orphaned temporary files never count as claimed operations', async () => {
   const path = directory()
   fs.writeFileSync(join(path, 'interrupted.tmp'), '{partial')
-  expect(await fileStore(path).claim(operation)).toBe(true)
-  expect(await fileStore(path).get(operation.id)).toEqual(operation)
+  expect(await fileStore({ directory: path }).claim(operation)).toBe(true)
+  expect(await fileStore({ directory: path }).get(operation.id)).toEqual(operation)
 })
 
 test('independent processes have exactly one claim winner and one reference winner', async () => {
@@ -207,7 +224,7 @@ test('independent processes have exactly one claim winner and one reference winn
   const script = `
     import { fileStore } from ${JSON.stringify(storeUrl)};
     import { storedOperation } from ${JSON.stringify(fixtureUrl)};
-    const store = fileStore(process.argv[1]);
+    const store = fileStore({ directory: process.argv[1] });
     if (process.argv[2] === 'claim') console.log(await store.claim(storedOperation));
     else {
       try { await store.setReference(storedOperation.id, process.argv[2]); console.log('true'); }
@@ -232,12 +249,12 @@ test('independent processes have exactly one claim winner and one reference winn
   expect(claims.filter((result) => result.stdout.trim() === 'true')).toHaveLength(1)
   const references = await batch(['tx-a', 'tx-b', 'tx-c', 'tx-d'])
   expect(references.filter((result) => result.stdout.trim() === 'true')).toHaveLength(1)
-  expect((await fileStore(path).get(operation.id))?.reference).toMatch(/^tx-[abcd]$/)
+  expect((await fileStore({ directory: path }).get(operation.id))?.reference).toMatch(/^tx-[abcd]$/)
 }, 15_000)
 
 test('a released claim reads as absent and the next claim starts a new generation', async () => {
   const path = directory()
-  const store = fileStore(path)
+  const store = fileStore({ directory: path })
   await store.claim(operation)
   await store.release?.(operation.id)
   expect(await store.get(operation.id)).toBeUndefined()
@@ -245,7 +262,10 @@ test('a released claim reads as absent and the next claim starts a new generatio
   await expect(store.release?.(operation.id)).rejects.toThrow('Unknown operation')
   expect(await store.claim(operation)).toBe(true)
   await store.setReference(operation.id, 'tx')
-  expect(await fileStore(path).get(operation.id)).toEqual({ ...operation, reference: 'tx' })
+  expect(await fileStore({ directory: path }).get(operation.id)).toEqual({
+    ...operation,
+    reference: 'tx',
+  })
   await expect(store.release?.(operation.id)).rejects.toThrow(
     'Cannot release a submitted operation',
   )
@@ -259,29 +279,29 @@ test('a released claim reads as absent and the next claim starts a new generatio
 
 test('release and reference publication exclude each other', async () => {
   const path = directory()
-  await fileStore(path).claim(operation)
+  await fileStore({ directory: path }).claim(operation)
   const results = await Promise.allSettled([
-    fileStore(path).setReference(operation.id, 'tx'),
-    fileStore(path).release?.(operation.id),
+    fileStore({ directory: path }).setReference(operation.id, 'tx'),
+    fileStore({ directory: path }).release?.(operation.id),
   ])
   expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1)
-  const stored = await fileStore(path).get(operation.id)
+  const stored = await fileStore({ directory: path }).get(operation.id)
   if (results[0].status === 'fulfilled') expect(stored).toEqual({ ...operation, reference: 'tx' })
   else expect(stored).toBeUndefined()
 })
 
 test('only one claimant reuses a released ID', async () => {
   const path = directory()
-  await fileStore(path).claim(operation)
-  await fileStore(path).release?.(operation.id)
+  await fileStore({ directory: path }).claim(operation)
+  await fileStore({ directory: path }).release?.(operation.id)
   const claims = await Promise.all(
-    Array.from({ length: 8 }, () => fileStore(path).claim(operation)),
+    Array.from({ length: 8 }, () => fileStore({ directory: path }).claim(operation)),
   )
   expect(claims.filter(Boolean)).toHaveLength(1)
 })
 
 test('provider references round-trip, including the word released', async () => {
-  const store = fileStore(directory())
+  const store = fileStore({ directory: directory() })
   await store.claim(operation)
   await store.setReference(operation.id, 'released')
   expect(await store.get(operation.id)).toEqual({ ...operation, reference: 'released' })
@@ -293,7 +313,7 @@ test.each([
   { name: 'NUL-containing', reference: 'tx\u0000' },
 ])('a corrupt $name persisted reference is reported', async ({ reference }) => {
   const path = directory()
-  const store = fileStore(path)
+  const store = fileStore({ directory: path })
   await store.claim(operation)
   const record = fs.readdirSync(path).find((name) => name.endsWith('.json'))
   if (!record) throw new Error('Missing record')
@@ -302,14 +322,14 @@ test.each([
 })
 
 test('a reference containing NUL is rejected before it is stored', async () => {
-  const store = fileStore(directory())
+  const store = fileStore({ directory: directory() })
   await store.claim(operation)
   await expect(store.setReference(operation.id, releasedReference)).rejects.toThrow('NUL')
   expect(await store.get(operation.id)).toEqual(operation)
 })
 
 test('a claim snapshots the operation before reading the store', async () => {
-  const store = fileStore(directory())
+  const store = fileStore({ directory: directory() })
   const mutable = structuredClone(operation)
   const claimed = store.claim(mutable)
   Object.assign(mutable.quote, { amountIn: 999n })
@@ -319,7 +339,7 @@ test('a claim snapshots the operation before reading the store', async () => {
 
 test('a failed release reports a store error and keeps the claim', async () => {
   const path = directory()
-  const store = fileStore(path)
+  const store = fileStore({ directory: path })
   await store.claim(operation)
   const error = new Error('Injected I/O failure')
   failOnOpen(1, 'sync', error)
@@ -336,12 +356,15 @@ test('stores written by earlier versions share the same claim and reference file
   const base = join(path, createHash('sha256').update(operation.id).digest('hex'))
   // An earlier-version worker's claim.
   fs.writeFileSync(`${base}.json`, serialize(operation), { mode: 0o600, flag: 'wx' })
-  const store = fileStore(path)
+  const store = fileStore({ directory: path })
   expect(await store.get(operation.id)).toEqual(operation)
   expect(await store.claim(operation)).toBe(false)
   await store.setReference(operation.id, 'tx')
   expect(fs.readFileSync(`${base}.reference`, 'utf8')).toBe('tx')
-  expect(await fileStore(path).get(operation.id)).toEqual({ ...operation, reference: 'tx' })
+  expect(await fileStore({ directory: path }).get(operation.id)).toEqual({
+    ...operation,
+    reference: 'tx',
+  })
   await expect(store.setReference(operation.id, 'other')).rejects.toThrow('Conflicting')
 })
 
@@ -351,7 +374,7 @@ test.each([
 ])('a $name directory is rejected', ({ mode }) => {
   const path = directory()
   fs.chmodSync(path, mode)
-  expect(() => fileStore(path)).toThrow(
+  expect(() => fileStore({ directory: path })).toThrow(
     new InvalidConfigurationError(
       'The operation store directory must not be writable by group or others',
     ),
@@ -361,14 +384,14 @@ test.each([
 test('a group-readable directory is accepted', async () => {
   const path = directory()
   fs.chmodSync(path, 0o750)
-  expect(await fileStore(path).claim(operation)).toBe(true)
+  expect(await fileStore({ directory: path }).claim(operation)).toBe(true)
 })
 
 test('a directory owned by another user is rejected', () => {
   const path = directory()
   const uid = fs.statSync(path).uid
   vi.spyOn(process, 'getuid').mockReturnValue(uid + 1)
-  expect(() => fileStore(path)).toThrow(
+  expect(() => fileStore({ directory: path })).toThrow(
     new InvalidConfigurationError('The operation store directory must be owned by this user'),
   )
 })
@@ -377,7 +400,7 @@ test('a platform without user IDs is rejected', () => {
   const getuid = process.getuid
   Reflect.set(process, 'getuid', undefined)
   try {
-    expect(() => fileStore(directory())).toThrow(
+    expect(() => fileStore({ directory: directory() })).toThrow(
       new InvalidConfigurationError('The file store requires a POSIX platform'),
     )
   } finally {
@@ -397,7 +420,7 @@ test('creation removes only stale temporary files it wrote', () => {
   fs.utimesSync(join(path, names.stale), stale, stale)
   fs.utimesSync(join(path, names.foreign), stale, stale)
 
-  fileStore(path)
+  fileStore({ directory: path })
 
   expect(fs.readdirSync(path).sort()).toEqual([names.fresh, names.foreign].sort())
 })
@@ -418,13 +441,13 @@ test.each([
   vi.mocked(fs.unlinkSync).mockImplementationOnce(() => {
     throw Object.assign(new Error('unlink failed'), { code })
   })
-  if (error) expect(() => fileStore(path)).toThrow(error)
-  else expect(() => fileStore(path)).not.toThrow()
+  if (error) expect(() => fileStore({ directory: path })).toThrow(error)
+  else expect(() => fileStore({ directory: path })).not.toThrow()
 })
 
 test('an ID stops accepting claims at its generation limit', async () => {
   const path = directory()
-  const store = fileStore(path)
+  const store = fileStore({ directory: path })
   const digest = createHash('sha256').update(operation.id).digest('hex')
   for (let generation = 0; generation < 100; generation++) {
     const name = generation ? [digest, generation].join('.') : digest
@@ -436,4 +459,19 @@ test('an ID stops accepting claims at its generation limit', async () => {
     new OperationStoreError('Operation ID has reached its generation limit'),
   )
   expect(await store.get(operation.id)).toBeUndefined()
+})
+
+test('a prune that cannot delete reports a store error and keeps the operation', async () => {
+  const store = fileStore({ directory: directory() })
+  await store.claim(operation)
+  await store.setReference(operation.id, 'tx')
+  await store.complete?.(operation.id)
+  const error = Object.assign(new Error('Permission denied'), { code: 'EACCES' })
+  vi.mocked(promises.unlink).mockRejectedValueOnce(error)
+  await expect(store.prune?.({ completedBefore: new Date(Date.now() + 1) })).rejects.toMatchObject({
+    name: 'Errors.OperationStoreError',
+    shortMessage: 'Operation store failed',
+    cause: error,
+  })
+  expect(await store.get(operation.id)).toMatchObject({ reference: 'tx' })
 })

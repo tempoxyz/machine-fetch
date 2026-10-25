@@ -22,21 +22,21 @@ export type { EvmClient as Client, EvmToken as Token } from '../interfaces/evm.j
  * import { base } from 'viem/chains'
  * import { usdc } from 'viem/tokens'
  *
- * Evm.amount({ token: usdc, chainId: base.id, amount: '0.10' })
+ * Evm.amount({ token: usdc, chainId: base.id, value: '0.10' })
  * // { network: 'eip155:8453', asset: '0x8335…2913', amount: 100000n }
  * ```
  */
-export const amount: (parameters: amount.Parameters) => AssetAmount = evmAmount
+export const amount: (options: amount.Options) => AssetAmount = evmAmount
 
 export declare namespace amount {
-  /** Parameters for {@link amount}. */
-  type Parameters = Readonly<{
+  /** Options for {@link amount}. */
+  type Options = Readonly<{
     /** Viem token, such as `usdc` from `viem/tokens`. */
     token: ViemToken
     /** Chain the token is paid on; the token must have an address there. */
     chainId: number
     /** Decimal amount in the token's units, such as `'0.10'`. Atomic bigints are rejected. */
-    amount: string
+    value: string
   }>
   /** Errors {@link amount} can throw. */
   type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType
@@ -51,12 +51,11 @@ export declare namespace amount {
  * Evm.tokenAccount({ token: usdc, chainId: base.id, owner: account.address })
  * ```
  */
-export const tokenAccount: (parameters: tokenAccount.Parameters) => EvmTokenAccount =
-  evmTokenAccount
+export const tokenAccount: (options: tokenAccount.Options) => EvmTokenAccount = evmTokenAccount
 
 export declare namespace tokenAccount {
-  /** Parameters for {@link tokenAccount}. */
-  type Parameters = Readonly<{
+  /** Options for {@link tokenAccount}. */
+  type Options = Readonly<{
     /** Viem token with a reference currency, such as `usdc` from `viem/tokens`. */
     token: ViemToken
     /** Chain the account holds the token on. */

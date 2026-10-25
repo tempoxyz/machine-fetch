@@ -17,13 +17,13 @@ export type EvmToken = Readonly<{
 export type EvmQuote = Readonly<{
   /** Quoted input in atomic units of tokenIn. */
   amountIn: bigint
-  /** Unix timestamp in seconds after which the quote is invalid. */
+  /** Unix time in milliseconds after which the quote is invalid. */
   expiresAt?: number | undefined
   /** Opaque route-owned quote data; execution must independently validate it. */
   data?: unknown
 }>
 
-/** Parameters used to quote an exact target amount. */
+/** Request to quote an exact target amount. */
 export type EvmQuoteRequest = Readonly<{
   /** Payer whose funds the route may spend. */
   account: Address
@@ -33,8 +33,8 @@ export type EvmQuoteRequest = Readonly<{
   amountOut: bigint
   chainId: number
   client: EvmClient
-  /** Unix timestamp in seconds; execution must enforce this bound. */
-  deadline: number
+  /** Unix time in milliseconds by which execution must finish; execution must enforce it. */
+  deadlineAt: number
   /** Maximum execution slippage from local policy, in basis points. */
   maxSlippageBps: number
   signal: AbortSignal
@@ -42,7 +42,7 @@ export type EvmQuoteRequest = Readonly<{
   tokenOut: EvmToken
 }>
 
-/** Parameters used to execute a previously returned quote. */
+/** Request to execute a previously returned quote. */
 export type EvmExecuteRequest = EvmQuoteRequest &
   Readonly<{
     quote: EvmQuote
@@ -51,10 +51,10 @@ export type EvmExecuteRequest = EvmQuoteRequest &
   }>
 
 /** Trusted swap or acquisition integration configured entirely by the caller. */
-export type EvmRoute = Readonly<{
-  name: string
+export interface EvmRoute {
+  readonly name: string
   /** Omission requires execution to enforce maxAmountIn; provider-managed is estimate-only. */
-  executionMode?: 'bounded' | 'provider-managed' | undefined
+  readonly executionMode?: 'bounded' | 'providerManaged' | undefined
   quote(request: EvmQuoteRequest): EvmQuote | undefined | Promise<EvmQuote | undefined>
   /** Report `amountIn` when actual spend is known; receipts otherwise carry only the quote. */
   execute(
@@ -65,7 +65,7 @@ export type EvmRoute = Readonly<{
     | Promise<
         Readonly<{ amountIn?: bigint | undefined; reference?: string | undefined }> | undefined
       >
-}>
+}
 
 /** Options for the Viem-backed EVM funder. */
 export type EvmFunderOptions = Readonly<{

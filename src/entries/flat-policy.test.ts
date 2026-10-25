@@ -7,7 +7,7 @@ import { X402Fetch } from './x402.js'
 const removed = new Errors.InvalidConfigurationError(
   'The policy option was removed; pass maxPayment and the other policy fields directly',
 )
-const policy = { maxPayment: { amount: '0.01', currency: 'USD' } }
+const policy = { maxPayment: { value: '0.01', currency: 'USD' } }
 const client: Payment.Client = {
   bind: () => ({ fetch: async () => new Response(), raw: globalThis.fetch }),
 }
@@ -25,7 +25,7 @@ const legacy = { policy } as Record<string, unknown>
 
 describe('the removed nested policy option', () => {
   test.each<{ name: string; run: () => unknown }>([
-    { name: 'MachineFetch.create', run: () => MachineFetch.create({ methods: [], ...legacy }) },
+    { name: 'MppxFetch.create', run: () => MppxFetch.create({ methods: [], ...legacy }) },
     { name: 'MachineFetch.from', run: () => MachineFetch.from(client, legacy) },
     { name: 'X402Fetch.from', run: () => X402Fetch.from(new x402Client(), legacy) },
     { name: 'MppxFetch.extension', run: () => MppxFetch.extension(legacy) },

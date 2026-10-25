@@ -4,14 +4,17 @@ import { defineConfig } from 'vitest/config'
 
 const packageJson = JSON.parse(
   readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
-) as { exports: Record<string, { default: string }> }
+) as { exports: Record<string, { node?: string; default: string }> }
 
-/** Maps every published subpath to its source module, so tests import the public package names. */
+/**
+ * Maps every published subpath to its source module, so tests import the public package names. Tests
+ * run in Node.js, so a subpath's `node` condition wins.
+ */
 const alias = Object.entries(packageJson.exports).map(([subpath, target]) => ({
   find: new RegExp(`^machine-fetch${subpath.slice(1).replace(/[/.-]/g, '\\$&')}$`),
   replacement: fileURLToPath(
     new URL(
-      `../${target.default.replace(/^\.\/dist\//, 'src/').replace(/\.js$/, '.ts')}`,
+      `../${(target.node ?? target.default).replace(/^\.\/dist\//, 'src/').replace(/\.js$/, '.ts')}`,
       import.meta.url,
     ),
   ),

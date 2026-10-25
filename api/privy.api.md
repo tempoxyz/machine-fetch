@@ -11,11 +11,15 @@ import type { Client } from 'viem';
 import type { Transport } from 'viem';
 
 // @public
-const crossChain: (options: PrivyRouteOptions) => CrossChainRoute<EstimatedCrossChainQuote>;
+const crossChain: (options: PrivyRouteOptions) => CrossChainRoute;
 
 // @public (undocumented)
 namespace crossChain {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+}
+
+// @public
+interface CrossChainRoute extends CrossChainRoute_2<EstimatedCrossChainQuote> {
 }
 
 // @public
@@ -27,11 +31,37 @@ namespace evm {
 }
 
 // @public
+interface EvmRoute extends EvmRoute_2 {
+}
+
+// @public
+type PrivyAction = Readonly<{
+    id: string;
+    type: string;
+    status: 'pending' | 'succeeded' | 'rejected' | 'failed';
+    wallet_id: string;
+    caip2: string;
+    destination_caip2?: string;
+    input_token: string;
+    output_token: string;
+    input_amount: string | null;
+    output_amount: string | null;
+}>;
+
+// @public
+type PrivyAuthorizationContext = Readonly<{
+    authorization_private_keys?: string[];
+    user_jwts?: string[];
+    signatures?: string[];
+    sign_fns?: ((payload: Uint8Array) => Promise<string>)[];
+}>;
+
+// @public
 type PrivyClient = Readonly<{
     wallets(): Readonly<{
         swaps(): Readonly<{
-            quote(walletId: string, parameters: PrivySwapParameters): Promise<PrivyQuoteResponse>;
-            execute(walletId: string, parameters: PrivySwapParameters): Promise<PrivyAction>;
+            quote(walletId: string, parameters: PrivySwapRequest): Promise<PrivyQuoteResponse>;
+            execute(walletId: string, parameters: PrivySwapRequest): Promise<PrivyAction>;
         }>;
         actions: Readonly<{
             get(actionId: string, parameters: Readonly<{
@@ -41,10 +71,29 @@ type PrivyClient = Readonly<{
     }>;
 }>;
 
+// @public
+type PrivyQuoteResponse = Readonly<{
+    caip2: string;
+    destination_caip2?: string;
+    input_token: string;
+    output_token: string;
+    input_amount: string;
+    est_output_amount: string;
+    minimum_output_amount: string;
+    expires_at?: number | undefined;
+}>;
+
 declare namespace PrivyRoute {
     export {
+        EvmRoute,
+        CrossChainRoute,
+        PrivyAction as Action,
+        PrivyAuthorizationContext as AuthorizationContext,
         PrivyClient as Client,
+        PrivyQuoteResponse as QuoteResponse,
         PrivyRouteOptions as Options,
+        PrivySwapRequest as SwapRequest,
+        PrivyWallet as Wallet,
         evm,
         crossChain
     }
@@ -57,6 +106,30 @@ type PrivyRouteOptions = Readonly<{
     wallet: PrivyWallet;
     authorizationContext?: PrivyAuthorizationContext | undefined;
     pollIntervalMs?: number | undefined;
+}>;
+
+// @public
+type PrivySwapRequest = Readonly<{
+    base_amount: string;
+    amount_type: 'exact_output';
+    source: Readonly<{
+        asset_address: string;
+        caip2: string;
+    }>;
+    destination: Readonly<{
+        asset_address: string;
+        caip2: string;
+        destination_address?: string;
+    }>;
+    slippage_bps: number;
+    authorization_context?: PrivyAuthorizationContext;
+    idempotency_key?: string;
+}>;
+
+// @public
+type PrivyWallet = Readonly<{
+    id: string;
+    address: Address;
 }>;
 
 // (No @packageDocumentation comment for this package)

@@ -35,7 +35,7 @@ const changed = configuration('Funder resolution changed the selected payment')
 const forged = configuration('Payment plans must come from planPayment')
 const unenforced = configuration('Funder does not enforce maxFundingSpend')
 
-function context(signal: AbortSignal = neverAborted): PaymentContext {
+function context(signal: AbortSignal = neverAborted()): PaymentContext {
   return { operationId: 'attempt-1', signal }
 }
 
@@ -55,7 +55,7 @@ describe('planPayment', () => {
     expect(paymentPlan.policy).toMatchObject({
       sameCurrencyOnly: true,
       maxSlippageBps: 100,
-      deadlineSeconds: 30,
+      deadlineMs: 30_000,
     })
     expect(paymentPlan.funder).toBeUndefined()
   })
@@ -83,7 +83,7 @@ describe('planPayment', () => {
   })
 
   test('applies policy to the resolved requirement', async () => {
-    const policy = { maxPayment: { amount: '0.1', currency: 'USD' } }
+    const policy = { maxPayment: { value: '0.1', currency: 'USD' } }
     const metadata: Funder = {
       name: 'metadata',
       resolve: (selected) => ({
@@ -100,7 +100,7 @@ describe('planPayment', () => {
     })
   })
 
-  const display = { maxPayment: { amount: '0.25', currency: 'USD' } }
+  const display = { maxPayment: { value: '0.25', currency: 'USD' } }
   // The challenge claims 18 decimals, which would let 10^12 units pass a $0.25 cap.
   const claimed = { ...requirement, amount: 10n ** 12n, currency: 'USD', decimals: 18 }
   const untrusted = new InvalidPaymentError(
@@ -158,7 +158,7 @@ describe('planPayment', () => {
   test('makes direct and funding control flow explicit before execution', async () => {
     const policy = resolvePolicy({ maxSlippageBps: 50 })
     const direct = await planPayment(requirement, { ...policy })
-    expect(direct).toStrictEqual({ requirement, policy })
+    expect(direct).toStrictEqual({ requirement, policy, trusted: [] })
     await expect(fundPayment(direct)).resolves.toBeUndefined()
 
     const prepare = vi.fn(() => undefined)
@@ -187,8 +187,8 @@ describe('planPayment', () => {
     },
     {
       name: 'a funder with a default deadline',
-      funder: { name: 'bridge', defaultDeadlineSeconds: 300, prepare: () => undefined },
-      keys: ['name', 'enforcesFundingSpend', 'defaultDeadlineSeconds', 'prepare'],
+      funder: { name: 'bridge', defaultDeadlineMs: 300_000, prepare: () => undefined },
+      keys: ['name', 'enforcesFundingSpend', 'defaultDeadlineMs', 'prepare'],
     },
   ])('snapshots only the contract fields of $name', async ({ funder, keys }) => {
     const paymentPlan = await planPayment(requirement, {
@@ -457,7 +457,7 @@ describe('planPayment', () => {
     const enriched = await planPayment(
       { ...requirement, currency: 'usd', decimals: 6 },
       {
-        ...resolvePolicy({ maxPayment: { amount: '0.1', currency: 'USD' } }),
+        ...resolvePolicy({ maxPayment: { value: '0.1', currency: 'USD' } }),
         funders: [
           {
             name: 'metadata',
@@ -577,48 +577,48 @@ describe('opaque plans', () => {
 })
 
 describe('funder default deadlines', () => {
-  const bridge = (prepare: Funder['prepare'], defaultDeadlineSeconds?: unknown): Funder =>
-    ({ name: 'bridge', defaultDeadlineSeconds, prepare }) as Funder
+  const bridge = (prepare: Funder['prepare'], defaultDeadlineMs?: unknown): Funder =>
+    ({ name: 'bridge', defaultDeadlineMs, prepare }) as Funder
 
   test.each<{
     name: string
-    policy: { deadlineSeconds?: number }
-    seconds: number | undefined
+    policy: { deadlineMs?: number }
+    ms: number | undefined
     expected: number
   }>([
-    { name: 'its default when policy sets none', policy: {}, seconds: 300, expected: 300 },
+    { name: 'its default when policy sets none', policy: {}, ms: 300_000, expected: 300_000 },
     {
       name: 'an explicit policy deadline over its default',
-      policy: { deadlineSeconds: 45 },
-      seconds: 300,
-      expected: 45,
+      policy: { deadlineMs: 45_000 },
+      ms: 300_000,
+      expected: 45_000,
     },
-    { name: 'the policy default without its own', policy: {}, seconds: undefined, expected: 30 },
-  ])('gives a funder $name', async ({ policy, seconds, expected }) => {
+    { name: 'the policy default without its own', policy: {}, ms: undefined, expected: 30_000 },
+  ])('gives a funder $name', async ({ policy, ms, expected }) => {
     const prepare = vi.fn<Funder['prepare']>(() => undefined)
     const paymentPlan = await planPayment(requirement, {
       ...policy,
-      funders: [bridge(prepare, seconds)],
+      funders: [bridge(prepare, ms)],
     })
     await fundPayment(paymentPlan)
     expect(prepare.mock.calls[0]?.[1].policy).toStrictEqual({
       ...paymentPlan.policy,
-      deadlineSeconds: expected,
+      deadlineMs: expected,
     })
     expect(Object.isFrozen(prepare.mock.calls[0]?.[1].policy)).toBe(true)
   })
 
   test('applies the default on the shared payment pipeline', async () => {
     const prepare = vi.fn<Funder['prepare']>(() => undefined)
-    await createBeforePayment({ funders: [bridge(prepare, 120)] })(requirement, context())
-    expect(prepare.mock.calls[0]?.[1].policy.deadlineSeconds).toBe(120)
+    await createBeforePayment({ funders: [bridge(prepare, 120_000)] })(requirement, context())
+    expect(prepare.mock.calls[0]?.[1].policy.deadlineMs).toBe(120_000)
   })
 
-  test.each([0, 86_401, 1.5, Number.NaN, '300', null])(
+  test.each([0, 86_400_001, 1.5, Number.NaN, '300000', null])(
     'rejects a default deadline of %s when funders are captured',
     async (seconds) => {
       const prepare = vi.fn()
-      const error = configuration('defaultDeadlineSeconds must be an integer from 1 to 86400')
+      const error = configuration('defaultDeadlineMs must be an integer from 1 to 86400000')
       await expect(
         planPayment(requirement, { funders: [bridge(prepare, seconds)] }),
       ).rejects.toStrictEqual(error)
@@ -646,7 +646,7 @@ describe('fundPayment', () => {
     expect(prepare).toHaveBeenCalledWith(paymentPlan.requirement, {
       operationId: operationId ?? expect.stringMatching(uuid),
       policy: paymentPlan.policy,
-      signal: neverAborted,
+      signal: neverAborted(),
     })
   })
 
@@ -659,7 +659,7 @@ describe('fundPayment', () => {
     expect(prepare).toHaveBeenCalledWith(paymentPlan.requirement, {
       operationId: 'attempt-1',
       policy: paymentPlan.policy,
-      signal: neverAborted,
+      signal: neverAborted(),
       payer: recipient,
     })
   })
@@ -890,7 +890,7 @@ describe('createBeforePayment', () => {
     expect(prepare.mock.calls[0]?.[1]).toStrictEqual({
       operationId: 'attempt-1',
       policy: resolvePolicy(),
-      signal: neverAborted,
+      signal: neverAborted(),
       payer: recipient,
     })
   })
@@ -978,7 +978,13 @@ describe('createBeforePayment', () => {
     expect(error).toBeInstanceOf(Error)
     expect(events).toStrictEqual([
       { type: 'payment.challenge', operationId: 'attempt-1', requirement },
-      { type: 'payment.failed', operationId: 'attempt-1', requirement: reported, error },
+      {
+        type: 'payment.failed',
+        operationId: 'attempt-1',
+        requirement: reported,
+        error,
+        credentials: 0,
+      },
     ])
   })
 
@@ -1065,7 +1071,7 @@ describe('createBeforePayment', () => {
     expect(prepare).toHaveBeenCalledWith(expect.anything(), {
       operationId: 'attempt-1',
       policy: resolvePolicy({ maxSlippageBps: 50 }),
-      signal: neverAborted,
+      signal: neverAborted(),
     })
   })
 

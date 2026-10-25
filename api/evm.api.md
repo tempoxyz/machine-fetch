@@ -12,20 +12,20 @@ import type { Token } from 'viem/tokens';
 import type { Transport } from 'viem';
 
 // @public
-const amount: (parameters: amount.Parameters) => AssetAmount;
+const amount: (options: amount.Options) => AssetAmount;
 
 // @public (undocumented)
 namespace amount {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
-    type Parameters = Readonly<{
+    type Options = Readonly<{
         token: Token;
         chainId: number;
-        amount: string;
+        value: string;
     }>;
 }
 
 // @public
-const create: (options: create.Options) => Funder;
+const create: (options: create.Options) => EvmFunder_2;
 
 // @public (undocumented)
 namespace create {
@@ -55,10 +55,15 @@ type EvmExecuteRequest = EvmQuoteRequest & Readonly<{
 
 declare namespace EvmFunder {
     export {
+        EvmFunder_2 as EvmFunder,
         create
     }
 }
 export { EvmFunder }
+
+// @public
+interface EvmFunder_2 extends Funder {
+}
 
 // @public
 type EvmQuote = Readonly<{
@@ -74,7 +79,7 @@ type EvmQuoteRequest = Readonly<{
     amountOut: bigint;
     chainId: number;
     client: EvmClient;
-    deadline: number;
+    deadlineAt: number;
     maxSlippageBps: number;
     signal: AbortSignal;
     tokenIn: EvmToken;
@@ -93,10 +98,7 @@ declare namespace EvmRoute {
 export { EvmRoute }
 
 // @public
-type EvmRoute_2 = Readonly<{
-    name: string;
-    executionMode?: 'bounded' | 'provider-managed' | undefined;
-    quote(request: EvmQuoteRequest): EvmQuote | undefined | Promise<EvmQuote | undefined>;
+interface EvmRoute_2 {
     execute(request: EvmExecuteRequest): Readonly<{
         amountIn?: bigint | undefined;
         reference?: string | undefined;
@@ -104,7 +106,12 @@ type EvmRoute_2 = Readonly<{
         amountIn?: bigint | undefined;
         reference?: string | undefined;
     }> | undefined>;
-}>;
+    readonly executionMode?: 'bounded' | 'providerManaged' | undefined;
+    // (undocumented)
+    readonly name: string;
+    // (undocumented)
+    quote(request: EvmQuoteRequest): EvmQuote | undefined | Promise<EvmQuote | undefined>;
+}
 
 // @public
 type EvmToken = Readonly<{
@@ -134,12 +141,12 @@ namespace from {
 }
 
 // @public
-const tokenAccount: (parameters: tokenAccount.Parameters) => EvmTokenAccount;
+const tokenAccount: (options: tokenAccount.Options) => EvmTokenAccount;
 
 // @public (undocumented)
 namespace tokenAccount {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
-    type Parameters = Readonly<{
+    type Options = Readonly<{
         token: Token;
         chainId: number;
         owner: Address;

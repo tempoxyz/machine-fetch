@@ -1,18 +1,21 @@
-/** Current Unix time in whole seconds. */
-export function nowSeconds(): number {
-  return Math.floor(Date.now() / 1_000)
+/** Milliseconds remaining until a deadline in Unix milliseconds, never negative. */
+export function untilDeadline(deadlineAt: number): number {
+  return Math.max(0, deadlineAt - Date.now())
 }
 
-/** Milliseconds remaining until a Unix-seconds deadline, never negative. */
-export function untilDeadline(deadline: number): number {
-  return Math.max(0, deadline * 1_000 - Date.now())
-}
+let never: AbortSignal | undefined
 
-/** Stands in for an omitted signal, so cancellation paths need no undefined checks. */
-export const neverAborted: AbortSignal = new AbortController().signal
+/**
+ * Stands in for an omitted signal, so cancellation paths need no undefined checks. Created on first
+ * use: workerd rejects `new AbortController()` in global scope, so importing must not create one.
+ */
+export function neverAborted(): AbortSignal {
+  never ??= new AbortController().signal
+  return never
+}
 
 /** Resolves after a delay, or rejects with the signal's reason when it aborts first. */
-export function sleep(milliseconds: number, signal = neverAborted): Promise<void> {
+export function sleep(milliseconds: number, signal = neverAborted()): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) return reject(signal.reason)
     const abort = () => {
@@ -41,7 +44,7 @@ export async function withTimeout<value>(
     abortError?(reason: unknown): unknown
   }>,
 ): Promise<value> {
-  const signal = options.signal ?? neverAborted
+  const signal = options.signal ?? neverAborted()
   const abortError = options.abortError ?? ((reason: unknown) => reason)
   if (signal.aborted) throw abortError(signal.reason)
   const controller = new AbortController()

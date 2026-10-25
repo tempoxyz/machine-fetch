@@ -1,6 +1,6 @@
 /**
- * Mppx integration beyond `MachineFetch.create`: adapt an existing Mppx client, extend the Mppx CLI,
- * or normalize an Mppx challenge.
+ * Mppx integration: create a paid Fetch function from Mppx methods, adapt an existing Mppx client,
+ * extend the Mppx CLI, or normalize an Mppx challenge.
  * @module
  */
 import type { Challenge } from 'mppx'
@@ -13,21 +13,73 @@ import {
   type MppxCredentialClient,
   type MppxExtension,
   type MppxExtensionOptions,
+  type MppxFetchOptions,
   mppxCreateCredential,
   mppxExtension,
+  mppxFetch,
   mppxRequirement,
 } from '../adapters/mppx.js'
-import type { PaymentClient, PaymentRequirement } from '../interfaces/payment.js'
+import type {
+  MachineFetch,
+  PaymentClient as PaymentClientBase,
+  PaymentRequirement,
+} from '../interfaces/payment.js'
 import type * as Errors from './Errors.js'
 import type * as Funder from './Funder.js'
 import type * as Policy from './Policy.js'
 
 export type {
+  MppxAutoSwapOptions as AutoSwapOptions,
   MppxClient as Client,
   MppxCredentialClient as CredentialClient,
   MppxExtension as Extension,
   MppxPreparation as Preparation,
 } from '../adapters/mppx.js'
+export type {
+  DeferSwap as AutoSwapDefer,
+  SpendLimit as AutoSwapSpendLimit,
+  TempoAutoSwap as AutoSwap,
+  TokenBalance as AutoSwapBalance,
+} from '../funders/tempo.js'
+export type { MachineFetch } from '../interfaces/payment.js'
+
+/** The payment client {@link client} returns: a `Payment.Client` that pays through Mppx. */
+export interface PaymentClient extends PaymentClientBase<unknown> {}
+
+/**
+ * Creates a paid Fetch function from Mppx methods plus machine-fetch funders and policy. Mppx pays
+ * both MPP and x402 challenges: add the `evm` method for x402 offers on EVM chains. Tempo payments
+ * in pathUSD, USDC.e, or OUSD swap from the others atomically when the wallet lacks the requested
+ * token; see `autoSwap`.
+ *
+ * @example
+ * ```ts
+ * import { MppxFetch } from 'machine-fetch/mppx'
+ * import { evm, tempo } from 'mppx/client'
+ *
+ * const fetchPaid = MppxFetch.create({
+ *   methods: [tempo({ account }), evm({ account })],
+ *   maxPayment: { value: '0.25', currency: 'USD' },
+ * })
+ * const response = await fetchPaid('https://api.example.com/data')
+ * ```
+ */
+export const create: <
+  const methods extends Mppx.Methods,
+  const transport extends Transport.AnyTransport = Transport.Transport,
+>(
+  options: create.Options<methods, transport>,
+) => MachineFetch = mppxFetch
+
+export declare namespace create {
+  /** Options for {@link create}: Mppx's own options, minus `onChallenge` and `polyfill`, plus machine-fetch's. */
+  type Options<
+    methods extends Mppx.Methods = Mppx.Methods,
+    transport extends Transport.AnyTransport = Transport.Transport,
+  > = MppxFetchOptions<methods, transport>
+  /** Errors {@link create} can throw while validating options. */
+  type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType
+}
 
 /**
  * Adapts an existing Mppx client into a payment client for `MachineFetch.from`, reusing its
@@ -47,7 +99,7 @@ export type {
  *
  * const mppx = Mppx.create({ methods: [tempo({ account })], polyfill: false })
  * const fetchPaid = MachineFetch.from(MppxFetch.client(mppx), {
- *   maxPayment: { amount: '0.25', currency: 'USD' },
+ *   maxPayment: { value: '0.25', currency: 'USD' },
  * })
  * ```
  */
@@ -57,7 +109,7 @@ export const client: <
 >(
   client: MppxClient<methods, transport>,
   options?: client.Options<methods, transport>,
-) => PaymentClient<unknown> = fromMppx
+) => PaymentClient = fromMppx
 
 export declare namespace client {
   /** Mppx create-time settings the existing client does not expose. */
@@ -103,7 +155,7 @@ export const requirement: (challenge: Challenge.Challenge) => PaymentRequirement
  * import { Mppx, tempo } from 'mppx/client'
  *
  * const mppx = Mppx.create({ methods: [tempo({ account })], polyfill: false })
- * const extension = MppxFetch.extension({ maxPayment: { amount: '0.25', currency: 'USD' } })
+ * const extension = MppxFetch.extension({ maxPayment: { value: '0.25', currency: 'USD' } })
  *
  * const challenge = await mppx.rawFetch(url)
  * if (challenge.status === 402) {

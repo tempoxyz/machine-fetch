@@ -33,7 +33,7 @@ export const relayChainNames = { 1: 'ethereum', [tempo.id]: 'tempo', [base.id]: 
 export function relayRequest(overrides: Partial<CrossChainRequest> = {}): CrossChainRequest {
   return {
     amountOut: 10_000n,
-    deadline: Math.floor(Date.now() / 1_000) + 120,
+    deadlineAt: Date.now() + 120_000,
     from: tempoOusdAccount(relayAccount.address),
     maxSlippageBps: 50,
     operationId: 'operation',
@@ -244,7 +244,7 @@ export function relayQuote(
           recipient: from.owner,
           currency: account.asset,
           minimumAmount: '0',
-          deadline: request.deadline + 600,
+          deadline: Math.floor(request.deadlineAt / 1_000) + 600,
           extraData: `0x${'00'.repeat(12)}b92fe925dc43a0ecde6c8b1a2709c170ec4fff4f`,
         })),
       },
@@ -260,7 +260,7 @@ export function relayQuote(
         },
       ],
       calls: [],
-      deadline: options.orderDeadline ?? request.deadline + 600,
+      deadline: options.orderDeadline ?? Math.floor(request.deadlineAt / 1_000) + 600,
       extraData: `0x${'00'.repeat(12)}b92fe925dc43a0ecde6c8b1a2709c170ec4fff4f`,
     },
     fees: [],

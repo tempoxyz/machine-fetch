@@ -57,7 +57,7 @@ describe('Tempo-to-Base example', () => {
       })
       const plan = await Payment.plan(requirement, {
         funders: [funder],
-        maxPayment: { amount: '0.25', currency: 'USD' },
+        maxPayment: { value: '0.25', currency: 'USD' },
       })
       const result = await Payment.fund(plan)
       if (balance === 10_000n) {

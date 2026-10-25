@@ -20,14 +20,14 @@ const sourceCurrency = { address: source.asset, chainId: source.chainId }
 const destinationCurrency = { address: destination.asset, chainId: destination.chainId }
 const request: CrossChainRequest = {
   amountOut: 100n,
-  deadline: 2_000_000_000,
+  deadlineAt: 2_000_000_000_000,
   from: source,
   maxSlippageBps: 50,
   operationId: 'operation',
   signal: new AbortController().signal,
   to: destination,
 }
-const limits: RelayProtocolLimits = { maxAmountIn: 105n, fees: [], expiresAt: request.deadline }
+const limits: RelayProtocolLimits = { maxAmountIn: 105n, fees: [], expiresAt: request.deadlineAt }
 
 /** A valid quote whose steps set every typed field, plus provider-specific extras. */
 function providerQuote(): RelayApiQuote {
@@ -349,7 +349,7 @@ describe('relayProtocolRoute', () => {
       },
     ]
     const { relay, guarantees } = route()
-    guarantees.mockReturnValue({ maxAmountIn: 106n, fees, expiresAt: 1_999_999_999 })
+    guarantees.mockReturnValue({ maxAmountIn: 106n, fees, expiresAt: 1_999_999_999_000 })
     const quoted = await relay.quote(request)
     expect(quoted).toStrictEqual({
       amountIn: 105n,
@@ -359,7 +359,7 @@ describe('relayProtocolRoute', () => {
       minAmountOut: 100n,
       maxAmountIn: 106n,
       fees,
-      expiresAt: 1_999_999_999,
+      expiresAt: 1_999_999_999_000,
     })
     expect(Object.isFrozen(quoted)).toBe(true)
     expect(Object.isFrozen(quoted.data)).toBe(true)
@@ -434,7 +434,7 @@ describe('relayProtocolRoute', () => {
     { fees: { length: 0 } },
     { expiresAt: undefined },
     { expiresAt: 1.5 },
-    { expiresAt: 2_000_000_000n },
+    { expiresAt: 2_000_000_000_000n },
   ]
 
   test.each<unknown>([

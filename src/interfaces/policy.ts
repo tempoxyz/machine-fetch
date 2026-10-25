@@ -3,7 +3,7 @@ import type { FundContext } from './funder.js'
 /** A human-readable payment ceiling. */
 export type Money = Readonly<{
   /** Non-negative base-10 decimal string, without exponent notation. */
-  amount: string
+  value: string
   /** Reference currency matched case-insensitively against the payment metadata. */
   currency: string
 }>
@@ -24,8 +24,11 @@ export type FundingPolicy = Readonly<{
   sameCurrencyOnly?: boolean | undefined
   /** Maximum funding slippage, an integer from 0 to 10000 basis points. @default 100 */
   maxSlippageBps?: number | undefined
-  /** Funding deadline, an integer from 1 to 86400 seconds; not an HTTP/RPC timeout. @default 30 */
-  deadlineSeconds?: number | undefined
+  /**
+   * Funding deadline in milliseconds, an integer from 1 to 86400000; not an HTTP/RPC timeout.
+   * @default 30000
+   */
+  deadlineMs?: number | undefined
 }>
 
 /** Local limits applied before funding and signing; `maxPayment` is unset by default. */

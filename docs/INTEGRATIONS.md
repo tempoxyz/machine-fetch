@@ -27,7 +27,7 @@ try {
 
 `instrumentedFetch` is your Fetch-compatible transport. Omit `fetch` to use global Fetch. The
 ceiling allows at most 0.10 Base USDC per payment and rejects payments in any other asset. A
-currency ceiling such as `{ amount: '0.10', currency: 'USD' }` applies only when a funder vouches
+currency ceiling such as `{ value: '0.10', currency: 'USD' }` applies only when a funder vouches
 for the payment's currency and decimals from configured token metadata, so use per-asset ceilings
 for direct payments.
 
@@ -40,29 +40,49 @@ the x402 client can be wrapped again. While wrapped, create x402 payments only t
 ## Tempo Mppx with one slippage policy
 
 ```ts
-import { MachineFetch } from 'machine-fetch'
+import { MppxFetch } from 'machine-fetch/mppx'
 import { tempo } from 'mppx/client'
 import { ousd } from 'viem/tokens'
 
-const fetchPaid = MachineFetch.create({
+const fetchPaid = MppxFetch.create({
   methods: [tempo.charge({ account })],
   autoSwap: { tokens: [ousd] },
-  maxPayment: { amount: '0.25', currency: 'USD' },
+  maxPayment: { value: '0.25', currency: 'USD' },
   maxSlippageBps: 50,
 })
 
 const response = await fetchPaid('https://api.example.com/data')
 ```
 
-Tempo charges in pathUSD or USDC swap atomically with the payment, with no configuration. `tokens`
-tries OUSD before Mppx's default inputs (pathUSD, USDC, and OUSD). It sets priority and is not an
-allowlist. It also makes OUSD a trusted payment token. Only inputs with the payment token's decimals
+Tempo charges in pathUSD, USDC.e, or OUSD swap atomically from the others, with no configuration.
+`tokens` tries its tokens before the default inputs (pathUSD, USDC.e, and OUSD) and makes them
+trusted payment tokens; `only: true` swaps from them alone. Mppx swaps only from the inputs
+machine-fetch lists. Only inputs with the payment token's decimals
 are offered, so a swap never spends more than the missing amount plus `maxSlippageBps` at parity,
 whatever the DEX quotes. Machine-fetch supplies the slippage and inputs to Mppx immediately before
 signing, so set them here and not on the `tempo` method. The currency ceiling works because the
 built-in funder vouches for these tokens' currency and decimals; a Tempo payment in another token is
 rejected rather than compared using challenge metadata. Sessions and subscriptions are rejected by
-policy. `autoSwap: false` never swaps, and a policy with `maxFundingSpend` needs it.
+policy. `autoSwap: false` never swaps. Under `maxFundingSpend`, an input is offered only when its
+ceiling covers the swap's maximum input, parity plus `maxSlippageBps`, and Mppx enforces that bound.
+
+Viem's `ousd` lists no Moderato address. To pay only from OUSD on Moderato (chain `42431`), define
+it and swap from it alone:
+
+```ts
+import { defineToken, ousd } from 'viem/tokens'
+
+const moderatoOusd = defineToken({
+  ...ousd,
+  addresses: { 42431: '0x20c0000000000000000000006a37DA5C996874BE' }, // OUSD on Moderato
+})
+
+const fetchPaid = MppxFetch.create({
+  methods: [tempo.charge({ account })],
+  autoSwap: { tokens: [moderatoOusd], only: true },
+  maxPayment: { value: '0.25', currency: 'USD' },
+})
+```
 
 When an access key signs, its spending limit pays for both the swap's `approve` of the DEX and the
 DEX's pull of the input, so it needs twice the input. Pass `spendLimit` with the key's remaining
@@ -133,7 +153,7 @@ ID that already passed preparation, such as after the server rejected a credenti
 `allowRepay: true`.
 Cross-chain funding reconciles the saved operation before quoting, and Privy reuses the earlier
 wallet action. Use a new operation ID for each new payment; cross-chain funding rejects an operation ID
-that already funded a different payment.
+that already funded a different payment ([recover from a mismatch](#recover-from-an-operation-id-mismatch)).
 
 ## Privy-managed funding
 
@@ -157,7 +177,7 @@ const funding = EvmFunder.create({
 })
 ```
 
-Privy execution is explicitly `provider-managed`: quotes are estimates, and Privy applies
+Privy execution is explicitly `providerManaged`: quotes are estimates, and Privy applies
 `maxSlippageBps` to a fresh exact-output execution rather than accepting machine-fetch's
 `maxAmountIn`. The funder verifies the acquired balance and reports both the quoted and actual
 input. A `maxFundingSpend` policy rejects this mode because it cannot provide a hard
@@ -235,7 +255,7 @@ The funder then reads the Base USDC balance through `baseClient`. `payer` is the
 client signs with; the funder rejects a payment before any funds move when it is not the
 destination's `owner`. Each request's operation ID is also its cross-chain operation ID; pass a
 persisted `operationId` in the request init to make funding resumable after a crash, and reconcile leftovers after a restart with `recover(operation.id)` for each operation in
-`durableStore.list()`. Funding orchestration, shortfall calculations, quote selection, deadlines,
+`(await durableStore.list()).operations` without `completedAt`. Funding orchestration, shortfall calculations, quote selection, deadlines,
 and post-balance verification are provided by `CrossChainFunder.create`.
 
 With `maxFundingSpend`, cap the source token and the gas asset: OUSD on Tempo, where fees are paid
@@ -254,6 +274,75 @@ payment funds under a random ID and cannot be resumed after a crash; hosts that 
 [drive Mppx themselves](#drive-an-mppx-client-yourself) and pass `operationId` to
 `MppxFetch.createCredential`.
 
+Pass a list as `from` to fund from several source accounts: the funder quotes every route from each
+and funds from the cheapest eligible quote. The funder's `quote` previews them without moving
+funds.
+
+### Fund x402 payments with a Tempo access key
+
+Let an access key spend the root account's tokens on Tempo, and pay on Base with a separate payer:
+
+```ts
+import { Actions } from 'viem/tempo'
+
+const tempoClient = createClient({ account: accessKey, chain: tempo, transport: http() })
+
+CrossChainFunder.create({
+  from: Evm.tokenAccount({ token: usdce, chainId: tempo.id, owner: root.address }),
+  to: Evm.tokenAccount({ token: usdc, chainId: base.id, owner: payer.address }),
+  routes: [
+    RelayProtocolRoute.create({
+      clients: { [tempo.id]: tempoClient, [base.id]: baseClient },
+      spendLimit: ({ token }) =>
+        Actions.accessKey
+          .getRemainingLimit(tempoClient, { account: root.address, accessKey, token })
+          .then(({ remaining }) => remaining),
+    }),
+  ],
+  operations: durableStore,
+})
+```
+
+`from.owner` is the root account and the source client signs with the access key. With
+`spendLimit`, a quote the key's limit cannot cover, for both the approval and the pull, is refused
+before signing. `to.owner` must be the x402 payer, the account that signs on Base. Anything
+delivered beyond the payment stays with that payer, and Relay refunds go to the root on Tempo;
+machine-fetch never moves leftovers back. `StargateRoute.create` takes `spendLimit` the same way.
+
+### Recover from an operation ID mismatch
+
+An operation ID funds one payment. Reusing one for different terms rejects with
+`CrossChainFunder.OperationMismatchError` before anything is quoted. Reconcile the saved operation,
+then pay under a new ID:
+
+```ts
+import { CrossChainFunder } from 'machine-fetch/cross-chain'
+
+try {
+  await fetchPaid(url, { operationId })
+} catch (error) {
+  if (!(error instanceof CrossChainFunder.OperationMismatchError)) throw error
+  await funding.recover(error.operation.id)
+  await fetchPaid(url, { operationId: crypto.randomUUID() })
+}
+```
+
+`error.status` is what the saved operation's route reports, or undefined when it could not be read.
+
+### Prune settled operations
+
+Built-in stores keep operations until you prune them. The funder marks an operation completed after
+confirming its delivery; delete those settled before a cutoff:
+
+```ts
+const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
+const pruned = await durableStore.prune({ completedBefore: cutoff })
+```
+
+A pruned ID can be claimed again, so never reuse an operation ID, and prune only operations old
+enough that no retry or recovery for them can still arrive. `list()` reports unreadable records
+under `errors` instead of failing, and `prune` never deletes them.
+
 ## Drive an Mppx client yourself
 
 A host that runs Mppx's challenge loop itself, such as an agent runtime, signs through
@@ -265,7 +354,7 @@ import { MppxFetch } from 'machine-fetch/mppx'
 import { Mppx, tempo } from 'mppx/client'
 
 const mppx = Mppx.create({ methods: [tempo({ account })], polyfill: false })
-const extension = MppxFetch.extension({ maxPayment: { amount: '0.25', currency: 'USD' } })
+const extension = MppxFetch.extension({ maxPayment: { value: '0.25', currency: 'USD' } })
 
 const challenge = await mppx.rawFetch(url)
 if (challenge.status === 402) {
@@ -278,6 +367,63 @@ Any policy or funding rejection stops signing, and a credential that answers a d
 than the one checked is rejected. Do not call `extension.preparePayment` from Mppx's
 `onChallengeReceived` or another event listener: Mppx ignores listener errors, so a policy rejection
 there would not stop the payment.
+
+## Cap total spend with a budget
+
+`Budget.create` returns an `authorize` hook that reserves each payment against one total, so
+concurrent requests cannot together exceed it:
+
+```ts
+import { Budget } from 'machine-fetch'
+
+const budget = Budget.create({ total: { value: '5', currency: 'USD' } })
+const fetchPaid = MppxFetch.create({ methods, authorize: budget })
+
+await fetchPaid('https://api.example.com/data')
+console.log(budget.spent(), budget.reserved(), budget.remaining())
+```
+
+A payment that doesn't fit what remains fails with `Policy.LimitExceededError` before funding. A
+currency total counts only payments whose funder vouches for their currency and decimals; for
+direct payments, use an asset total such as `Evm.amount({ token, chainId, value })`. A payment counts as
+spent once its credential may have reached the server, even if the request then fails.
+
+For your own ledger, write the hook yourself. Throw to block a payment; return `commit` and
+`release`, and machine-fetch calls exactly one of them:
+
+```ts
+const fetchPaid = MppxFetch.create({
+  methods,
+  authorize: async (plan, { operationId }) => {
+    await ledger.hold(operationId, plan.requirement.amount)
+    return {
+      commit: () => ledger.settle(operationId),
+      release: () => ledger.cancel(operationId),
+    }
+  },
+})
+```
+
+## Observe completed payments
+
+`onPaymentComplete` fires once per request that sent a credential and got a response, with the
+amount, the number of credentials sent, the status, and the decoded receipt.
+`MachineFetch.receipt` decodes the same receipt from any response:
+
+```ts
+import { MachineFetch } from 'machine-fetch'
+
+const fetchPaid = MppxFetch.create({
+  methods,
+  onPaymentComplete: ({ operationId, status, transactionHash }) =>
+    payments.record({ operationId, status, transactionHash }),
+})
+
+const response = await fetchPaid('https://api.example.com/data')
+const receipt = MachineFetch.receipt(response)
+```
+
+Receipts are server data. Check the chain before crediting a payment on one.
 
 ## Inspect a payment before funding
 
@@ -295,6 +441,17 @@ const preparation = await Payment.fund(paymentPlan, { operationId, signal })
 `Payment.plan` resolves metadata and enforces policy without side effects. `Payment.fund` runs at most
 one selected funder; a plan without a funder performs no funding work. Pass the plan through
 unchanged: copies and hand-built plans are rejected.
+
+For a dry run, `Payment.quote` asks the plan's funder what funding would cost, without claiming an
+operation or moving funds:
+
+```ts
+const [cheapest] = await Payment.quote(paymentPlan, { signal })
+if (cheapest) console.log(cheapest.route, cheapest.maxDebit)
+```
+
+Expired quotes and quotes over `maxFundingSpend` are dropped. A quote with an empty `maxDebit`
+means the wallet already holds the payment. Funders without `quote` return none.
 
 ## Custom funders
 

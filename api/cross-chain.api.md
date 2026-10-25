@@ -28,7 +28,11 @@ declare namespace CrossChain {
     export {
         BoundedCrossChainQuote as BoundedQuote,
         CrossChainFee as Fee,
+        CrossChainMetadataValue as MetadataValue,
         CrossChainOperation as Operation,
+        CrossChainOperationList as OperationList,
+        CrossChainOperationListError as OperationListError,
+        CrossChainOperationMetadata as OperationMetadata,
         CrossChainOperationStore as OperationStore,
         CrossChainQuote as Quote,
         CrossChainQuoteBase as QuoteBase,
@@ -49,6 +53,8 @@ type CrossChainFee = AssetAmount & Readonly<{
 
 declare namespace CrossChainFunder {
     export {
+        OperationMismatchError,
+        OperationMismatchErrorType,
         CrossChainFunder_2 as CrossChainFunder,
         EnsureBalanceOptions,
         create
@@ -58,11 +64,17 @@ export { CrossChainFunder }
 
 // @public
 type CrossChainFunder_2 = Funder & Readonly<{
+    quote(requirement: PaymentRequirement, context: QuoteContext): Promise<readonly FundingQuote[]>;
     ensureBalance(options: EnsureBalanceOptions): Promise<FundingReceipt | undefined>;
     recover(operationId: string, options?: Readonly<{
         signal?: AbortSignal | undefined;
-        deadlineSeconds?: number | undefined;
+        deadlineMs?: number | undefined;
     }> | undefined): Promise<FundingReceipt>;
+}>;
+
+// @public
+type CrossChainMetadataValue = string | number | boolean | null | readonly CrossChainMetadataValue[] | Readonly<{
+    [key: string]: CrossChainMetadataValue;
 }>;
 
 // @public
@@ -73,15 +85,38 @@ type CrossChainOperation<quote extends CrossChainQuote = CrossChainQuote> = Read
     request: Omit<CrossChainRequest, 'signal'>;
     quote: quote;
     reference?: string | undefined;
+    metadata?: CrossChainOperationMetadata | undefined;
+    completedAt?: number | undefined;
+}>;
+
+// @public
+type CrossChainOperationList = Readonly<{
+    operations: readonly CrossChainOperation[];
+    errors: readonly CrossChainOperationListError[];
+}>;
+
+// @public
+type CrossChainOperationListError = Readonly<{
+    key: string;
+    error: Error;
+}>;
+
+// @public
+type CrossChainOperationMetadata = Readonly<{
+    [key: string]: CrossChainMetadataValue;
 }>;
 
 // @public
 type CrossChainOperationStore = Readonly<{
     get(id: string): CrossChainOperation | undefined | Promise<CrossChainOperation | undefined>;
-    list(): readonly CrossChainOperation[] | Promise<readonly CrossChainOperation[]>;
+    list(): CrossChainOperationList | Promise<CrossChainOperationList>;
     claim(operation: CrossChainOperation): boolean | Promise<boolean>;
     setReference(id: string, reference: string): void | Promise<void>;
     release?: ((id: string) => void | Promise<void>) | undefined;
+    complete?: ((id: string) => void | Promise<void>) | undefined;
+    prune?: ((options: Readonly<{
+        completedBefore: Date;
+    }>) => readonly string[] | Promise<readonly string[]>) | undefined;
 }>;
 
 // @public
@@ -98,7 +133,7 @@ type CrossChainQuoteBase = Readonly<{
 // @public
 type CrossChainRequest = Readonly<{
     amountOut: bigint;
-    deadline: number;
+    deadlineAt: number;
     from: EvmTokenAccount;
     maxSlippageBps: number;
     operationId: string;
@@ -109,7 +144,7 @@ type CrossChainRequest = Readonly<{
 // @public
 type CrossChainRoute<quote extends CrossChainQuote = CrossChainQuote> = Readonly<{
     name: string;
-    executionMode?: 'bounded' | 'provider-managed' | undefined;
+    executionMode?: 'bounded' | 'providerManaged' | undefined;
     quote(request: CrossChainRequest): quote | Promise<quote>;
     submit(input: Readonly<{
         quote: quote;
@@ -142,11 +177,20 @@ type DeliveredReader = (input: Readonly<{
 }>) => bigint | Promise<bigint>;
 
 // @public
+const deserialize: (serialized: string, id: string) => CrossChainOperation;
+
+// @public (undocumented)
+namespace deserialize {
+    type ErrorType = Errors.OperationStoreErrorType | Errors.GlobalErrorType;
+}
+
+// @public
 type EnsureBalanceOptions = Readonly<{
     minimum: bigint;
     target: bigint;
     operationId: string;
     signal?: AbortSignal | undefined;
+    metadata?: CrossChainOperationMetadata | undefined;
 }> & FundingPolicy;
 
 // @public
@@ -155,6 +199,44 @@ type EstimatedCrossChainQuote = CrossChainQuoteBase & Readonly<{
     minAmountOut: bigint;
     expiresAt: number;
 }>;
+
+// @public
+const maxMetadataBytes: number;
+
+// @public
+class OperationMismatchError extends BaseError {
+    constructor(operation: CrossChainOperation, status: CrossChainStatus | undefined, options?: ErrorOptions_2);
+    // (undocumented)
+    readonly name: 'CrossChainFunder.OperationMismatchError';
+    readonly operation: CrossChainOperation;
+    readonly status: CrossChainStatus | undefined;
+}
+
+// @public
+type OperationMismatchErrorType = OperationMismatchError & {
+    name: 'CrossChainFunder.OperationMismatchError';
+};
+
+declare namespace OperationStore {
+    export {
+        OperationStore_2 as OperationStore,
+        maxMetadataBytes,
+        serialize,
+        deserialize
+    }
+}
+export { OperationStore }
+
+// @public
+type OperationStore_2 = CrossChainOperationStore;
+
+// @public
+const serialize: (operation: CrossChainOperation) => string;
+
+// @public (undocumented)
+namespace serialize {
+    type ErrorType = Errors.OperationStoreErrorType | Errors.GlobalErrorType;
+}
 
 // (No @packageDocumentation comment for this package)
 

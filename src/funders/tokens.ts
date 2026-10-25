@@ -24,17 +24,17 @@ function onChain(token: Token, chainId: number) {
 
 /** Implements `Evm.amount`. */
 export function evmAmount(
-  parameters: Readonly<{ token: Token; chainId: number; amount: string }>,
+  options: Readonly<{ token: Token; chainId: number; value: string }>,
 ): AssetAmount {
-  const { token, chainId, amount } = parameters
+  const { token, chainId, value } = options
   const { asset, network } = onChain(token, chainId)
   // Check the type first: a bigint such as 100_000n would coerce to '100000' whole tokens.
   const match =
-    typeof amount !== 'string' || amount.length > maxDecimalLength ? null : decimal.exec(amount)
-  if (!match) throw new InvalidConfigurationError('amount must be a non-negative decimal string')
+    typeof value !== 'string' || value.length > maxDecimalLength ? null : decimal.exec(value)
+  if (!match) throw new InvalidConfigurationError('value must be a non-negative decimal string')
   const fraction = match[2] ?? ''
   if (fraction.length > token.decimals)
-    throw new InvalidConfigurationError('amount has more decimal places than the token')
+    throw new InvalidConfigurationError('value has more decimal places than the token')
   return Object.freeze({
     network,
     asset,

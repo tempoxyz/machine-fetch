@@ -11,7 +11,7 @@ import type { Client } from 'viem';
 import type { Transport } from 'viem';
 
 // @public
-const create: (options: create.Options) => CrossChainRoute<BoundedCrossChainQuote>;
+const create: (options: create.Options) => RelayProtocolRoute_2;
 
 // @public (undocumented)
 namespace create {
@@ -31,16 +31,71 @@ type RelayApiQuote = Readonly<Record<string, unknown>> & Readonly<{
 }>;
 
 // @public
+type RelayItem = Readonly<Record<string, unknown>> & Readonly<{
+    check?: (Readonly<Record<string, unknown>> & Readonly<{
+        endpoint?: string | undefined;
+        method?: string | undefined;
+    }>) | undefined;
+    data?: RelayTx | undefined;
+    status?: string | undefined;
+}>;
+
+// @public
+type RelayProtocolCurrencyAmount = Readonly<Record<string, unknown>> & Readonly<{
+    amount: string;
+    currency: Readonly<Record<string, unknown>> & Readonly<{
+        address: string;
+        chainId: number;
+    }>;
+}>;
+
+// @public
 type RelayProtocolLimits = Pick<BoundedCrossChainQuote, 'maxAmountIn' | 'fees' | 'expiresAt'>;
 
 declare namespace RelayProtocolRoute {
     export {
+        RelayProtocolRoute_2 as RelayProtocolRoute,
         RelayApiQuote as ApiQuote,
+        RelayItem as Item,
+        RelayProtocolCurrencyAmount as CurrencyAmount,
         RelayProtocolLimits as Limits,
+        RelayStep as Step,
+        RelayTx as Tx,
+        SpendLimit,
         create
     }
 }
 export { RelayProtocolRoute }
+
+// @public
+interface RelayProtocolRoute_2 extends CrossChainRoute<BoundedCrossChainQuote> {
+}
+
+// @public
+type RelayStep = Readonly<Record<string, unknown>> & Readonly<{
+    id?: string | undefined;
+    items?: readonly RelayItem[] | undefined;
+    kind?: string | undefined;
+    requestId?: string | undefined;
+    depositAddress?: string | undefined;
+}>;
+
+// @public
+type RelayTx = Readonly<Record<string, unknown>> & Readonly<{
+    chainId?: number | undefined;
+    data?: string | undefined;
+    from?: string | undefined;
+    gas?: string | undefined;
+    to?: string | undefined;
+    value?: string | undefined;
+}>;
+
+// @public
+type SpendLimit = (input: Readonly<{
+    network: string;
+    token: Address;
+    owner: Address;
+}>) => bigint | undefined | Promise<bigint | undefined>;
 
 // (No @packageDocumentation comment for this package)
 

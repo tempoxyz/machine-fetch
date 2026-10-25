@@ -1,7 +1,7 @@
 import { FundingError, FundingRecoveryError } from '../core/errors.js'
 import { immutableSnapshot } from '../core/immutable.js'
-import { nowSeconds, sleep } from '../core/time.js'
-import { isRecord } from '../core/validate.js'
+import { sleep } from '../core/time.js'
+import { isRecord, isText } from '../core/validate.js'
 import type {
   CrossChainOperation,
   CrossChainOperationStore,
@@ -114,15 +114,11 @@ function overspent(
 ): boolean {
   const { maxAmountIn } = operation.quote as Partial<Record<'maxAmountIn', unknown>>
   return (
-    route.executionMode !== 'provider-managed' &&
+    route.executionMode !== 'providerManaged' &&
     typeof amountIn === 'bigint' &&
     typeof maxAmountIn === 'bigint' &&
     amountIn > maxAmountIn
   )
-}
-
-function isText(value: unknown): value is string {
-  return typeof value === 'string' && value.trim() !== ''
 }
 
 /** Most destination transactions read for one delivery; a provider fills with one or a few. */
@@ -171,7 +167,7 @@ function unsubmittable(
         cause: cancelled.reason,
       }),
     }
-  if (operation.quote.expiresAt <= nowSeconds()) {
+  if (operation.quote.expiresAt <= Date.now()) {
     const error = new FundingError('Cross-chain quote expired before submission')
     return { reason: error, error }
   }

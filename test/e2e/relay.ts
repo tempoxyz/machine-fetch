@@ -16,7 +16,7 @@ export function inventoryRelay(local: Localnet): CrossChain.Route {
     assert.equal(request.from.owner, local.payer.address)
     assert.equal(request.to.owner, local.payer.address)
     assert(request.amountOut > 0n && request.amountOut <= 500_000n)
-    assert(Math.floor(Date.now() / 1000) < request.deadline)
+    assert(Date.now() < request.deadlineAt)
   }
   const submitted = new Map<string, `0x${string}`>()
   return {
@@ -36,7 +36,7 @@ export function inventoryRelay(local: Localnet): CrossChain.Route {
         minAmountOut: request.amountOut,
         fees: [],
         amountIn: request.amountOut,
-        expiresAt: request.deadline,
+        expiresAt: request.deadlineAt,
         reference: request.operationId,
       }
     },

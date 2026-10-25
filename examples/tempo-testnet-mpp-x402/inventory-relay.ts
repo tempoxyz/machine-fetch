@@ -72,7 +72,7 @@ export function relay(options: RelayOptions) {
         amount: request.amountOut.toString(),
         asset: baseUsdc,
         extra: Object.freeze({ assetTransferMethod: 'eip3009', name: 'USDC', version: '2' }),
-        maxTimeoutSeconds: Math.max(1, request.deadline - Math.floor(Date.now() / 1_000)),
+        maxTimeoutSeconds: Math.max(1, Math.floor((request.deadlineAt - Date.now()) / 1_000)),
         network: `eip155:${baseSepolia.id}` as const,
         payTo: payer.address,
         scheme: 'exact',
@@ -107,7 +107,7 @@ export function relay(options: RelayOptions) {
         minAmountOut: request.amountOut,
         fees: [],
         amountIn: request.amountOut,
-        expiresAt: request.deadline,
+        expiresAt: request.deadlineAt,
         reference: request.operationId,
       })
       transfers.set(request.operationId, Object.freeze({ payload, requirements }))

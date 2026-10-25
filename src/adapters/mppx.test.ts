@@ -56,7 +56,7 @@ function challenge(overrides: Partial<Challenge.Challenge> = {}) {
   })
 }
 
-function context(operationId: string, signal = neverAborted): PaymentContext {
+function context(operationId: string, signal = neverAborted()): PaymentContext {
   return Object.freeze({ operationId, signal })
 }
 
@@ -431,7 +431,7 @@ describe('mppxExtension', () => {
       expect(context.operationId).toMatch(
         /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/,
       )
-      expect(context.signal).toBe(signal ?? neverAborted)
+      expect(context.signal).toBe(signal ?? neverAborted())
     }
     expect(contexts[0]?.operationId).not.toBe(contexts[1]?.operationId)
   })
@@ -486,7 +486,7 @@ describe('mppxExtension', () => {
     expect(prepare.mock.calls[0]?.[1]).toStrictEqual({
       operationId: 'attempt-1',
       policy: expect.anything(),
-      signal: neverAborted,
+      signal: neverAborted(),
       payer,
     })
   })
@@ -503,7 +503,7 @@ describe('mppxExtension', () => {
     expect(prepare.mock.calls[0]?.[1]).toStrictEqual({
       operationId: 'attempt-1',
       policy: expect.anything(),
-      signal: neverAborted,
+      signal: neverAborted(),
       payer,
     })
   })
@@ -987,7 +987,8 @@ describe('mppxRequirement', () => {
 describe('Tempo auto-swap', () => {
   const pathUsd = '0x20C0000000000000000000000000000000000000'
   const tempoUsdc = '0x20C000000000000000000000b9537d11c60E8b50'
-  const ousd = '0x0000000000000000000000000000000000000001'
+  const ousd = '0x20c0000000000000000000006a37DA5C996874BE'
+  const other = '0x20C00000000000000000000000000000000000A1'
   const account = privateKeyToAccount(generatePrivateKey())
 
   function tempoChallenge(currency: string = pathUsd, details: Record<string, unknown> = {}) {
@@ -1028,14 +1029,14 @@ describe('Tempo auto-swap', () => {
     return (createCredential.mock.calls[0]?.[0] as { context?: unknown } | undefined)?.context
   }
 
-  const swapUsdc = { autoSwap: { tokenIn: [tempoUsdc], slippage: 0.5 } }
+  const swapUsdc = { autoSwap: { tokenIn: [tempoUsdc, ousd], slippage: 0.5, fallback: false } }
 
   test('swaps under machine-fetch slippage with no configuration', async () => {
     const { method, createCredential } = tempoMethod()
     const fetch = mppxFetch({
       methods: [method],
       fetch: tempoPaywall(),
-      maxPayment: { amount: '0.0001', currency: 'USD' },
+      maxPayment: { value: '0.0001', currency: 'USD' },
       maxSlippageBps: 50,
     })
 
@@ -1049,19 +1050,19 @@ describe('Tempo auto-swap', () => {
       methods: [method],
       fetch: tempoPaywall(),
       autoSwap: {
-        tokens: [defineToken({ addresses: { 4217: ousd }, currency: 'USD', decimals: 6 })],
+        tokens: [defineToken({ addresses: { 4217: other }, currency: 'USD', decimals: 6 })],
       },
     })
 
     await fetch('https://api.example.com')
     expect(contextOf(createCredential)).toEqual({
-      autoSwap: { tokenIn: [ousd, tempoUsdc], slippage: 1 },
+      autoSwap: { tokenIn: [other, tempoUsdc, ousd], slippage: 1, fallback: false },
     })
   })
 
   test.each([
     { name: 'autoSwap is false', autoSwap: false, currency: pathUsd },
-    { name: 'the token is unknown', autoSwap: undefined, currency: ousd },
+    { name: 'the token is unknown', autoSwap: undefined, currency: other },
   ])('keeps Mppx auto-swap off when $name', async ({ autoSwap, currency }) => {
     const { method, createCredential } = tempoMethod()
     const fetch = mppxFetch({ methods: [method], fetch: tempoPaywall(currency), autoSwap })
@@ -1074,8 +1075,8 @@ describe('Tempo auto-swap', () => {
     const { method, createCredential } = tempoMethod()
     const fetch = mppxFetch({
       methods: [method],
-      fetch: tempoPaywall(ousd),
-      maxPayment: { amount: '1', currency: 'USD' },
+      fetch: tempoPaywall(other),
+      maxPayment: { value: '1', currency: 'USD' },
     })
 
     await expect(fetch('https://api.example.com')).rejects.toBeInstanceOf(InvalidPaymentError)
@@ -1116,7 +1117,7 @@ describe('Tempo auto-swap', () => {
     const enabled = { machineTokenEnabled: true }
     const fetch = mppxFetch({
       methods: [method],
-      fetch: tempoPaywall(ousd, enabled),
+      fetch: tempoPaywall(other, enabled),
       funders: [{ name: 'custom', enforcesFundingSpend: true, prepare }],
       maxFundingSpend,
       autoSwap: false,
@@ -1132,21 +1133,27 @@ describe('Tempo auto-swap', () => {
     expect(createCredential).not.toHaveBeenCalled()
   })
 
-  test('rejects maxFundingSpend with auto-swap on before credential creation', async () => {
+  test('caps auto-swap under maxFundingSpend with Mppx maxAmountIn', async () => {
     const { method, createCredential } = tempoMethod()
-    const maxFundingSpend = [{ network: 'eip155:4217', asset: tempoUsdc, amount: 1n }]
-    const on = mppxFetch({ methods: [method], fetch: tempoPaywall(), maxFundingSpend })
-    const off = mppxFetch({
-      methods: [method],
-      fetch: tempoPaywall(),
-      maxFundingSpend,
-      autoSwap: false,
-    })
+    const maxFundingSpend = [{ network: 'eip155:4217', asset: tempoUsdc, amount: 1_000n }]
+    const fetch = mppxFetch({ methods: [method], fetch: tempoPaywall(), maxFundingSpend })
 
-    await expect(on('https://api.example.com')).rejects.toBeInstanceOf(InvalidConfigurationError)
-    expect(createCredential).not.toHaveBeenCalled()
-    expect(await (await off('https://api.example.com')).text()).toBe('paid')
-    expect(contextOf(createCredential)).toEqual({ autoSwap: false })
+    expect(await (await fetch('https://api.example.com')).text()).toBe('paid')
+    // 100 at the default 100 bps slippage is at most 101 of an input.
+    expect(contextOf(createCredential)).toEqual({
+      autoSwap: { tokenIn: [tempoUsdc], slippage: 1, fallback: false, maxAmountIn: 101n },
+    })
+  })
+
+  test('rejects explicit auto-swap without a ceiling for any input when the wrapper is created', () => {
+    const maxFundingSpend = [{ network: 'eip155:4217', asset: other, amount: 1_000n }]
+    const error = new InvalidConfigurationError(
+      'maxFundingSpend has no ceiling for any Tempo auto-swap input; add one or set autoSwap: false',
+    )
+    expect(() => mppxFetch({ methods: [paymentMethod], maxFundingSpend, autoSwap: true })).toThrow(
+      error,
+    )
+    expect(() => mppxExtension({ maxFundingSpend, autoSwap: true })).toThrow(error)
   })
 
   test('adds auto-swap to an adapted Mppx client', async () => {
@@ -1163,7 +1170,7 @@ describe('Tempo auto-swap', () => {
   })
 
   test('rejects invalid autoSwap settings when the wrapper is created', () => {
-    const invalid = { tokens: [{ addresses: { 4217: ousd }, decimals: 6 }] } as never
+    const invalid = { tokens: [{ addresses: { 4217: other }, decimals: 6 }] } as never
     const error = new InvalidConfigurationError('autoSwap tokens must declare a currency')
     expect(() => mppxFetch({ methods: [paymentMethod], autoSwap: invalid })).toThrow(error)
     expect(() => fromMppx(testClient(paywall()), { autoSwap: invalid })).toThrow(error)
@@ -1182,7 +1189,7 @@ describe('Tempo auto-swap', () => {
 
     test.each([
       { name: 'autoSwap is false', autoSwap: false, currency: pathUsd },
-      { name: 'the token is unknown', autoSwap: undefined, currency: ousd },
+      { name: 'the token is unknown', autoSwap: undefined, currency: other },
     ])('overrides the host auto-swap setting when $name', async ({ autoSwap, currency }) => {
       const prepared = await mppxExtension({ autoSwap }).preparePayment({
         challenge: tempoChallenge(currency),

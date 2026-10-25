@@ -46,7 +46,7 @@ function paymentRequired(url: string, amount = '1000'): PaymentRequired {
   return { x402Version: 2, resource: { url }, accepts: [{ ...selected, amount }] }
 }
 
-function context(operationId: string, signal = neverAborted): PaymentContext {
+function context(operationId: string, signal = neverAborted()): PaymentContext {
   return Object.freeze({ operationId, signal })
 }
 
@@ -321,7 +321,7 @@ describe('fromX402', () => {
     expect(seen).toEqual([
       [1n, 'cancelled', controller.signal],
       [2n, 'healthy', healthy.signal],
-      [3n, 'other', neverAborted],
+      [3n, 'other', neverAborted()],
     ])
     expect(sign.mock.calls.map(([, requirement]) => requirement.amount)).toEqual(['2', '3'])
     fetch.dispose()

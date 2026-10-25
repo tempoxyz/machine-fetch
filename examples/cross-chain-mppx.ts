@@ -1,4 +1,4 @@
-import { MachineFetch } from 'machine-fetch'
+import { MppxFetch } from 'machine-fetch/mppx'
 import type { evm } from 'mppx/client'
 import { type TempoBaseRelaySourceOptions, tempoOusdToBaseUsdc } from './tempo-base-relay.js'
 
@@ -7,11 +7,11 @@ export function createCrossChainMppxFetch(
   method: ReturnType<typeof evm>,
   funding: TempoBaseRelaySourceOptions,
 ) {
-  return MachineFetch.create({
+  return MppxFetch.create({
     methods: [method],
     funders: [tempoOusdToBaseUsdc(funding)],
-    maxPayment: { amount: '0.25', currency: 'USD' },
+    maxPayment: { value: '0.25', currency: 'USD' },
     maxSlippageBps: 50,
-    deadlineSeconds: 20,
+    deadlineMs: 20_000,
   })
 }

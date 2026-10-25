@@ -1,18 +1,19 @@
 import type {
   MachineFetch,
+  MachineFetchFromOptions,
   MachineFetchOptions,
   MachineFetchRequestInit,
   PaymentClient,
 } from '../interfaces/payment.js'
 import { DisposedError } from './errors.js'
-import { createBeforePayment } from './prepare.js'
+import { createPaymentLifecycle } from './prepare.js'
 import { neverAborted } from './time.js'
 import { assertOperationId, assertPayer } from './validate.js'
 
 /** Creates a paid Fetch function from any protocol client; `client` overrides `options.client`. */
 export function machineFetchFrom<context = never>(
   client: PaymentClient<context>,
-  options: Omit<MachineFetchOptions<context>, 'client'> = {},
+  options: MachineFetchFromOptions<context> = {},
 ): MachineFetch {
   return machineFetch({ ...options, client })
 }
@@ -22,23 +23,35 @@ export function machineFetch<context = never>(options: MachineFetchOptions<conte
   const { payer } = options
   if (payer !== undefined) assertPayer(payer)
   const funders = [...(options.funders ?? []), ...(options.client.funders ?? [])]
-  const bound = options.client.bind({
-    beforePayment: createBeforePayment({ ...options, funders }),
-  })
+  const lifecycle = createPaymentLifecycle({ ...options, funders })
+  const bound = options.client.bind(
+    Object.freeze({
+      beforePayment: lifecycle.beforePayment,
+      paymentFailed: lifecycle.paymentFailed,
+    }),
+  )
   let disposed = false
   const fetcher = (async (input: RequestInfo | URL, init?: MachineFetchRequestInit) => {
     if (disposed) throw new DisposedError('machine-fetch wrapper was disposed')
     const operationId = init?.operationId === undefined ? crypto.randomUUID() : init.operationId
     assertOperationId(operationId)
-    return bound.fetch(
-      input,
-      init?.operationId === undefined ? init : withoutOperationId(init),
-      Object.freeze({
-        operationId,
-        signal: requestSignal(input, init),
-        ...(payer === undefined ? {} : { payer }),
-      }),
-    )
+    const context = Object.freeze({
+      operationId,
+      signal: requestSignal(input, init),
+      ...(payer === undefined ? {} : { payer }),
+    })
+    try {
+      const response = await bound.fetch(
+        input,
+        init?.operationId === undefined ? init : withoutOperationId(init),
+        context,
+      )
+      lifecycle.paymentSettled(context, { response })
+      return response
+    } catch (error) {
+      lifecycle.paymentSettled(context, { error })
+      throw error
+    }
   }) as MachineFetch
   Object.defineProperties(fetcher, {
     raw: { value: bound.raw, enumerable: true },
@@ -89,6 +102,6 @@ function withoutOperationId(init: MachineFetchRequestInit): RequestInit {
 
 /** The abort signal governing a Fetch call; an explicit `init.signal: null` opts out. */
 export function requestSignal(input: RequestInfo | URL, init?: RequestInit): AbortSignal {
-  if (init?.signal === null) return neverAborted
-  return init?.signal ?? (input instanceof Request ? input.signal : neverAborted)
+  if (init?.signal === null) return neverAborted()
+  return init?.signal ?? (input instanceof Request ? input.signal : neverAborted())
 }

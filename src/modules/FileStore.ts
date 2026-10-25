@@ -3,13 +3,21 @@
  * @module
  */
 import type { CrossChainOperationStore } from '../interfaces/cross-chain.js'
-import { fileStore } from '../stores/file.js'
+import { type FileStoreOptions, fileStore } from '../stores/file.js'
 import type * as Errors from './Errors.js'
 
-/** Creates an operation store in `directory`, which must not be shared with other data. */
-export const create: (directory: string) => CrossChainOperationStore = fileStore
+/**
+ * The operation store {@link create} returns: a `CrossChain.OperationStore` kept in files. An interface, so
+ * consumers' inferred types name it.
+ */
+export interface FileStore extends CrossChainOperationStore {}
+
+/** Creates an operation store in `options.directory`, which must not be shared with other data. */
+export const create: (options: create.Options) => FileStore = fileStore
 
 export declare namespace create {
+  /** Options for {@link create}. */
+  type Options = FileStoreOptions
   /** Errors {@link create} can throw. */
   type ErrorType =
     | Errors.InvalidConfigurationErrorType
