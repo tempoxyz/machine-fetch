@@ -3,8 +3,7 @@ import { Mppx, type Transport } from 'mppx/client'
 import { Types as X402 } from 'mppx/x402'
 import { InvalidConfigurationError } from '../core/errors.js'
 import { immutableSnapshot } from '../core/immutable.js'
-import { machineFetch } from '../core/machine-fetch.js'
-import { assertFlatPolicy } from '../core/policy.js'
+import { assertAdapterOptions } from '../core/options.js'
 import { createPaymentLifecycle } from '../core/prepare.js'
 import { neverAborted } from '../core/time.js'
 import { assertOperationId, assertPayer, isPayer, isRecord } from '../core/validate.js'
@@ -18,8 +17,7 @@ import {
 } from '../funders/tempo.js'
 import type { FundingReceipt } from '../interfaces/funder.js'
 import type {
-  MachineFetch,
-  MachineFetchFromOptions,
+  MachineFetchOptions,
   PaymentClient,
   PaymentRequirement,
 } from '../interfaces/payment.js'
@@ -83,7 +81,7 @@ export type MppxAutoSwapOptions = Readonly<{
 
 /** Machine-fetch options accepted by {@link mppxExtension}; funders may return any mppx context. */
 export type MppxExtensionOptions = Readonly<
-  MachineFetchFromOptions<unknown> &
+  MachineFetchOptions<unknown> &
     MppxAutoSwapOptions & {
       /** Combines existing method context with context returned by a funder. */
       compose?: ((current: unknown, prepared: unknown) => unknown) | undefined
@@ -115,59 +113,6 @@ export type FromMppxOptions<
     MppxAutoSwapOptions
 >
 
-/** mppx and machine-fetch options for the direct Fetch wrapper; funders may return mppx context. */
-export type MppxFetchOptions<
-  methods extends Mppx.Methods = Mppx.Methods,
-  transport extends Transport.AnyTransport = Transport.Transport,
-> = Readonly<
-  Omit<Mppx.create.Config<methods, transport>, 'onChallenge' | 'polyfill'> &
-    MachineFetchFromOptions<unknown> &
-    MppxAutoSwapOptions
->
-
-/** Creates a paid Fetch function from mppx methods plus machine-fetch funders and policy. */
-export function mppxFetch<
-  const methods extends Mppx.Methods,
-  const transport extends Transport.AnyTransport = Transport.Transport,
->(options: MppxFetchOptions<methods, transport>): MachineFetch {
-  assertFlatPolicy(options)
-  assertAutoSwapPolicy(options.autoSwap, options)
-  const {
-    allowRepay,
-    authorize,
-    deadlineMs,
-    funders,
-    maxFundingSpend,
-    maxPayment,
-    maxSlippageBps,
-    onFundingComplete,
-    onPaymentComplete,
-    onPaymentFailed,
-    onPaymentReady,
-    onPaymentRequired,
-    payer,
-    sameCurrencyOnly,
-    ...mppx
-  } = options
-  return machineFetch({
-    allowRepay,
-    authorize,
-    client: createMppxPayment(mppx),
-    deadlineMs,
-    funders,
-    maxFundingSpend,
-    maxPayment,
-    maxSlippageBps,
-    onFundingComplete,
-    onPaymentComplete,
-    onPaymentFailed,
-    onPaymentReady,
-    onPaymentRequired,
-    payer,
-    sameCurrencyOnly,
-  })
-}
-
 /**
  * Adapts an existing mppx client, reusing its methods, transport, and raw fetch. mppx does not
  * expose its other create-time settings, so supply `attestation`, `acceptPaymentPolicy`,
@@ -182,6 +127,7 @@ export function fromMppx<
   client: MppxClient<methods, transport>,
   options: FromMppxOptions<methods, transport> = {},
 ): PaymentClient<unknown> {
+  assertAdapterOptions(options, 'MppxFetch.client')
   assertNotPolyfilled(client.rawFetch)
   return createMppxPayment({
     methods: client.methods,

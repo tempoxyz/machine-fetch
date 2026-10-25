@@ -1,21 +1,15 @@
 import { describe, expect, test } from 'vitest'
-import {
-  fromMppx,
-  mppxCreateCredential,
-  mppxExtension,
-  mppxFetch,
-  mppxRequirement,
-} from '../adapters/mppx.js'
-import { fromX402, x402Fetch, x402Requirement } from '../adapters/x402.js'
+import { fromMppx, mppxCreateCredential, mppxExtension, mppxRequirement } from '../adapters/mppx.js'
+import { fromX402, x402Requirement } from '../adapters/x402.js'
 import { createBudget } from '../core/budget.js'
 import * as errors from '../core/errors.js'
-import { machineFetchFrom } from '../core/machine-fetch.js'
+import { machineFetch } from '../core/machine-fetch.js'
 import { fundPayment, planPayment, quotePayment } from '../core/prepare.js'
 import { readReceipt } from '../core/receipt.js'
 import * as refusals from '../core/refusals.js'
 import { crossChainFunder, OperationMismatchError } from '../funders/cross-chain.js'
 import { evmFunder, evmRoute } from '../funders/evm.js'
-import { evmAmount, evmTokenAccount } from '../funders/tokens.js'
+import { evmAmount, evmToken, evmTokenAccount } from '../funders/tokens.js'
 import * as root from '../index.js'
 import { privyCrossChainRoute, privyEvmRoute } from '../routes/privy.js'
 import { relayProtocolRoute } from '../routes/relay-protocol.js'
@@ -63,7 +57,7 @@ const entries: readonly {
       },
       MachineFetch: {
         DisposedError: errors.DisposedError,
-        from: machineFetchFrom,
+        create: machineFetch,
         receipt: readReceipt,
       },
       Payment: { fund: fundPayment, plan: planPayment, quote: quotePayment },
@@ -79,7 +73,6 @@ const entries: readonly {
     entry: mppx,
     modules: {
       MppxFetch: {
-        create: mppxFetch,
         client: fromMppx,
         createCredential: mppxCreateCredential,
         extension: mppxExtension,
@@ -90,13 +83,13 @@ const entries: readonly {
   {
     name: 'machine-fetch/x402',
     entry: x402,
-    modules: { X402Fetch: { client: fromX402, from: x402Fetch, requirement: x402Requirement } },
+    modules: { X402Fetch: { client: fromX402, requirement: x402Requirement } },
   },
   {
     name: 'machine-fetch/evm',
     entry: evm,
     modules: {
-      Evm: { amount: evmAmount, tokenAccount: evmTokenAccount },
+      Evm: { amount: evmAmount, token: evmToken, tokenAccount: evmTokenAccount },
       EvmFunder: { create: evmFunder },
       EvmRoute: { from: evmRoute },
     },

@@ -19,7 +19,7 @@ export type { Budget, BudgetAmount as Amount, BudgetTotal as Total } from '../co
  * @example
  * ```ts
  * const budget = Budget.create({ total: { value: '5', currency: 'USD' } })
- * const fetchPaid = MachineFetch.from(client, { funders, authorize: budget })
+ * const fetchPaid = MachineFetch.create({ client, funders, authorize: budget })
  * await fetchPaid(url)
  * console.log(budget.remaining())
  * ```

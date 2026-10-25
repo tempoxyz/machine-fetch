@@ -3,6 +3,7 @@ import type { Token } from 'viem/tokens'
 import { InvalidConfigurationError } from '../core/errors.js'
 import { isEvmAddress, isTokenDecimals } from '../core/validate.js'
 import type { EvmTokenAccount } from '../interfaces/cross-chain.js'
+import type { PaymentToken } from '../interfaces/payment.js'
 import type { AssetAmount } from '../interfaces/policy.js'
 
 const decimal = /^(\d+)(?:\.(\d+))?$/
@@ -42,6 +43,21 @@ export function evmAmount(
   })
 }
 
+/** The token's reference currency, which trusted metadata and accounts require. */
+function currencyOf(token: Token): string {
+  if (typeof token.currency !== 'string' || !token.currency.trim())
+    throw new InvalidConfigurationError('Token currency is required')
+  return token.currency
+}
+
+/** Implements `Evm.token`. */
+export function evmToken(options: Readonly<{ token: Token; chainId: number }>): PaymentToken {
+  const { token, chainId } = options
+  const currency = currencyOf(token)
+  const { asset, network } = onChain(token, chainId)
+  return Object.freeze({ network, asset, currency, decimals: token.decimals })
+}
+
 /** Implements `Evm.tokenAccount`. */
 export function evmTokenAccount(
   parameters: Readonly<{ token: Token; chainId: number; owner: Address }>,
@@ -49,14 +65,13 @@ export function evmTokenAccount(
   const { token, chainId, owner } = parameters
   if (typeof owner !== 'string' || !isEvmAddress(owner))
     throw new InvalidConfigurationError('Owner must be an EVM address')
-  if (typeof token.currency !== 'string' || !token.currency.trim())
-    throw new InvalidConfigurationError('Token currency is required')
+  const currency = currencyOf(token)
   const { asset, network } = onChain(token, chainId)
   return Object.freeze({
     owner: getAddress(owner),
     asset,
     chainId,
-    currency: token.currency,
+    currency,
     decimals: token.decimals,
     network,
   })

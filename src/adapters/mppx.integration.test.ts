@@ -9,11 +9,11 @@ import { usdc } from 'viem/tokens'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { baseUsdcAccount, tempoOusdAccount } from '../../test/fixtures/accounts.js'
 import { fundingState } from '../../test/fixtures/cross-chain.js'
+import { mppxPaidFetch } from '../../test/fixtures/paid-fetch.js'
 import { observe } from '../../test/observe.js'
 import { LimitExceededError } from '../core/errors.js'
 import { crossChainFunder } from '../funders/cross-chain.js'
 import type { CrossChainRequest } from '../interfaces/evm.js'
-import { mppxFetch } from './mppx.js'
 
 const servers: Server[] = []
 
@@ -76,7 +76,7 @@ describe('Mppx live HTTP integration', () => {
     })
     const prepare = vi.fn(() => undefined)
     const events: [string, string][] = []
-    const fetch = mppxFetch({
+    const fetch = mppxPaidFetch({
       methods: [clientMethod('test')],
       maxPayment: [{ network: 'mpp:test', asset: 'OUSD', amount: 100n }],
       funders: [{ name: 'tempo-ousd', prepare }],
@@ -117,7 +117,7 @@ describe('Mppx live HTTP integration', () => {
       response.writeHead(402, { 'www-authenticate': Challenge.serialize(paymentChallenge) }).end()
     })
     const signed = vi.fn()
-    const fetch = mppxFetch({
+    const fetch = mppxPaidFetch({
       methods: [clientMethod('test', signed)],
       maxPayment: [{ network: 'mpp:test', asset: 'OUSD', amount: 100n }],
     })
@@ -142,7 +142,7 @@ describe('Mppx live HTTP integration', () => {
       requests++
       response.writeHead(402, { 'www-authenticate': Challenge.serialize(paymentChallenge) }).end()
     })
-    const fetch = mppxFetch({
+    const fetch = mppxPaidFetch({
       methods: [clientMethod('test')],
       maxPayment: [{ network: 'mpp:test', asset: 'OUSD', amount: 100n }],
     })
@@ -237,7 +237,7 @@ describe('Mppx live HTTP integration', () => {
         return baseUsdccBalance
       },
     })
-    const fetch = mppxFetch({
+    const fetch = mppxPaidFetch({
       methods: [clientMethod(X402.paymentMethod, () => steps.push('credential'))],
       maxPayment: [{ network: `eip155:${base.id}`, asset: baseUsdcc, amount: 100n }],
       funders: [source],

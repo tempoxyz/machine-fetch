@@ -7,11 +7,9 @@ import {
   InvalidConfigurationError,
   LimitExceededError,
 } from '../core/errors.js'
-import { machineFetch } from '../core/machine-fetch.js'
+import { assertAdapterOptions } from '../core/options.js'
 import type {
   BeforePayment,
-  MachineFetch,
-  MachineFetchFromOptions,
   PaymentClient,
   PaymentContext,
   PaymentFailed,
@@ -59,21 +57,13 @@ export type FromX402Options = Readonly<{
   fetch?: typeof globalThis.fetch | undefined
 }>
 
-/** Core machine-fetch options for the x402 convenience wrapper; funders cannot return context. */
-export type X402FetchOptions = MachineFetchFromOptions & FromX402Options
-
-/** Wraps an existing official x402 client as a paid Fetch function. */
-export function x402Fetch(client: x402Client, options: X402FetchOptions = {}): MachineFetch {
-  const { fetch, ...core } = options
-  return machineFetch({ ...core, client: fromX402(client, { fetch }) })
-}
-
 /**
  * Adapts an existing official x402 client and preserves all registered schemes and policies.
  * While bound, the client creates payments only through the bound fetch; other credential creation
  * on it is rejected. After `dispose`, the binding's fetch rejects and the client may be rebound.
  */
 export function fromX402(client: x402Client, options: FromX402Options = {}): PaymentClient<never> {
+  assertAdapterOptions(options, 'X402Fetch.client')
   const raw = options.fetch ?? globalThis.fetch
   // It would pay any mppx challenge itself, without machine-fetch's limits.
   if (isMppxWrapper(raw))

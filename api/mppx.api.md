@@ -20,15 +20,6 @@ namespace client_2 {
 }
 
 // @public
-const create: <const methods extends Mppx.Methods, const transport extends Transport.AnyTransport = Transport.Transport>(options: create.Options<methods, transport>) => MachineFetch;
-
-// @public
-namespace create {
-    type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
-    type Options<methods extends Mppx.Methods = Mppx.Methods, transport extends Transport.AnyTransport = Transport.Transport> = MppxFetchOptions<methods, transport>;
-}
-
-// @public
 const createCredential: <const transport extends Transport.AnyTransport>(mppx: MppxCredentialClient<transport>, response: Transport.ResponseOf<transport>, options: createCredential.Options) => Promise<string>;
 
 // @public
@@ -50,13 +41,6 @@ namespace extension {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
     type Options = MppxExtensionOptions;
 }
-
-// @public
-type MachineFetch = {
-    (input: RequestInfo | URL, init?: MachineFetchRequestInit): Promise<Response>;
-    readonly raw: typeof globalThis.fetch;
-    dispose(): void;
-};
 
 // @public
 type MppxAutoSwapOptions = Readonly<{
@@ -100,9 +84,7 @@ declare namespace MppxFetch {
         SpendLimit as AutoSwapSpendLimit,
         TempoAutoSwap as AutoSwap,
         TokenBalance as AutoSwapBalance,
-        MachineFetch,
         PaymentClient,
-        create,
         client_2 as client,
         extension,
         requirement_2 as requirement,

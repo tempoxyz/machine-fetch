@@ -15,6 +15,8 @@ declare const payer: import('viem/accounts').PrivateKeyAccount
 declare const x402: import('@x402/core/client').x402Client
 /** Your Fetch-compatible transport. */
 declare const instrumentedFetch: typeof globalThis.fetch
+/** Your mppx client, created with `polyfill: false`. */
+declare const mppx: import('mppx/client').Mppx.Mppx
 /** Your configured mppx payment methods. */
 declare const methods: import('mppx/client').Mppx.Methods
 /** A Viem client on Tempo. */

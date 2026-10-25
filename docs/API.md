@@ -32,7 +32,7 @@ Creates a budget of `total`, shared by every payment it authorizes, concurrent o
 
 ```ts
 const budget = Budget.create({ total: { value: '5', currency: 'USD' } })
-const fetchPaid = MachineFetch.from(client, { funders, authorize: budget })
+const fetchPaid = MachineFetch.create({ client, funders, authorize: budget })
 await fetchPaid(url)
 console.log(budget.remaining())
 ```
@@ -569,23 +569,36 @@ type TrustedField = 'currency' | 'decimals';
 
 ### `MachineFetch`
 
-The paid Fetch function. `from` wraps any protocol client; `MppxFetch.create` in `machine-fetch/mppx` builds one from mppx methods.
+The paid Fetch function. `create` builds it from any protocol client, such as an mppx client adapted by `MppxFetch.client` in `machine-fetch/mppx`.
 
-#### `MachineFetch.from`
+#### `MachineFetch.create`
 
-Creates a paid Fetch function from any protocol client, such as an existing mppx client (`MppxFetch.client`) or a custom one.
+Creates a paid Fetch function from a protocol client, such as an mppx client adapted by `MppxFetch.client`, an x402 client adapted by `X402Fetch.client`, or a custom `Payment.Client`, plus funders, policy, and lifecycle callbacks.
 
 ```ts
-const fetchPaid = MachineFetch.from(MppxFetch.client(mppx), { funders, maxPayment })
+import { MachineFetch } from 'machine-fetch'
+import { MppxFetch } from 'machine-fetch/mppx'
+import { Mppx, tempo } from 'mppx/client'
+
+const mppx = Mppx.create({ methods: [tempo.charge({ account })], polyfill: false })
+const fetchPaid = MachineFetch.create({
+  client: MppxFetch.client(mppx),
+  maxPayment: { value: '0.25', currency: 'USD' },
+})
+const response = await fetchPaid('https://api.example.com/data')
 ```
 
 ```ts
-const from: <context = never>(client: Payment.Client<context>, options?: MachineFetch.Options<context>) => X402Fetch.MachineFetch
+const create: <context = never>(options: create.Options<context>) => MachineFetch.MachineFetch
 ```
 
-#### `MachineFetch.from.ErrorType`
+#### `MachineFetch.create.ErrorType`
 
-Errors `from` can throw while validating options.
+Errors `create` can throw while validating options.
+
+#### `MachineFetch.create.Options`
+
+Options for `create`: the protocol client plus `MachineFetch.Options`.
 
 #### `MachineFetch.receipt`
 
@@ -694,10 +707,10 @@ type Observers = Readonly<{
 
 #### `MachineFetch.Options`
 
-Options for `from`: funders, policy, payer, and lifecycle callbacks.
+Options of a paid Fetch function besides its protocol client: funders, trusted tokens, policy, authorization, payer, and lifecycle callbacks.
 
 ```ts
-type Options<context = never> = MachineFetchFromOptions<context>;
+type Options<context = never> = MachineFetchOptions<context>;
 ```
 
 #### `MachineFetch.PaymentCompleteEvent`
@@ -809,7 +822,7 @@ Errors `plan` can throw. A funder's `resolve` may also throw its own errors.
 
 #### `Payment.plan.Options`
 
-Options for `plan`: funders plus local policy, whose omitted fields take their defaults.
+Options for `plan`: funders, trusted token metadata, and local policy, whose omitted fields take their defaults.
 
 #### `Payment.quote`
 
@@ -993,6 +1006,23 @@ type Requirement = Readonly<{
     unboundedFunding?: boolean | undefined;
     /** Protocol data may be untrusted. Never include credentials, signatures, or private keys. */
     metadata?: Readonly<Record<string, unknown>> | undefined;
+}>;
+```
+
+#### `Payment.Token`
+
+Trusted metadata an integrator configures for one asset on one network. It never comes from a challenge or another server response.
+
+```ts
+type Token = Readonly<{
+    /** CAIP-2 network the asset is paid on, such as `eip155:8453`. */
+    network: string;
+    /** Asset identifier on `network`, such as an ERC-20 address; EVM addresses match in any case. */
+    asset: string;
+    /** Reference currency the asset counts as, such as `USD`; compared case-insensitively. */
+    currency: string;
+    /** Decimals of the asset's atomic unit, an integer from 0 to 255. */
+    decimals: number;
 }>;
 ```
 
@@ -1565,7 +1595,7 @@ EVM limits and accounts from Viem tokens (`Evm`), and same-chain swaps before pa
 
 ### `Evm`
 
-EVM types shared by funders and routes, and helpers that build limits and accounts from Viem tokens.
+EVM types shared by funders and routes, and helpers that build limits, trusted token metadata, and accounts from Viem tokens.
 
 #### `Evm.amount`
 
@@ -1590,6 +1620,30 @@ Errors `amount` can throw.
 #### `Evm.amount.Options`
 
 Options for `amount`.
+
+#### `Evm.token`
+
+Trusted metadata for a Viem token on one chain, as the `tokens` option of `MachineFetch.create` and `Payment.plan` takes it: a payment in the token's address there counts as its `currency` with its `decimals`.
+
+```ts
+import { base } from 'viem/chains'
+import { usdc } from 'viem/tokens'
+
+Evm.token({ token: usdc, chainId: base.id })
+// { network: 'eip155:8453', asset: '0x8335…2913', currency: 'USD', decimals: 6 }
+```
+
+```ts
+const token: (options: token.Options) => Payment.Token
+```
+
+#### `Evm.token.ErrorType`
+
+Errors `token` can throw.
+
+#### `Evm.token.Options`
+
+Options for `token`.
 
 #### `Evm.tokenAccount`
 
@@ -1755,15 +1809,15 @@ interface EvmRoute
 
 ## `machine-fetch/mppx`
 
-Paid Fetch from mppx methods, which pay MPP and x402 challenges (`MppxFetch`). Requires the optional `mppx` peer dependency.
+Adapts mppx clients, which pay MPP and x402 challenges, for `MachineFetch.create` (`MppxFetch`). Requires the optional `mppx` peer dependency.
 
 ### `MppxFetch`
 
-mppx integration: create a paid Fetch function from mppx methods, adapt an existing mppx client, extend the mppx CLI, or normalize an mppx challenge.
+mppx integration: adapt an mppx client for `MachineFetch.create`, extend the mppx CLI, create credentials for hosts that drive mppx, or normalize an mppx challenge.
 
 #### `MppxFetch.client`
 
-Adapts an existing mppx client into a payment client for `MachineFetch.from`, reusing its methods, transport, and raw fetch. mppx does not expose its other create-time settings, so supply them again in `options`; `maxPaymentRetries` defaults to 1, so one request signs once. The client supplies Tempo auto-swap as its own funder; see `autoSwap`.
+Adapts an mppx client into a payment client for `MachineFetch.create`, reusing its methods, transport, and raw fetch. mppx pays both MPP and x402 challenges: add the `evm` method for x402 offers on EVM chains. mppx does not expose its other create-time settings, so supply them again in `options`; `maxPaymentRetries` defaults to 1, so one request signs once. The client supplies Tempo auto-swap as its own funder: Tempo payments in pathUSD, USDC.e, or OUSD swap from the others atomically when the wallet lacks the requested token; see `autoSwap`.
 
 Create the mppx client with `polyfill: false`. A polyfilled `globalThis.fetch` pays without machine-fetch's limits, so this throws, and every request rejects, while any mppx wrapper replaces `globalThis.fetch`.
 
@@ -1773,7 +1827,8 @@ import { MppxFetch } from 'machine-fetch/mppx'
 import { Mppx, tempo } from 'mppx/client'
 
 const mppx = Mppx.create({ methods: [tempo.charge({ account })], polyfill: false })
-const fetchPaid = MachineFetch.from(MppxFetch.client(mppx), {
+const fetchPaid = MachineFetch.create({
+  client: MppxFetch.client(mppx),
   maxPayment: { value: '0.25', currency: 'USD' },
 })
 ```
@@ -1789,33 +1844,6 @@ Errors `client` can throw while validating options.
 #### `MppxFetch.client.Options`
 
 mppx create-time settings the existing client does not expose.
-
-#### `MppxFetch.create`
-
-Creates a paid Fetch function from mppx methods plus machine-fetch funders and policy. mppx pays both MPP and x402 challenges: add the `evm` method for x402 offers on EVM chains. Tempo payments in pathUSD, USDC.e, or OUSD swap from the others atomically when the wallet lacks the requested token; see `autoSwap`.
-
-```ts
-import { MppxFetch } from 'machine-fetch/mppx'
-import { evm, tempo } from 'mppx/client'
-
-const fetchPaid = MppxFetch.create({
-  methods: [tempo.charge({ account }), evm({ account })],
-  maxPayment: { value: '0.25', currency: 'USD' },
-})
-const response = await fetchPaid('https://api.example.com/data')
-```
-
-```ts
-const create: <const methods extends Mppx.Methods, const transport extends Transport.AnyTransport = Transport.Transport>(options: create.Options<methods, transport>) => X402Fetch.MachineFetch
-```
-
-#### `MppxFetch.create.ErrorType`
-
-Errors `create` can throw while validating options.
-
-#### `MppxFetch.create.Options`
-
-Options for `create`: mppx's own options, minus `onChallenge` and `polyfill`, plus machine-fetch's.
 
 #### `MppxFetch.createCredential`
 
@@ -2011,20 +2039,6 @@ type CredentialClient<transport extends Transport.AnyTransport = Transport.Trans
         createCredential(context?: never): Promise<string>;
     }>>;
 }>;
-```
-
-#### `MppxFetch.MachineFetch`
-
-A Fetch-compatible function with an unwrapped escape hatch.
-
-```ts
-type MachineFetch = {
-    (input: RequestInfo | URL, init?: MachineFetch.RequestInit): Promise<Response>;
-    /** Unwrapped Fetch transport; explicitly bypasses payment handling and policy. */
-    readonly raw: typeof globalThis.fetch;
-    /** Release adapter state after all requests finish; later calls reject. */
-    dispose(): void;
-};
 ```
 
 #### `MppxFetch.Preparation`
@@ -2514,45 +2528,34 @@ interface MemoryStore extends CrossChain.OperationStore
 
 ## `machine-fetch/x402`
 
-Paid Fetch for an existing official `@x402/fetch` client (`X402Fetch`). Requires the optional `@x402/core` and `@x402/fetch` peer dependencies.
+Adapts an existing official `@x402/fetch` client for `MachineFetch.create` (`X402Fetch`). Requires the optional `@x402/core` and `@x402/fetch` peer dependencies.
 
 ### `X402Fetch`
 
-Paid Fetch for an existing official x402 client. mppx also pays x402 challenges; use this only when your app already configures `@x402/fetch`.
+Adapts an existing official x402 client for `MachineFetch.create`. mppx also pays x402 challenges; use this only when your app already configures `@x402/fetch`.
 
 #### `X402Fetch.client`
 
-Exposes a configured x402 client as a payment client for `MachineFetch.from`.
+Adapts a configured x402 client into a payment client for `MachineFetch.create`, keeping its registered schemes and hooks. While bound, the client creates payments only through the paid Fetch function.
+
+```ts
+import { MachineFetch } from 'machine-fetch'
+import { X402Fetch } from 'machine-fetch/x402'
+
+const fetchPaid = MachineFetch.create({ client: X402Fetch.client(x402), funders, maxPayment })
+```
 
 ```ts
 const client: (client: x402Client, options?: client.Options) => Client
 ```
 
+#### `X402Fetch.client.ErrorType`
+
+Errors `client` can throw while validating options.
+
 #### `X402Fetch.client.Options`
 
-Transport options for `client`.
-
-#### `X402Fetch.from`
-
-Wraps a configured x402 client, keeping its registered schemes and hooks.
-
-```ts
-import { X402Fetch } from 'machine-fetch/x402'
-
-const fetchPaid = X402Fetch.from(x402, { maxPayment })
-```
-
-```ts
-const from: (client: x402Client, options?: from.Options) => X402Fetch.MachineFetch
-```
-
-#### `X402Fetch.from.ErrorType`
-
-Errors `from` can throw while validating options.
-
-#### `X402Fetch.from.Options`
-
-Options for `from`: machine-fetch's options plus the transport for paid requests.
+Options for `client`: the transport for paid requests.
 
 #### `X402Fetch.requirement`
 
@@ -2560,20 +2563,6 @@ Normalizes an x402 payment context into the requirement policy and funders evalu
 
 ```ts
 const requirement: (context: PaymentCreationContext) => Payment.Requirement
-```
-
-#### `X402Fetch.MachineFetch`
-
-A Fetch-compatible function with an unwrapped escape hatch.
-
-```ts
-type MachineFetch = {
-    (input: RequestInfo | URL, init?: MachineFetch.RequestInit): Promise<Response>;
-    /** Unwrapped Fetch transport; explicitly bypasses payment handling and policy. */
-    readonly raw: typeof globalThis.fetch;
-    /** Release adapter state after all requests finish; later calls reject. */
-    dispose(): void;
-};
 ```
 
 #### `X402Fetch.Client`

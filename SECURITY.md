@@ -23,13 +23,21 @@ funder's is rejected too. A custom funder must list only fields it took from tru
 configuration, never from the challenge; a bare requirement vouches for nothing. Policy bounds one
 charge, so sessions, subscriptions, and other intents are rejected.
 
+The `tokens` option of `MachineFetch.create` is trusted metadata too: when no matching funder
+vouches for both fields, a payment whose network and asset match a configured entry takes that
+entry's `currency` and `decimals`, and a server value that conflicts with them is rejected. List
+only tokens you have checked, built with `Evm.token` from `viem/tokens` or your own `defineToken`
+configuration, or written out by hand, never from a challenge or another server response: a wrong
+asset or decimals there changes what a currency ceiling allows. Tokens never fund a payment or
+change its asset, amount, or recipient.
+
 Without `allowRepay`, a wrapper signs at most one payment per operation ID, and mppx clients make
 one paid attempt per request. An ID whose credential was never produced, because signing failed or
 was cancelled, may pay again; one that produced a credential may not. `operationId` is never sent
 to the paid server: funding is idempotent under it, but payment idempotency needs server support.
 
-A `Budget` with a currency total trusts only the currency and decimals that the matching funder
-vouches for from integrator configuration, the same rule as a currency `maxPayment`, so a server
+A `Budget` with a currency total trusts only the currency and decimals that the matching funder or
+a configured token vouches for from integrator configuration, the same rule as a currency `maxPayment`, so a server
 cannot shrink what a payment counts against the budget. Budgets and `authorize` commit
 conservatively: any payment whose credential may have reached the server counts as spent, including
 a paid request that later fails or returns `402`.
@@ -153,7 +161,7 @@ time and adapters reject context they cannot use. x402 credentials are built ent
 registered scheme and accept no funder context.
 
 A polyfilled `globalThis.fetch` pays without policy, so `MppxFetch.client` rejects one, and
-`X402Fetch` rejects an x402 transport that is an mppx payment wrapper; create mppx clients with
+`X402Fetch.client` rejects an x402 transport that is an mppx payment wrapper; create mppx clients with
 `polyfill: false`. A host that drives mppx itself must sign through
 `MppxFetch.createCredential`, never from `onChallengeReceived` or another mppx event listener,
 whose errors mppx ignores.

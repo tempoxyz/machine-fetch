@@ -121,7 +121,7 @@ function currencyDecimals(
 ): number {
   if (!trusted.includes('currency') || !trusted.includes('decimals'))
     throw new InvalidPaymentError(
-      'A currency budget requires currency and decimals vouched for by a matching funder',
+      'A currency budget requires currency and decimals vouched for by a matching funder or configured token',
     )
   if (requirement.currency?.toUpperCase() !== total.currency.toUpperCase())
     throw new InvalidPaymentError('Payment currency cannot be compared with the budget')

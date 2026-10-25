@@ -1,25 +1,24 @@
 import type {
   MachineFetch,
-  MachineFetchFromOptions,
-  MachineFetchOptions,
+  MachineFetchCreateOptions,
   MachineFetchRequestInit,
-  PaymentClient,
 } from '../interfaces/payment.js'
-import { DisposedError } from './errors.js'
+import { DisposedError, InvalidConfigurationError } from './errors.js'
+import { assertMachineFetchOptions } from './options.js'
 import { createPaymentLifecycle } from './prepare.js'
 import { neverAborted } from './time.js'
-import { assertOperationId, assertPayer } from './validate.js'
+import { assertOperationId, assertPayer, isRecord } from './validate.js'
 
-/** Creates a paid Fetch function from any protocol client; `client` overrides `options.client`. */
-export function machineFetchFrom<context = never>(
-  client: PaymentClient<context>,
-  options: MachineFetchFromOptions<context> = {},
+/** Creates a paid Fetch function from a protocol client plus funders, policy, and observers. */
+export function machineFetch<context = never>(
+  options: MachineFetchCreateOptions<context>,
 ): MachineFetch {
-  return machineFetch({ ...options, client })
-}
-
-/** Creates a Fetch-compatible client that prepares funds before payment signing. */
-export function machineFetch<context = never>(options: MachineFetchOptions<context>): MachineFetch {
+  // An untyped caller may pass the client itself, as the first argument, instead of options.
+  if (!isRecord(options) || !isRecord(options.client) || typeof options.client.bind !== 'function')
+    throw new InvalidConfigurationError(
+      'client must be a Payment.Client, such as MppxFetch.client(mppx) or X402Fetch.client(x402)',
+    )
+  assertMachineFetchOptions(options)
   const { payer } = options
   if (payer !== undefined) assertPayer(payer)
   const funders = [...(options.funders ?? []), ...(options.client.funders ?? [])]

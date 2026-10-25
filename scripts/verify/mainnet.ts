@@ -11,13 +11,14 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { x402Client } from '@x402/core/client'
 import { ExactEvmScheme } from '@x402/evm/exact/client'
+import { MachineFetch } from 'machine-fetch'
 import { type CrossChain, CrossChainFunder } from 'machine-fetch/cross-chain'
 import type { Evm } from 'machine-fetch/evm'
 import { MppxFetch } from 'machine-fetch/mppx'
 import { RelayProtocolRoute } from 'machine-fetch/relay'
 import { X402Fetch } from 'machine-fetch/x402'
 
-import { evm } from 'mppx/client'
+import { evm, Mppx } from 'mppx/client'
 import {
   type Address,
   createPublicClient,
@@ -776,15 +777,22 @@ export async function verify() {
         }
         const paid =
           adapter === 'mppx'
-            ? MppxFetch.create({
+            ? MachineFetch.create({
+                client: MppxFetch.client(
+                  Mppx.create({
+                    methods: [evm({ account: guardedPayer, currencies: [evm.assets.base.USDC] })],
+                    polyfill: false,
+                  }),
+                  { maxPaymentRetries: 1 },
+                ),
                 ...options,
-                methods: [evm({ account: guardedPayer, currencies: [evm.assets.base.USDC] })],
-                maxPaymentRetries: 1,
               })
-            : X402Fetch.from(
-                new x402Client().register('eip155:8453', new ExactEvmScheme(guardedPayer)),
-                options,
-              )
+            : MachineFetch.create({
+                client: X402Fetch.client(
+                  new x402Client().register('eip155:8453', new ExactEvmScheme(guardedPayer)),
+                ),
+                ...options,
+              })
         const initialBlock = await publicClient(8453).getBlockNumber()
         const initial = await publicClient(8453).readContract({
           address: baseUsdc,

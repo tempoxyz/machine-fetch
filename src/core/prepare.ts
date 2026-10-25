@@ -9,7 +9,7 @@ import type {
 } from '../interfaces/funder.js'
 import type {
   BeforePayment,
-  MachineFetchOptions,
+  MachineFetchCreateOptions,
   PaymentAuthorization,
   PaymentContext,
   PaymentFailed,
@@ -28,6 +28,7 @@ import {
 } from './policy.js'
 import { readReceipt } from './receipt.js'
 import { neverAborted } from './time.js'
+import { type TokenMetadata, tokenMetadata } from './tokens.js'
 import {
   assertOperationId,
   assertPayer,
@@ -38,8 +39,8 @@ import {
 } from './validate.js'
 
 type PrepareOptions<context> = Pick<
-  MachineFetchOptions<context>,
-  'allowRepay' | 'authorize' | 'funders'
+  MachineFetchCreateOptions<context>,
+  'allowRepay' | 'authorize' | 'funders' | 'tokens'
 > &
   PaymentPolicy &
   PaymentObservers
@@ -56,12 +57,13 @@ const trustedFields: readonly TrustedField[] = ['currency', 'decimals']
 /** Resolves metadata, selects one funder, and validates policy without moving funds. */
 export async function planPayment<context = never>(
   initial: PaymentRequirement,
-  options: Readonly<{ funders?: readonly Funder<context>[] | undefined }> & PaymentPolicy = {},
+  options: Pick<PrepareOptions<context>, 'funders' | 'tokens'> & PaymentPolicy = {},
 ): Promise<PaymentPlan<context>> {
   return planSnapshot(
     immutableSnapshot(initial),
     resolvePolicy(options),
     funderSnapshots(options.funders),
+    tokenMetadata(options.tokens),
   )
 }
 
@@ -70,6 +72,7 @@ async function planSnapshot<context>(
   selected: PaymentRequirement,
   policy: ResolvedPaymentPolicy,
   funders: readonly Funder<context>[],
+  tokens: ReadonlyMap<string, TokenMetadata>,
 ): Promise<PaymentPlan<context>> {
   // Policy bounds one charge. A session or subscription amount is per unit or per period, so its
   // total cannot be bounded before signing.
@@ -81,14 +84,55 @@ async function planSnapshot<context>(
   for (const funder of funders) {
     const result = funder.resolve ? await funder.resolve(selected) : selected
     if (!result) continue
-    const { requirement: resolved, trusted } = resolution(result)
+    const { requirement: resolved, trusted: vouched } = resolution(result)
     if (resolved !== selected) assertSamePayment(selected, resolved)
-    const requirement = resolved === selected ? selected : immutableSnapshot(resolved)
+    const { requirement, trusted } = withTokenMetadata(
+      resolved === selected ? selected : immutableSnapshot(resolved),
+      vouched,
+      tokens,
+    )
     assertRequirement(requirement, policy, trusted)
     return issue({ requirement, policy, funder, trusted: Object.freeze([...trusted]) })
   }
-  assertRequirement(selected, policy, untrusted)
-  return issue({ requirement: selected, policy, trusted: Object.freeze([]) })
+  const { requirement, trusted } = withTokenMetadata(selected, untrusted, tokens)
+  assertRequirement(requirement, policy, trusted)
+  return issue({ requirement, policy, trusted: Object.freeze([...trusted]) })
+}
+
+/**
+ * Applies the integrator's configured token metadata when the funder vouched for less than both
+ * currency and decimals. A server value that disagrees with the configuration makes the challenge
+ * unpayable, as it does against a funder's.
+ */
+function withTokenMetadata(
+  requirement: PaymentRequirement,
+  trusted: ReadonlySet<TrustedField>,
+  tokens: ReadonlyMap<string, TokenMetadata>,
+): Readonly<{ requirement: PaymentRequirement; trusted: ReadonlySet<TrustedField> }> {
+  const token =
+    trusted.has('currency') && trusted.has('decimals')
+      ? undefined
+      : tokens.get(assetKey(requirement))
+  if (!token) return { requirement, trusted }
+  if (
+    !sameOptional(requirement.currency, token.currency, sameCurrency) ||
+    !sameOptional(requirement.decimals, token.decimals, (left, right) => left === right)
+  )
+    throw new InvalidPaymentError('Payment currency or decimals conflict with token configuration')
+  return {
+    requirement: immutableSnapshot({
+      ...requirement,
+      currency: token.currency,
+      decimals: token.decimals,
+    }),
+    trusted: tokenTrusted,
+  }
+}
+
+const tokenTrusted: ReadonlySet<TrustedField> = new Set(trustedFields)
+
+function sameCurrency(left: string, right: string): boolean {
+  return left.toUpperCase() === right.toUpperCase()
 }
 
 /** Whether a plan was issued by `Payment.plan` or the payment pipeline, unmodified. */
@@ -136,11 +180,7 @@ function assertSamePayment(selected: PaymentRequirement, resolved: PaymentRequir
   // A value the payment did not specify may be filled in. One the server sent that disagrees with
   // the funder's configuration makes the challenge unpayable, not the configuration invalid.
   if (
-    !sameOptional(
-      selected.currency,
-      resolved.currency,
-      (left, right) => left.toUpperCase() === right.toUpperCase(),
-    ) ||
+    !sameOptional(selected.currency, resolved.currency, sameCurrency) ||
     !sameOptional(selected.decimals, resolved.decimals, (left, right) => left === right)
   )
     throw new InvalidPaymentError('Payment currency or decimals conflict with funder configuration')
@@ -314,6 +354,7 @@ export function createPaymentLifecycle<context>(
 ): PaymentLifecycle<context> {
   const policy = resolvePolicy(options)
   const funders = funderSnapshots(options.funders)
+  const tokens = tokenMetadata(options.tokens)
   const { allowRepay = false, authorize } = options
   if (typeof allowRepay !== 'boolean')
     throw new InvalidConfigurationError('allowRepay must be a boolean')
@@ -390,7 +431,7 @@ export function createPaymentLifecycle<context>(
         inFlight.add(operationId)
         reserved = true
       }
-      const paymentPlan = await planSnapshot(requirement, policy, funders)
+      const paymentPlan = await planSnapshot(requirement, policy, funders, tokens)
       requirement = paymentPlan.requirement
       authorization = authorizationOf(await authorize?.(paymentPlan, context))
       const prepared = await fund(paymentPlan, context)

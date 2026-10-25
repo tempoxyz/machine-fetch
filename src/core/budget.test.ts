@@ -96,7 +96,7 @@ describe('createBudget', () => {
       total: { value: '1', currency: 'USD' } as Money,
       plan: () => plan(1n, usd, ['decimals']),
       error: new InvalidPaymentError(
-        'A currency budget requires currency and decimals vouched for by a matching funder',
+        'A currency budget requires currency and decimals vouched for by a matching funder or configured token',
       ),
     },
     {
@@ -104,7 +104,7 @@ describe('createBudget', () => {
       total: { value: '1', currency: 'USD' } as Money,
       plan: () => plan(1n, usd, ['currency']),
       error: new InvalidPaymentError(
-        'A currency budget requires currency and decimals vouched for by a matching funder',
+        'A currency budget requires currency and decimals vouched for by a matching funder or configured token',
       ),
     },
     {

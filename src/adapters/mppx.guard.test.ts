@@ -1,13 +1,14 @@
 import { Challenge, Credential, Method, z } from 'mppx'
 import { Mppx } from 'mppx/client'
 import { afterEach, describe, expect, test, vi } from 'vitest'
+import { mppxPaidFetch } from '../../test/fixtures/paid-fetch.js'
 import {
   InvalidConfigurationError,
   InvalidPaymentError,
   LimitExceededError,
 } from '../core/errors.js'
-import { machineFetchFrom } from '../core/machine-fetch.js'
-import { fromMppx, mppxCreateCredential, mppxExtension, mppxFetch } from './mppx.js'
+import { machineFetch } from '../core/machine-fetch.js'
+import { fromMppx, mppxCreateCredential, mppxExtension } from './mppx.js'
 
 const testMethod = Method.from({
   name: 'test',
@@ -83,7 +84,7 @@ describe('Mppx paid retries', () => {
     },
   ])('$name', async ({ options, signed, error }) => {
     const { method, sign } = clientMethod()
-    const fetch = mppxFetch({
+    const fetch = mppxPaidFetch({
       methods: [method],
       fetch: alwaysPaymentRequired(),
       maxPayment: limit(100n),
@@ -102,7 +103,7 @@ describe('Mppx paid retries', () => {
     const raw = alwaysPaymentRequired()
     const client = Mppx.create({ methods: [method], fetch: raw, polyfill: false })
 
-    await machineFetchFrom(fromMppx(client), { maxPayment: limit(100n) })(
+    await machineFetch({ client: fromMppx(client), maxPayment: limit(100n) })(
       'https://api.example.com/',
     ).catch(() => undefined)
 
@@ -148,38 +149,13 @@ describe('polyfilled Mppx clients', () => {
   test('rejects requests after another client polyfills globalThis.fetch', async () => {
     const { method, sign } = clientMethod()
     const raw = alwaysPaymentRequired()
-    const fetch = machineFetchFrom(
-      fromMppx(Mppx.create({ methods: [method], fetch: raw, polyfill: false })),
-    )
+    const fetch = machineFetch({
+      client: fromMppx(Mppx.create({ methods: [method], fetch: raw, polyfill: false })),
+    })
     Mppx.create({ methods: [method], fetch: raw })
 
     await expect(fetch('https://api.example.com/')).rejects.toStrictEqual(polyfilled)
     expect(raw).not.toHaveBeenCalled()
-    expect(sign).not.toHaveBeenCalled()
-  })
-
-  test.each<{ name: string; explicit: boolean }>([
-    { name: 'the default transport', explicit: false },
-    { name: 'the polyfilled global passed as fetch', explicit: true },
-  ])('keeps policy in front of a polyfill installed as $name', async ({ explicit }) => {
-    const polyfill = clientMethod()
-    const { method, sign } = clientMethod()
-    const raw = alwaysPaymentRequired()
-    globalThis.fetch = raw
-    Mppx.create({ methods: [polyfill.method] })
-    expect(globalThis.fetch).not.toBe(raw)
-    const fetch = mppxFetch({
-      methods: [method],
-      maxPayment: limit(1n),
-      ...(explicit ? { fetch: globalThis.fetch } : {}),
-    })
-
-    await expect(fetch('https://api.example.com/')).rejects.toStrictEqual(
-      new LimitExceededError('Payment exceeds maxPayment'),
-    )
-    // Mppx unwraps its own payment wrappers into the raw transport, so the polyfill never answers.
-    expect(raw).toHaveBeenCalledOnce()
-    expect(polyfill.sign).not.toHaveBeenCalled()
     expect(sign).not.toHaveBeenCalled()
   })
 

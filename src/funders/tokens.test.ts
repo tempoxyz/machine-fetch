@@ -3,7 +3,7 @@ import { base, tempo } from 'viem/chains'
 import { defineToken, ousd, type Token, usdc } from 'viem/tokens'
 import { describe, expect, test } from 'vitest'
 import { InvalidConfigurationError } from '../core/errors.js'
-import { evmAmount, evmTokenAccount } from './tokens.js'
+import { evmAmount, evmToken, evmTokenAccount } from './tokens.js'
 
 const owner = '0x1111111111111111111111111111111111111111'
 const baseUsdc = getAddress(usdc.addresses[base.id])
@@ -165,5 +165,64 @@ describe('evmTokenAccount', () => {
     },
   ])('rejects $name', ({ parameters, message }) => {
     expect(() => evmTokenAccount(parameters)).toThrow(new InvalidConfigurationError(message))
+  })
+})
+
+describe('evmToken', () => {
+  test.each<{ name: string; token: Token; chainId: number; asset: string; currency: string }>([
+    { name: 'a Viem token', token: usdc, chainId: base.id, asset: baseUsdc, currency: 'USD' },
+    {
+      name: 'a lowercase address, checksummed',
+      token: token({ addresses: { [base.id]: baseUsdc.toLowerCase() as `0x${string}` } }),
+      chainId: base.id,
+      asset: baseUsdc,
+      currency: 'USD',
+    },
+    {
+      name: 'a token on another chain',
+      token: ousd,
+      chainId: tempo.id,
+      asset: getAddress(ousd.addresses[tempo.id]),
+      currency: 'USD',
+    },
+  ])('builds frozen metadata from $name', ({ token, chainId, asset, currency }) => {
+    const metadata = evmToken({ token, chainId })
+    expect(metadata).toStrictEqual({ network: `eip155:${chainId}`, asset, currency, decimals: 6 })
+    expect(Object.isFrozen(metadata)).toBe(true)
+  })
+
+  test.each<{ name: string; options: Parameters<typeof evmToken>[0]; message: string }>([
+    {
+      name: 'a token without a currency',
+      options: { token: token({ currency: undefined }), chainId: base.id },
+      message: 'Token currency is required',
+    },
+    {
+      name: 'a blank currency',
+      options: { token: token({ currency: ' ' }), chainId: base.id },
+      message: 'Token currency is required',
+    },
+    {
+      name: 'a non-string currency',
+      options: { token: token({ currency: 1 as unknown as string }), chainId: base.id },
+      message: 'Token currency is required',
+    },
+    {
+      name: 'fractional decimals',
+      options: { token: token({ decimals: 6.5 }), chainId: base.id },
+      message: 'Token decimals must be an integer from 0 to 255',
+    },
+    {
+      name: 'a chain the token is not on',
+      options: { token: usdc, chainId: 999_999 },
+      message: 'Token has no address on chain 999999',
+    },
+    {
+      name: 'a malformed address',
+      options: { token: token({ addresses: { [base.id]: '0x1234' } }), chainId: base.id },
+      message: 'Token has no address on chain 8453',
+    },
+  ])('rejects $name', ({ options, message }) => {
+    expect(() => evmToken(options)).toThrow(new InvalidConfigurationError(message))
   })
 })

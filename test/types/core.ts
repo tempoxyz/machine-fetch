@@ -2,7 +2,7 @@
  * Compile-time contracts for the public core types. Every `@ts-expect-error` line must fail to
  * compile; `pnpm check:tests` reports any that unexpectedly succeed.
  */
-import { type Errors, Funder, MachineFetch, type Payment, Policy } from 'machine-fetch'
+import { type Errors, Funder, MachineFetch, Payment, Policy } from 'machine-fetch'
 import type { CrossChainFunder } from 'machine-fetch/cross-chain'
 import { Evm } from 'machine-fetch/evm'
 import { base } from 'viem/chains'
@@ -15,10 +15,10 @@ declare const contextFunder: Funder.Funder<{ autoSwap: false }>
 
 // Funders without credential context fit every client; context-returning funders need a client that
 // accepts their context.
-MachineFetch.from(noContextClient, { funders: [plainFunder] })
-MachineFetch.from(anyContextClient, { funders: [plainFunder, contextFunder] })
+MachineFetch.create({ client: noContextClient, funders: [plainFunder] })
+MachineFetch.create({ client: anyContextClient, funders: [plainFunder, contextFunder] })
 // @ts-expect-error a client without credential context cannot accept a context-returning funder
-MachineFetch.from(noContextClient, { funders: [contextFunder] })
+MachineFetch.create({ client: noContextClient, funders: [contextFunder] })
 
 export const prepared: Payment.Preparation = {}
 // @ts-expect-error preparations carry context only when the client accepts it
@@ -111,12 +111,14 @@ export function planFailure(error: Payment.plan.ErrorType): string {
 }
 
 // Optional fields accept an explicit undefined.
-MachineFetch.from(noContextClient, {
+MachineFetch.create({
+  client: noContextClient,
   funders: undefined,
   maxPayment: undefined,
   maxSlippageBps: undefined,
   payer: undefined,
   onPaymentReady: undefined,
+  tokens: undefined,
 })
 
 // Evm.amount builds a per-asset limit from a Viem token.
@@ -172,6 +174,28 @@ export const unvouched: Funder.Resolution = {
 }
 
 // Repaying under one operation ID is an explicit opt-in.
-MachineFetch.from(noContextClient, { allowRepay: true })
+MachineFetch.create({ client: noContextClient, allowRepay: true })
 // @ts-expect-error allowRepay is a boolean
-MachineFetch.from(noContextClient, { allowRepay: 'yes' })
+MachineFetch.create({ client: noContextClient, allowRepay: 'yes' })
+
+// Trusted token metadata names a network and asset with its currency and decimals; Evm.token builds
+// it from a Viem token, and MachineFetch.create and Payment.plan take it alike.
+export const baseUsdc: Payment.Token = Evm.token({ token: usdc, chainId: base.id })
+MachineFetch.create({
+  client: noContextClient,
+  maxPayment: { value: '1', currency: 'USD' },
+  tokens: [baseUsdc, { network: 'eip155:1', asset: '0xa0b8…', currency: 'USD', decimals: 6 }],
+})
+declare const requirement: Payment.Requirement
+export const tokenPlan: Promise<Payment.Plan> = Payment.plan(requirement, {
+  maxPayment: { value: '1', currency: 'USD' },
+  tokens: [baseUsdc],
+})
+// @ts-expect-error tokens are trusted metadata entries, never bare addresses
+MachineFetch.create({ client: noContextClient, tokens: [usdc.addresses[base.id]] })
+// @ts-expect-error a Viem token lists several chains; Evm.token picks one
+Payment.plan(requirement, { tokens: [usdc] })
+// @ts-expect-error trusted metadata needs its decimals
+MachineFetch.create({ client: noContextClient, tokens: [{ ...baseUsdc, decimals: undefined }] })
+// @ts-expect-error the protocol client is required
+MachineFetch.create({ maxPayment: { value: '1', currency: 'USD' } })

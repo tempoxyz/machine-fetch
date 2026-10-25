@@ -129,7 +129,7 @@ export function assertRequirement(
   }
   if (!trusted.has('currency') || !trusted.has('decimals'))
     throw new InvalidPaymentError(
-      'A currency maxPayment requires currency and decimals vouched for by a matching funder',
+      'A currency maxPayment requires currency and decimals vouched for by a matching funder or configured token',
     )
   if (requirement.currency?.toUpperCase() !== maxPayment.currency.toUpperCase())
     throw new InvalidPaymentError('Payment currency cannot be compared with maxPayment')

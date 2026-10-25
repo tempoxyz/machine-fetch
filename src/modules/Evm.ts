@@ -1,12 +1,13 @@
 /**
- * EVM types shared by funders and routes, and helpers that build limits and accounts from Viem
- * tokens.
+ * EVM types shared by funders and routes, and helpers that build limits, trusted token metadata,
+ * and accounts from Viem tokens.
  * @module
  */
 import type { Address } from 'viem'
 import type { Token as ViemToken } from 'viem/tokens'
-import { evmAmount, evmTokenAccount } from '../funders/tokens.js'
+import { evmAmount, evmToken, evmTokenAccount } from '../funders/tokens.js'
 import type { EvmTokenAccount } from '../interfaces/cross-chain.js'
+import type { PaymentToken } from '../interfaces/payment.js'
 import type { AssetAmount } from '../interfaces/policy.js'
 import type * as Errors from './Errors.js'
 
@@ -40,6 +41,35 @@ export declare namespace amount {
     value: string
   }>
   /** Errors {@link amount} can throw. */
+  type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType
+}
+
+/**
+ * Trusted metadata for a Viem token on one chain, as the `tokens` option of `MachineFetch.create`
+ * and `Payment.plan` takes it: a payment in the token's address there counts as its `currency`
+ * with its `decimals`.
+ *
+ * @example
+ * ```ts
+ * import { base } from 'viem/chains'
+ * import { usdc } from 'viem/tokens'
+ *
+ * Evm.token({ token: usdc, chainId: base.id })
+ * // { network: 'eip155:8453', asset: '0x8335…2913', currency: 'USD', decimals: 6 }
+ * ```
+ */
+export const token: (options: token.Options) => PaymentToken = evmToken
+
+/** Types attached to {@link token}. */
+export declare namespace token {
+  /** Options for {@link token}. */
+  type Options = Readonly<{
+    /** Viem token with a reference currency, such as `usdc` from `viem/tokens`. */
+    token: ViemToken
+    /** Chain the token is paid on; the token must have an address there. */
+    chainId: number
+  }>
+  /** Errors {@link token} can throw. */
   type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType
 }
 

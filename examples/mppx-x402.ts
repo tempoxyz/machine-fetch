@@ -1,24 +1,24 @@
+import { MachineFetch } from 'machine-fetch'
+import { Evm } from 'machine-fetch/evm'
 import { MppxFetch } from 'machine-fetch/mppx'
-import { evm, tempo } from 'mppx/client'
+import { evm, Mppx, tempo } from 'mppx/client'
 import { privateKeyToAccount } from 'viem/accounts'
-import { base, tempo as tempoChain } from 'viem/chains'
-import { ousd, pathusd, usdc } from 'viem/tokens'
+import { base } from 'viem/chains'
+import { ousd, usdc } from 'viem/tokens'
 
 const account = privateKeyToAccount(process.env.EVM_PRIVATE_KEY as `0x${string}`)
 // Tempo MPP can spend OUSD via an atomic swap; x402 exact offers use the EVM method. Machine-fetch,
-// not method-level auto-swap, applies its slippage policy to the swap. Asset limits ($1 of each
-// six-decimal stablecoin) apply to every payment, including x402 offers that no funder resolves.
-const fetchPaid = MppxFetch.create({
+// not method-level auto-swap, applies its slippage policy to the swap.
+const mppx = Mppx.create({
   methods: [tempo.charge({ account }), evm({ account })],
-  autoSwap: { tokens: [ousd] },
-  maxPayment: [
-    {
-      network: `eip155:${tempoChain.id}`,
-      asset: pathusd.addresses[tempoChain.id],
-      amount: 1_000_000n,
-    },
-    { network: `eip155:${base.id}`, asset: usdc.addresses[base.id], amount: 1_000_000n },
-  ],
+  polyfill: false,
+})
+const fetchPaid = MachineFetch.create({
+  client: MppxFetch.client(mppx, { autoSwap: { tokens: [ousd] } }),
+  // Tempo stablecoins are known; USDC's configured metadata lets the same USD limit check x402
+  // offers on Base, which no funder resolves.
+  maxPayment: { value: '1', currency: 'USD' },
+  tokens: [Evm.token({ token: usdc, chainId: base.id })],
   maxSlippageBps: 50,
 })
 

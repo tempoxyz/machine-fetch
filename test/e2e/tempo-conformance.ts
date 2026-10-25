@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { closeSync, openSync, writeFileSync } from 'node:fs'
+import { MachineFetch } from 'machine-fetch'
 import { MppxFetch } from 'machine-fetch/mppx'
 import { Receipt } from 'mppx'
-import { tempo } from 'mppx/client'
+import { Mppx, tempo } from 'mppx/client'
 import { type Address, createClient, type Hex, http, parseEventLogs } from 'viem'
 import { getTransactionReceipt } from 'viem/actions'
 import { Abis, Actions, Addresses } from 'viem/tempo'
@@ -61,20 +62,27 @@ await runLocal(async (local) => {
     assert.equal(await balance(), amount)
   }
   const request = async (origin: string, inputs: readonly Address[]) => {
-    const paid = MppxFetch.create({
-      methods: [
-        tempo.charge({
-          account: local.payer,
-          expectedChainId: 31337,
-          getClient: () => payerClient,
+    const paid = MachineFetch.create({
+      client: MppxFetch.client(
+        Mppx.create({
+          methods: [
+            tempo.charge({
+              account: local.payer,
+              expectedChainId: 31337,
+              getClient: () => payerClient,
+            }),
+          ],
+          polyfill: false,
         }),
-      ],
-      // The local chain has no canonical tokens, so declare the payment token and every input.
-      autoSwap: {
-        tokens: [...inputs, local.tempoUsdc].map((address) =>
-          defineToken({ addresses: { 31337: address }, currency: 'USD', decimals: 6 }),
-        ),
-      },
+        {
+          // The local chain has no canonical tokens, so declare the payment token and every input.
+          autoSwap: {
+            tokens: [...inputs, local.tempoUsdc].map((address) =>
+              defineToken({ addresses: { 31337: address }, currency: 'USD', decimals: 6 }),
+            ),
+          },
+        },
+      ),
       maxPayment: [{ network: 'eip155:31337', asset: local.tempoUsdc, amount: 10_000n }],
       maxSlippageBps: 50,
     })

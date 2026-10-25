@@ -1,5 +1,6 @@
+import { MachineFetch } from 'machine-fetch'
 import { MppxFetch } from 'machine-fetch/mppx'
-import { tempo } from 'mppx/client'
+import { Mppx, tempo } from 'mppx/client'
 import type { Address, Chain, Client, PrivateKeyAccount, Transport } from 'viem'
 import { Addresses } from 'viem/tempo'
 import { defineToken } from 'viem/tokens'
@@ -12,7 +13,7 @@ export async function run(
 ) {
   const localUsd = (address: Address) =>
     defineToken({ addresses: { [wallet.chain.id]: address }, currency: 'USD', decimals: 6 })
-  const fetchPaid = MppxFetch.create({
+  const mppx = Mppx.create({
     methods: [
       tempo.charge({
         account: wallet.account,
@@ -20,8 +21,13 @@ export async function run(
         getClient: () => wallet,
       }),
     ],
+    polyfill: false,
+  })
+  const fetchPaid = MachineFetch.create({
     // A local chain has no canonical tokens: declare pathUSD to spend and USDC to pay in.
-    autoSwap: { tokens: [localUsd(Addresses.pathUsd), localUsd(usdc)] },
+    client: MppxFetch.client(mppx, {
+      autoSwap: { tokens: [localUsd(Addresses.pathUsd), localUsd(usdc)] },
+    }),
     maxPayment: { value: '0.25', currency: 'USD' },
     maxSlippageBps: 50,
   })
