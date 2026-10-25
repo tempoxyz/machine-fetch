@@ -101,6 +101,34 @@ describe('Mppx live HTTP integration', () => {
     )
   })
 
+  test('signs one credential when the server answers every request with 402', async () => {
+    let requests = 0
+    const credentials: string[] = []
+    const { origin } = await listen((request, response) => {
+      requests++
+      if (request.headers.authorization) credentials.push(request.headers.authorization)
+      const paymentChallenge = Challenge.from({
+        id: `repeat-${requests}`,
+        intent: 'charge',
+        method: 'test',
+        realm: '127.0.0.1',
+        request: { amount: '100', currency: 'OUSD' },
+      })
+      response.writeHead(402, { 'www-authenticate': Challenge.serialize(paymentChallenge) }).end()
+    })
+    const signed = vi.fn()
+    const fetch = mppxFetch({
+      methods: [clientMethod('test', signed)],
+      maxPayment: [{ network: 'mpp:test', asset: 'OUSD', amount: 100n }],
+    })
+
+    await fetch(`${origin}/weather`, { operationId: 'repeat' }).catch(() => undefined)
+
+    expect(signed).toHaveBeenCalledOnce()
+    expect(credentials).toHaveLength(1)
+    expect(requests).toBe(2)
+  })
+
   test('rejects native MPP before sending a credential', async () => {
     let requests = 0
     const paymentChallenge = Challenge.from({

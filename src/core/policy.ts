@@ -1,3 +1,4 @@
+import type { TrustedField } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
 import type {
   AssetAmount,
@@ -92,13 +93,14 @@ export function assertDeadlineSeconds(value: unknown, name: string): void {
 
 /**
  * Rejects a selected payment before funds or credentials are touched. A currency `maxPayment`
- * uses `currency` and `decimals` only when `trustedMetadata`, meaning a matching funder's
- * `resolve` returned them: a server that understates decimals must not shrink the payment.
+ * uses `currency` and `decimals` only when both are in `trusted`, meaning the matching funder's
+ * `resolve` vouched for them from integrator configuration: a server that sends another currency
+ * or understates decimals must not shrink the payment it is checked against.
  */
 export function assertRequirement(
   requirement: PaymentRequirement,
   policy: ResolvedPaymentPolicy,
-  trustedMetadata: boolean,
+  trusted: ReadonlySet<TrustedField>,
 ): void {
   if (requirement.amount < 0n) throw new InvalidPaymentError('Payment amount cannot be negative')
   if (requirement.decimals !== undefined && !isTokenDecimals(requirement.decimals))
@@ -113,8 +115,10 @@ export function assertRequirement(
       throw new LimitExceededError('Payment exceeds maxPayment')
     return
   }
-  if (!trustedMetadata)
-    throw new InvalidPaymentError('A currency maxPayment requires metadata from a matching funder')
+  if (!trusted.has('currency') || !trusted.has('decimals'))
+    throw new InvalidPaymentError(
+      'A currency maxPayment requires currency and decimals vouched for by a matching funder',
+    )
   if (requirement.currency?.toUpperCase() !== maxPayment.currency.toUpperCase())
     throw new InvalidPaymentError('Payment currency cannot be compared with maxPayment')
   if (requirement.decimals === undefined)

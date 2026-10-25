@@ -21,6 +21,7 @@ import {
   waitForTransactionReceipt,
 } from 'viem/actions'
 import { tempo } from 'viem/chains'
+import { estimateL1Fee, chainConfig as opStackConfig } from 'viem/op-stack'
 import { FundingError, InvalidConfigurationError } from '../core/errors.js'
 import { readWithoutSender } from '../core/read.js'
 import { nowSeconds, sleep, untilDeadline } from '../core/time.js'
@@ -85,6 +86,12 @@ const feeHeadroom = 2n
 /** Tempo gas prices are in attodollars; TIP-20 fee tokens have six decimals. */
 const tempoFeeScale = 10n ** 12n
 const tempoSerializer = (tempo.serializers as NonNullable<Chain['serializers']>).transaction
+const opStackSerializer = opStackConfig.serializers.transaction
+/**
+ * OP-stack chains a client may define without viem's OP-stack config: OP Mainnet, Base, and their
+ * Sepolia testnets.
+ */
+const opStackChainIds: readonly number[] = [10, 8453, 84532, 11155420]
 const depositAbi = parseAbi([
   'function depositErc20(address depositor,address token,uint256 amount,bytes32 id)',
 ])
@@ -96,6 +103,12 @@ const pendingStatuses: readonly unknown[] = [
   'delayed',
 ]
 const hash32 = /^0x[\da-fA-F]{64}$/
+/**
+ * Relay reports a request it has seen no deposit for as `waiting`. Once its order deadline, or a
+ * Tempo deposit's expiry, is this far behind the local clock, no deposit can still be filled, so the
+ * request is `refunded`: nothing was taken, or Relay refunds a late deposit.
+ */
+const noDepositGraceSeconds = 60
 
 /** EIP-712 order types whose struct hash is Relay's order ID for EVM chains. */
 const orderTypes = {
@@ -387,18 +400,30 @@ function verifiedOrder(
         order.output.deadline > nowSeconds(),
       'Relay Protocol order output does not pay the destination account',
     )
+    // Refunds go to the sender, the quote's `refundTo`, and stay claimable while the order is open.
+    check(
+      input.refunds.some((refund) => refund.chainId === from.name),
+      'Relay Protocol order has no refund to the sender on the source chain',
+    )
     for (const refund of input.refunds) {
-      const account =
+      const asset =
         refund.chainId === from.name
-          ? request.from
+          ? request.from.asset
           : refund.chainId === to.name
-            ? request.to
+            ? request.to.asset
             : undefined
       check(
-        account !== undefined &&
-          same(refund.recipient, account.owner) &&
-          same(refund.currency, account.asset),
+        asset !== undefined &&
+          same(refund.recipient, request.from.owner) &&
+          same(refund.currency, asset),
         'Relay Protocol order refunds an unexpected account',
+      )
+      check(
+        typeof refund.minimumAmount === 'string' &&
+          /^\d+$/.test(refund.minimumAmount) &&
+          Number.isSafeInteger(refund.deadline) &&
+          refund.deadline >= order.output.deadline,
+        'Relay Protocol order refund has an invalid minimum or deadline',
       )
     }
     const orderId = hashStruct({ types: orderTypes, primaryType: 'Order', data: order as never })
@@ -419,7 +444,13 @@ function verifiedOrder(
 type RelayOrder = Readonly<{
   inputs: readonly Readonly<{
     payment: Readonly<{ chainId: string; currency: string; amount: string }>
-    refunds: readonly Readonly<{ chainId: string; recipient: string; currency: string }>[]
+    refunds: readonly Readonly<{
+      chainId: string
+      recipient: string
+      currency: string
+      minimumAmount: string
+      deadline: number
+    }>[]
   }>[]
   output: Readonly<{
     chainId: string
@@ -443,6 +474,8 @@ export async function viemGuarantees(
   const account = estimatingAccount(client, request.from.owner)
   const tempoChain = isTempo(client)
   let gas = 0n
+  // OP-stack chains charge an L1 data fee on top of gas, in wei; zero on other chains.
+  let l1Fee = 0n
   if (tempoChain && calls.some((call) => call.gas === undefined))
     // Tempo sends every call as one transaction, so the approval is in effect when the deposit runs.
     gas = await estimateGas(client, {
@@ -458,13 +491,14 @@ export async function viemGuarantees(
         (index === 0
           ? await estimateGas(client, { account, ...withoutGas(call) })
           : dependentCallGas)
+      l1Fee += await l1DataFee(client, withoutGas(call))
     }
   const { maxFeePerGas } = await estimateFeesPerGas(client)
   const fee: CrossChainFee = {
     kind: 'gas',
     network: request.from.network,
     asset: feeAsset(client, request),
-    amount: feeAmount(client, gas * maxFeePerGas * feeHeadroom),
+    amount: feeAmount(client, (gas * maxFeePerGas + l1Fee) * feeHeadroom),
     includedInAmountIn: false,
   }
   return {
@@ -511,10 +545,12 @@ export async function viemSubmit(
           }
         : { account: client.account, ...withoutGas(batch[0] as Call) }) as never,
     )) as unknown as { gas: bigint; maxFeePerGas?: bigint }
-    // Gas limit times fee cap is the most a signed transaction can charge; Viem always fills the
-    // limit, and a legacy transaction without a fee cap costs zero here and is refused.
-    const cost = feeAmount(client, prepared.gas * (prepared.maxFeePerGas ?? 0n))
-    check(cost > 0n && cost <= budget, 'Relay Protocol gas exceeds the quoted fee')
+    // Gas limit times fee cap is the most a signed transaction can charge in gas; Viem always fills
+    // the limit, and a legacy transaction without a fee cap costs zero here and is refused. An
+    // OP-stack chain adds its L1 data fee, priced now: the L1 base fee bounds it, not the signature.
+    const gasCost = feeAmount(client, prepared.gas * (prepared.maxFeePerGas ?? 0n))
+    const cost = gasCost + (tempoChain ? 0n : await l1DataFee(client, withoutGas(batch[0] as Call)))
+    check(gasCost > 0n && cost <= budget, 'Relay Protocol gas exceeds the quoted fee')
     budget -= cost
     request.signal.throwIfAborted()
     // Once an approval is out, its deposit must follow, so only the first signature checks expiry.
@@ -569,6 +605,7 @@ export async function viemStatus(
   const status = isRecord(body) ? body.status : undefined
   if (status === 'refund') return { status: 'refunded' }
   if (status === 'failure') return { status: 'actionRequired' }
+  if (status === 'waiting' && noDepositPossible(viem, operation)) return { status: 'refunded' }
   if (pendingStatuses.includes(status)) return { status: 'pending' }
   check(status === 'success', 'Relay Protocol reported an unknown status')
   // A success status means the body is an object.
@@ -586,6 +623,31 @@ export async function viemStatus(
     Object.freeze([...(hashes as Hex[])]),
     signal,
   )
+}
+
+/**
+ * Whether a request Relay has seen no deposit for can no longer receive one that fills: its saved
+ * order's deadline passed, or, for a deposit-address quote on Tempo, the quote expired, after which
+ * the expiring-nonce transfer cannot land. A deposit-address transfer elsewhere has no such bound.
+ */
+function noDepositPossible(
+  viem: Pick<RelayViem, 'clients'>,
+  operation: CrossChainOperation<BoundedCrossChainQuote>,
+): boolean {
+  const client = viem.clients[operation.request.from.chainId]
+  const deadline =
+    orderDeadlineOf(operation.quote.data) ??
+    (client && isTempo(client) ? operation.quote.expiresAt : undefined)
+  return deadline !== undefined && nowSeconds() > deadline + noDepositGraceSeconds
+}
+
+/** The output deadline of a saved Relay quote's order, when it has a well-formed one. */
+function orderDeadlineOf(data: unknown): number | undefined {
+  const protocol = isRecord(data) && isRecord(data.protocol) ? data.protocol.v2 : undefined
+  const order = isRecord(protocol) ? protocol.orderData : undefined
+  const output = isRecord(order) ? order.output : undefined
+  const deadline = isRecord(output) ? output.deadline : undefined
+  return Number.isSafeInteger(deadline) ? (deadline as number) : undefined
 }
 
 /**
@@ -722,6 +784,32 @@ function signer(viem: RelayViem, request: CrossChainRequest): EvmClient {
 export function isTempo(client: EvmClient): boolean {
   // Clients are validated to have a chain.
   return (client.chain as Chain).serializers?.transaction === tempoSerializer
+}
+
+/**
+ * Whether a client's chain is an OP-stack chain, which charges an L1 data fee on top of gas: one
+ * built from viem's OP-stack config, or a known OP-stack chain ID.
+ */
+export function isOpStack(client: EvmClient): boolean {
+  // Clients are validated to have a chain.
+  const chain = client.chain as Chain
+  return chain.serializers?.transaction === opStackSerializer || opStackChainIds.includes(chain.id)
+}
+
+/**
+ * The L1 data fee an OP-stack chain charges for a call, in wei, read from its gas price oracle
+ * predeploy; zero on other chains.
+ */
+export async function l1DataFee(
+  client: EvmClient,
+  call: Readonly<{ to: Address; data: Hex; value: bigint }>,
+): Promise<bigint> {
+  if (!isOpStack(client)) return 0n
+  // The predeploy address is the same on every OP-stack chain, also one defined without it.
+  return estimateL1Fee(client, {
+    ...call,
+    gasPriceOracleAddress: opStackConfig.contracts.gasPriceOracle.address,
+  } as never)
 }
 
 /** Tempo charges the chain's fee token, or else the source token; other chains charge native gas. */

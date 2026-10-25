@@ -27,9 +27,9 @@ try {
 
 `instrumentedFetch` is your Fetch-compatible transport. Omit `fetch` to use global Fetch. The
 ceiling allows at most 0.10 Base USDC per payment and rejects payments in any other asset. A
-currency ceiling such as `{ amount: '0.10', currency: 'USD' }` applies only when a funder resolves
-the payment's currency and decimals from trusted token metadata, so use per-asset ceilings for
-direct payments.
+currency ceiling such as `{ amount: '0.10', currency: 'USD' }` applies only when a funder vouches
+for the payment's currency and decimals from configured token metadata, so use per-asset ceilings
+for direct payments.
 
 One active wrapper is allowed per x402 client. For a long-lived service, dispose during shutdown
 after pending requests finish; afterwards the wrapper rejects every call with `MachineFetch.DisposedError`, and
@@ -54,12 +54,15 @@ const fetchPaid = MachineFetch.create({
 const response = await fetchPaid('https://api.example.com/data')
 ```
 
-Tempo payments in pathUSD or USDC swap atomically with the payment, with no configuration. `tokens`
-tries OUSD before Mppx's pathUSD and USDC fallbacks. It sets priority and is not an allowlist. It
-also makes OUSD a trusted payment token. Machine-fetch supplies the slippage and inputs to Mppx
-immediately before signing, so set them here and not on the `tempo` method. The currency ceiling
-works because these tokens resolve trusted currency and decimals; a Tempo payment in another token
-is rejected rather than compared using challenge metadata. `autoSwap: false` never swaps.
+Tempo charges in pathUSD or USDC swap atomically with the payment, with no configuration. `tokens`
+tries OUSD before Mppx's default inputs (pathUSD, USDC, and OUSD). It sets priority and is not an
+allowlist. It also makes OUSD a trusted payment token. Only inputs with the payment token's decimals
+are offered, so a swap never spends more than the missing amount plus `maxSlippageBps` at parity,
+whatever the DEX quotes. Machine-fetch supplies the slippage and inputs to Mppx immediately before
+signing, so set them here and not on the `tempo` method. The currency ceiling works because the
+built-in funder vouches for these tokens' currency and decimals; a Tempo payment in another token is
+rejected rather than compared using challenge metadata. Sessions and subscriptions are rejected by
+policy. `autoSwap: false` never swaps, and a policy with `maxFundingSpend` needs it.
 
 When an access key signs, its spending limit pays for both the swap's `approve` of the DEX and the
 DEX's pull of the input, so it needs twice the input. Pass `spendLimit` with the key's remaining
@@ -99,7 +102,10 @@ The refusal is a `Funder.NoRouteError` whose cause says why each input was skipp
 For a local or custom Tempo chain, declare its tokens with Viem's `defineToken`, giving each a
 `currency`. For an existing Mppx client, use
 `MachineFetch.from(MppxFetch.client(client, options), { funders, maxPayment })`, which keeps auto-swap.
-Re-supply create-time settings in `options`; original event listeners are not transferred.
+Create that client with `Mppx.create({ methods, polyfill: false })`: a polyfilled
+`globalThis.fetch` would pay without policy, so `MppxFetch.client` rejects it. Re-supply
+create-time settings in `options`; `maxPaymentRetries` defaults to 1, and original event
+listeners are not transferred.
 
 [Complete signer setup](https://github.com/tempoxyz/machine-fetch/blob/main/examples/tempo-autoswap.ts).
 
@@ -120,8 +126,11 @@ const response = await fetchPaid('https://api.example.com/order', {
 })
 ```
 
-`operationId` is never sent upstream. After a restart, send the same request with
-`{ operationId: saved.operationId }`.
+`operationId` is never sent to the paid server. After a restart, send the same request with
+`{ operationId: saved.operationId }`. Funding never runs twice under one ID, but whether the server
+charges a retried request again is up to the server. Within one wrapper, a second payment under an
+ID that already passed preparation, such as after the server rejected a credential, needs
+`allowRepay: true`.
 Cross-chain funding reconciles the saved operation before quoting, and Privy reuses the earlier
 wallet action. Use a new operation ID for each new payment; cross-chain funding rejects an operation ID
 that already funded a different payment.
@@ -241,8 +250,34 @@ Factories for [x402](https://github.com/tempoxyz/machine-fetch/blob/main/example
 [Mppx CLI config](https://github.com/tempoxyz/machine-fetch/blob/main/examples/mppx-cross-chain.config.ts) accept these dependencies as arguments.
 The CLI factory's result should be the default export of your config file; Mppx 0.12 and later
 support CLI extensions. The Mppx CLI does not pass an operation ID to extensions, so each CLI
-payment funds under a random ID and cannot be resumed after a crash; hosts that need recovery drive
-Mppx themselves and pass `operationId` to `MppxFetch.extension().preparePayment`.
+payment funds under a random ID and cannot be resumed after a crash; hosts that need recovery
+[drive Mppx themselves](#drive-an-mppx-client-yourself) and pass `operationId` to
+`MppxFetch.createCredential`.
+
+## Drive an Mppx client yourself
+
+A host that runs Mppx's challenge loop itself, such as an agent runtime, signs through
+`MppxFetch.createCredential`. Mppx selects the challenge, the extension checks policy and funds it,
+and only then does Mppx sign:
+
+```ts
+import { MppxFetch } from 'machine-fetch/mppx'
+import { Mppx, tempo } from 'mppx/client'
+
+const mppx = Mppx.create({ methods: [tempo({ account })], polyfill: false })
+const extension = MppxFetch.extension({ maxPayment: { amount: '0.25', currency: 'USD' } })
+
+const challenge = await mppx.rawFetch(url)
+if (challenge.status === 402) {
+  const credential = await MppxFetch.createCredential(mppx, challenge, { extension, operationId })
+  const response = await mppx.rawFetch(url, { headers: { Authorization: credential } })
+}
+```
+
+Any policy or funding rejection stops signing, and a credential that answers a different challenge
+than the one checked is rejected. Do not call `extension.preparePayment` from Mppx's
+`onChallengeReceived` or another event listener: Mppx ignores listener errors, so a policy rejection
+there would not stop the payment.
 
 ## Inspect a payment before funding
 
@@ -276,6 +311,22 @@ const treasury: Funder.Funder = {
   },
 }
 ```
+
+To make a currency `maxPayment` apply, `resolve` returns a `Funder.Resolution` that vouches only
+for fields taken from your own token configuration, never from the challenge:
+
+```ts
+resolve(requirement) {
+  const token = tokens.find(({ asset }) => asset === requirement.asset)
+  if (!token || requirement.intent !== 'charge') return undefined
+  return {
+    requirement: { ...requirement, currency: token.currency, decimals: token.decimals },
+    trusted: ['currency', 'decimals'],
+  }
+},
+```
+
+A bare requirement vouches for nothing, so a currency `maxPayment` rejects the payment.
 
 A funder that returns credential context declares its type, such as `Funder.Funder<{ mode: 'push' }>`, and
 then works only with clients that accept that context. Use the operation ID as the idempotency key for

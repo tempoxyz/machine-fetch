@@ -245,6 +245,33 @@ describe('fromMppx', () => {
     expect(raw).toHaveBeenCalledOnce()
   })
 
+  test.each<{ name: string; failure: 'signer' | 'cancel' | 'none'; retry: 'paid' | 'rejected' }>([
+    { name: 'its signer failed', failure: 'signer', retry: 'paid' },
+    { name: 'it was cancelled before signing', failure: 'cancel', retry: 'paid' },
+    { name: 'it produced a credential', failure: 'none', retry: 'rejected' },
+  ])('retries an operation ID after $name: $retry', async ({ failure, retry }) => {
+    const createCredential = vi.fn(paymentMethod.createCredential)
+    if (failure === 'signer') createCredential.mockRejectedValueOnce(new Error('signer down'))
+    const raw = paywall()
+    const controller = new AbortController()
+    const fetch = mppxFetch({
+      methods: [{ ...paymentMethod, createCredential }],
+      fetch: raw,
+      ...observe((event) => {
+        if (failure === 'cancel' && event.type === 'payment.ready') controller.abort()
+      }),
+    })
+    await fetch('https://api.example.com/?amount=100', {
+      operationId: 'retried',
+      signal: controller.signal,
+    }).catch(() => undefined)
+
+    const again = fetch('https://api.example.com/?amount=100', { operationId: 'retried' })
+
+    if (retry === 'paid') expect(await (await again).text()).toBe('paid')
+    else await expect(again).rejects.toBeInstanceOf(LimitExceededError)
+  })
+
   test('never replaces the global Fetch function', async () => {
     const original = globalThis.fetch
     onTestFinished(() => {
@@ -447,10 +474,12 @@ describe('mppxExtension', () => {
     })
 
     await cliExtension.preparePayment({ challenge: paymentChallenge, operationId: 'attempt-1' })
-    await cliExtension.preparePayment({ challenge: paymentChallenge, operationId: 'attempt-1' })
+    // The extension prepares one payment per operation ID.
+    await expect(
+      cliExtension.preparePayment({ challenge: paymentChallenge, operationId: 'attempt-1' }),
+    ).rejects.toBeInstanceOf(LimitExceededError)
 
     expect(prepare.mock.calls.map((call) => (call[1] as PaymentContext).operationId)).toEqual([
-      'attempt-1',
       'attempt-1',
     ])
     await vi.waitFor(() => expect(events).toHaveLength(4))

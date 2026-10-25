@@ -69,6 +69,18 @@ type Attempt = Readonly<{
   policy: ResolvedPaymentPolicy
   deadline: number
   signal: AbortSignal
+  deferral: Deferral
+}>
+
+/**
+ * Holds back cancellation from the moment a claim starts until its operation is submitted or
+ * released: a claim cancelled before submission is released, then fails as a plain FundingError.
+ */
+type Deferral = Readonly<{
+  /** The caller's own signal, which aborts even while cancellation is held back. */
+  cancel: AbortSignal
+  hold(): void
+  resume(): void
 }>
 
 /** Where a confirmation stands: the operation, its provider completion, and its time budget. */
@@ -110,7 +122,7 @@ export function crossChainFunder(options: CrossChainFunderOptions): CrossChainFu
     const deadline = nowSeconds() + policy.deadlineSeconds
     // Once funding work starts, another worker sharing this ID may claim and submit it at any time,
     // so expiry and cancellation always require reconciliation.
-    return beforeDeadline(deadline, operationId, outerSignal, async (signal) => {
+    return beforeDeadline(deadline, operationId, outerSignal, async (signal, deferral) => {
       const existing = await lookup(settings, operationId, signal)
       if (existing)
         return Object.freeze({
@@ -128,6 +140,7 @@ export function crossChainFunder(options: CrossChainFunderOptions): CrossChainFu
         policy,
         deadline,
         signal,
+        deferral,
       })
     })
   }
@@ -189,11 +202,15 @@ export function crossChainFunder(options: CrossChainFunderOptions): CrossChainFu
     },
     resolve(requirement) {
       if (!matchesDestination(requirement, to)) return undefined
+      // Currency and decimals come from the configured destination, never the server, so both are vouched for.
       return Object.freeze({
-        ...requirement,
-        asset: to.asset,
-        currency: to.currency,
-        decimals: to.decimals,
+        requirement: Object.freeze({
+          ...requirement,
+          asset: to.asset,
+          currency: to.currency,
+          decimals: to.decimals,
+        }),
+        trusted: Object.freeze(['currency', 'decimals'] as const),
       })
     },
     async prepare(requirement, context) {
@@ -246,7 +263,7 @@ async function reconcile(
 /** Quotes every route for the destination shortfall, then claims and settles the cheapest. */
 async function acquire(settings: Settings, attempt: Attempt): Promise<PaymentPreparation> {
   const { from, to } = settings
-  const { requirement, operationId, policy, signal } = attempt
+  const { requirement, operationId, policy, signal, deferral } = attempt
   const balance = await readBalance(settings.balance, to)
   if (balance >= requirement.amount)
     return Object.freeze({ funding: availableReceipt(to.network, to.asset, requirement.amount) })
@@ -270,6 +287,8 @@ async function acquire(settings: Settings, attempt: Attempt): Promise<PaymentPre
     quote: selected.quote,
   })
   let claimed: boolean
+  // From here until submission or release, cancellation must not abandon a claim that may land.
+  deferral.hold()
   try {
     claimed = await settings.store.claim(operation)
   } catch (cause) {
@@ -284,6 +303,8 @@ async function acquire(settings: Settings, attempt: Attempt): Promise<PaymentPre
     signal,
     submit: true,
     pollIntervalMs: settings.pollIntervalMs,
+    cancel: deferral.cancel,
+    onSubmit: deferral.resume,
   })
   return Object.freeze({
     funding: await confirm(settings, {
@@ -466,23 +487,46 @@ function quoteRoute(
 
 /**
  * Bounds funding work by its deadline. Expiry and cancellation raise FundingRecoveryError so the
- * caller reconciles instead of retrying blindly.
+ * caller reconciles instead of retrying blindly. While `run` holds its deferral, cancellation is
+ * only visible through `deferral.cancel`, and takes effect when it resumes.
  */
-function beforeDeadline<result>(
+async function beforeDeadline<result>(
   deadline: number,
   operationId: string,
-  signal: AbortSignal | undefined,
-  run: (signal: AbortSignal) => Promise<result>,
+  outer: AbortSignal | undefined,
+  run: (signal: AbortSignal, deferral: Deferral) => Promise<result>,
 ): Promise<result> {
-  return withTimeout(run, {
-    milliseconds: untilDeadline(deadline),
-    signal,
-    timeoutError: () =>
-      recoveryError(operationId, undefined, {
-        message: `Cross-chain funding timed out; reconcile operation ${operationId} before retrying`,
-      }),
-    abortError: (cause) => recoveryError(operationId, undefined, { cause }),
+  const cancel = outer ?? neverAborted
+  const deferred = new AbortController()
+  let held = false
+  const forward = () => {
+    if (!held) deferred.abort(cancel.reason)
+  }
+  const deferral: Deferral = Object.freeze({
+    cancel,
+    hold: () => {
+      held = true
+    },
+    // Resumed synchronously after checking `cancel`, so no cancellation can be pending here.
+    resume: () => {
+      held = false
+    },
   })
+  if (cancel.aborted) forward()
+  cancel.addEventListener('abort', forward, { once: true })
+  try {
+    return await withTimeout((signal) => run(signal, deferral), {
+      milliseconds: untilDeadline(deadline),
+      signal: deferred.signal,
+      timeoutError: () =>
+        recoveryError(operationId, undefined, {
+          message: `Cross-chain funding timed out; reconcile operation ${operationId} before retrying`,
+        }),
+      abortError: (cause) => recoveryError(operationId, undefined, { cause }),
+    })
+  } finally {
+    cancel.removeEventListener('abort', forward)
+  }
 }
 
 function matchesDestination(requirement: PaymentRequirement, to: EvmTokenAccount): boolean {
@@ -626,8 +670,9 @@ function validGuarantees(
   if (route.executionMode === 'provider-managed')
     return (
       limits === undefined &&
-      (maxAmountIn === undefined || typeof maxAmountIn === 'bigint') &&
-      (fees === undefined || validFees(fees))
+      (fees === undefined || validFees(fees)) &&
+      (maxAmountIn === undefined ||
+        (typeof maxAmountIn === 'bigint' && withinParity(maxAmountIn, fees ?? [], request)))
     )
   if (
     typeof maxAmountIn !== 'bigint' ||
@@ -637,9 +682,33 @@ function validGuarantees(
   )
     return false
   const source = assetKey(request.from)
-  return fees.every(
-    (fee) => !fee.includedInAmountIn || (assetKey(fee) === source && fee.amount <= maxAmountIn),
+  return (
+    fees.every(
+      (fee) => !fee.includedInAmountIn || (assetKey(fee) === source && fee.amount <= maxAmountIn),
+    ) && withinParity(maxAmountIn, fees, request)
   )
+}
+
+/**
+ * Whether a same-currency maximum input stays within the output plus slippage, rounded up and
+ * converted to the source decimals at parity, rounded up again, plus the provider fees the quote
+ * declares inside its input. Currencies that differ have no rate, so nothing bounds them here.
+ */
+function withinParity(
+  maxAmountIn: bigint,
+  fees: readonly CrossChainFee[],
+  request: CrossChainRequest,
+): boolean {
+  const { from, to } = request
+  if (from.currency.toUpperCase() !== to.currency.toUpperCase()) return true
+  const output = addSlippage(request.amountOut, request.maxSlippageBps)
+  const scale = 10n ** BigInt(Math.abs(from.decimals - to.decimals))
+  const parity = from.decimals >= to.decimals ? output * scale : (output + scale - 1n) / scale
+  const source = assetKey(from)
+  const declared = fees
+    .filter((fee) => fee.kind === 'provider' && fee.includedInAmountIn && assetKey(fee) === source)
+    .reduce((total, fee) => total + fee.amount, 0n)
+  return maxAmountIn <= parity + declared
 }
 
 /**

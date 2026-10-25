@@ -46,7 +46,7 @@
 - **[Spending limits](#spending-limits)**: payments over the limit are rejected before anything is signed
 - **[Automatic swaps](#funding)**: pay in USDC while holding pathUSD, atomically on Tempo
 - **[Cross-chain funding](#cross-chain-funding)**: bridge through Relay Protocol or Privy
-- **[Crash recovery](#crash-recovery)**: persist an operation ID; a retry never pays twice
+- **[Crash recovery](#crash-recovery)**: persist an operation ID so a retry never funds twice; payment idempotency needs server support
 - **[Typed errors](#typed-errors)**: one class per failure, such as `Policy.LimitExceededError`
 
 ## Install
@@ -84,7 +84,7 @@ node pay.js
 # → 200 OK
 ```
 
-Tempo payments in pathUSD or USDC swap from the other, atomically with the payment, when the wallet lacks the requested token. Machine-fetch's `maxSlippageBps` and `sameCurrencyOnly` govern the swap. Pass `autoSwap: { tokens: [ousd] }` to also spend other Viem tokens first, or `autoSwap: false` to never swap. Mppx cannot cap a swap's input, so a policy with `maxFundingSpend` needs `autoSwap: false`.
+Tempo charges in pathUSD or USDC swap from the other, atomically with the payment, when the wallet lacks the requested token. Machine-fetch's `maxSlippageBps` and `sameCurrencyOnly` govern the swap, and a swap never spends more than the payment plus `maxSlippageBps` at parity, whatever the DEX quotes. Policy accepts only charges, so sessions and subscriptions are rejected. Pass `autoSwap: { tokens: [ousd] }` to also spend other Viem tokens first, or `autoSwap: false` to never swap. A policy with `maxFundingSpend` needs `autoSwap: false`.
 
 ### Paying x402 endpoints
 
@@ -200,7 +200,7 @@ The route checks each Relay quote against a recomputed order, caps gas before si
 
 ### Crash recovery
 
-Every paid request runs under an operation ID. Pass your own in the request init, the way Mppx takes `context`, and persist it first; a retry under the same ID resumes funding instead of paying again. `operationId` is never sent upstream.
+Every paid request runs under an operation ID. Pass your own in the request init, the way Mppx takes `context`, and persist it first; a retry under the same ID resumes funding instead of funding again. `operationId` is never sent to the paid server, so whether a retried request is charged again is up to the server. One wrapper signs at most one payment per operation ID; set `allowRepay` to pay again under it.
 
 ```ts
 const operationId = crypto.randomUUID()

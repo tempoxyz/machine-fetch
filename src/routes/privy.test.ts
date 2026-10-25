@@ -577,6 +577,35 @@ describe('privyEvmRoute', () => {
       terminal: action({ status: 'rejected' }),
       message: 'Privy swap was rejected',
     },
+    {
+      name: 'failed with a reason',
+      terminal: raw(action({ status: 'failed' }), {
+        failure_reason: { message: 'insufficient\nliquidity' },
+      }),
+      message: 'Privy swap was failed: "insufficient\\nliquidity"',
+    },
+    {
+      name: 'failed with a long reason',
+      terminal: raw(action({ status: 'rejected' }), {
+        failure_reason: { message: 'x'.repeat(500) },
+      }),
+      message: `Privy swap was rejected: "${'x'.repeat(199)}…`,
+    },
+    {
+      name: 'failed with a malformed reason',
+      terminal: raw(action({ status: 'failed' }), { failure_reason: { message: 1 } }),
+      message: 'Privy swap was failed',
+    },
+    {
+      name: 'failed with a non-object reason',
+      terminal: raw(action({ status: 'failed' }), { failure_reason: 'busy' }),
+      message: 'Privy swap was failed',
+    },
+    {
+      name: 'unknown status',
+      terminal: raw(action(), { status: 'cancelled' }),
+      message: 'Privy action status "cancelled" is not recognized',
+    },
     { name: 'non-object', terminal: null, message: invalidAction },
     { name: 'wrong action', terminal: action({ type: 'transfer' }), message: actionMismatch },
     { name: 'wrong network', terminal: action({ caip2: 'eip155:1' }), message: actionMismatch },
@@ -990,7 +1019,6 @@ describe('privyCrossChainRoute', () => {
     { status: 'pending', expected: 'pending' },
     { status: 'failed', expected: 'actionRequired' },
     { status: 'rejected', expected: 'actionRequired' },
-    { status: 'unknown', expected: 'actionRequired' },
   ])('maps $status actions to $expected', async ({ status, expected }) => {
     const request = relayRequest()
     const privy = mockPrivy({ status: raw(relayAction(request), { status }) })
@@ -998,6 +1026,20 @@ describe('privyCrossChainRoute', () => {
     await expect(
       route.status(savedOperation(request, 'action-id'), { signal: request.signal }),
     ).resolves.toStrictEqual({ status: expected })
+  })
+
+  test.each([
+    { name: 'an unknown', status: 'unknown', text: '"unknown"' },
+    { name: 'a missing', status: undefined, text: 'undefined' },
+    { name: 'a numeric', status: 1, text: '1' },
+    { name: 'a long', status: 'y'.repeat(500), text: `"${'y'.repeat(199)}…` },
+  ])('rejects $name action status', async ({ status, text }) => {
+    const request = relayRequest()
+    const privy = mockPrivy({ status: raw(relayAction(request), { status }) })
+    const route = privyCrossChainRoute({ client: privy.client, wallet })
+    await expect(
+      route.status(savedOperation(request, 'action-id'), { signal: request.signal }),
+    ).rejects.toStrictEqual(new FundingError(`Privy action status ${text} is not recognized`))
   })
 
   test.each([

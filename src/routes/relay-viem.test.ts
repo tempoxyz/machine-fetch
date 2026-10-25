@@ -1,7 +1,8 @@
 import { getEventListeners } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { type Address, encodeFunctionData, erc20Abi, parseTransaction, zeroAddress } from 'viem'
-import { base, mainnet, tempo } from 'viem/chains'
+import { base, baseSepolia, mainnet, optimism, optimismSepolia, tempo } from 'viem/chains'
+import { chainConfig as opStackConfig } from 'viem/op-stack'
 import { Transaction } from 'viem/tempo'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { baseUsdcAccount, tempoOusdAccount } from '../../test/fixtures/accounts.js'
@@ -10,10 +11,12 @@ import {
   depository,
   fakeChain,
   fillHash,
+  gasPriceOracle,
   ousd,
   relayAccount,
   relayApi,
   relayChainsBody,
+  relayFees,
   relayQuote,
   relayRequest,
   requestId,
@@ -38,6 +41,7 @@ import {
   clientsOf,
   depositoriesOf,
   estimatingAccount,
+  isOpStack,
   relayChains,
   viemBalance,
   viemDelivered,
@@ -691,6 +695,57 @@ describe('guarantees', () => {
     })
   })
 
+  test.each([
+    ['Base', base, true],
+    ['OP Mainnet', optimism, true],
+    ['Base Sepolia', baseSepolia, true],
+    ['OP Sepolia', optimismSepolia, true],
+    ['Base without its OP-stack config', { ...mainnet, id: base.id }, true],
+    ['another chain on the OP-stack config', { ...mainnet, ...opStackConfig, id: 7_777_777 }, true],
+    ['Ethereum', mainnet, false],
+    ['Tempo', tempoChain, false],
+  ] as const)('treats %s as OP-stack: %s', (_name, chain, expected) => {
+    expect(isOpStack(fakeChain(chain as never).client)).toBe(expected)
+  })
+
+  test('adds the L1 data fee of every call on OP-stack chains', async () => {
+    const request = relayRequest({
+      from: baseUsdcAccount(relayAccount.address),
+      to: tempoOusdAccount(relayAccount.address),
+    })
+    const { route, source } = setup({ request })
+    source.state.l1Fee = 1_000_000_000_000n
+    // (689,850 + 412,383) gas at 2.2 gwei plus two L1 data fees, doubled.
+    await expect(route.quote(request)).resolves.toMatchObject({
+      fees: [{ asset: zeroAddress, amount: 4_849_825_200_000_000n + 4_000_000_000_000n }],
+    })
+    const oracle = source.calls.filter(
+      ({ method, params }) =>
+        method === 'eth_call' &&
+        String((params as [{ to: string }])[0].to).toLowerCase() === gasPriceOracle,
+    )
+    expect(oracle).toHaveLength(2)
+  })
+
+  test('reads no L1 data fee on other chains', async () => {
+    const request = relayRequest({
+      from: { ...baseUsdcAccount(relayAccount.address), chainId: mainnet.id, network: 'eip155:1' },
+      to: tempoOusdAccount(relayAccount.address),
+    })
+    const source = fakeChain(mainnet, { account: relayAccount })
+    source.state.l1Fee = 1_000_000_000_000n
+    const registry = relayChainsBody()
+    registry.chains.push({ id: 1, protocol: { v2: { chainId: 'ethereum', depository } } })
+    const route = relayProtocolRoute({
+      clients: { [mainnet.id]: source.client },
+      fetch: relayApi({ quote: relayQuote(request), chains: registry }).fetch,
+    })
+    await expect(route.quote(request)).resolves.toMatchObject({
+      fees: [{ amount: 4_849_825_200_000_000n }],
+    })
+    expect(source.calls.map(({ method }) => method)).not.toContain('eth_call')
+  })
+
   test('expires no later than the verified order', async () => {
     const request = relayRequest({
       from: baseUsdcAccount(relayAccount.address),
@@ -742,6 +797,8 @@ describe('step verification', () => {
   const outputMismatch = 'Relay Protocol order output does not pay the destination account'
   const inputMismatch = 'Relay Protocol order input does not match the quote'
   const refundMismatch = 'Relay Protocol order refunds an unexpected account'
+  const refundTerms = 'Relay Protocol order refund has an invalid minimum or deadline'
+  type OrderQuote = { protocol: { v2: { orderData: { output: { deadline: number } } } } }
 
   test.each<[string, (quote: RelayApiQuote) => RelayApiQuote, string]>([
     [
@@ -830,9 +887,9 @@ describe('step verification', () => {
       outputMismatch,
     ],
     [
-      'a refund on another chain',
+      'no refund on the source chain',
       (q) => edit(q, [...order, 'inputs', 0, 'refunds', 0, 'chainId'], 'ethereum'),
-      refundMismatch,
+      'Relay Protocol order has no refund to the sender on the source chain',
     ],
     [
       'a destination-shaped refund on another chain',
@@ -917,6 +974,31 @@ describe('step verification', () => {
       (q) => edit(q, [...depositTx, 'data'], approval(1n)),
       'Relay Protocol deposit does not match the verified order',
     ],
+    [
+      'a refund minimum that is not an integer string',
+      (q) => edit(q, [...order, 'inputs', 0, 'refunds', 0, 'minimumAmount'], '1.5'),
+      refundTerms,
+    ],
+    [
+      'a numeric refund minimum',
+      (q) => edit(q, [...order, 'inputs', 0, 'refunds', 1, 'minimumAmount'], 0),
+      refundTerms,
+    ],
+    [
+      'a refund that closes before the order',
+      (q) =>
+        edit(
+          q,
+          [...order, 'inputs', 0, 'refunds', 0, 'deadline'],
+          (q as never as OrderQuote).protocol.v2.orderData.output.deadline - 1,
+        ),
+      refundTerms,
+    ],
+    [
+      'a non-integer refund deadline',
+      (q) => edit(q, [...order, 'inputs', 0, 'refunds', 1, 'deadline'], String(now + 1_000)),
+      refundTerms,
+    ],
     ['no deposit', (q) => edit(q, ['steps', 1, 'items'], []), steps],
     ['two deposits', (q) => edit(q, ['steps', 0], q.steps[1]), steps],
     ['two approvals', (q) => edit(q, ['steps'], [q.steps[0], q.steps[0], q.steps[1]]), steps],
@@ -924,6 +1006,20 @@ describe('step verification', () => {
   ])('rejects %s', async (_name, change, message) => {
     const { route, request } = setup({ quote: (request) => change(relayQuote(request)) })
     await expect(route.quote(request)).rejects.toThrow(error(message))
+  })
+
+  test('refuses a destination refund to the recipient rather than the sender', async () => {
+    const { route, request } = setup({
+      request: relayRequest({ to: baseUsdcAccount(other) }),
+      quote: (request) =>
+        edit(relayQuote(request), [...order, 'inputs', 0, 'refunds', 1, 'recipient'], other),
+    })
+    await expect(route.quote(request)).rejects.toThrow(error(refundMismatch))
+  })
+
+  test('accepts refunds on both chains to the sender when the recipient differs', async () => {
+    const { route, request } = setup({ request: relayRequest({ to: baseUsdcAccount(other) }) })
+    await expect(route.quote(request)).resolves.toMatchObject({ maxAmountIn: 36_014n })
   })
 
   test('keeps the cause of a malformed order', async () => {
@@ -969,11 +1065,22 @@ describe('step verification', () => {
       clients: { [tempo.id]: source.client },
       fetch: relayApi({ quote }).fetch,
     })
-    await expect(route.quote(request)).resolves.toMatchObject({
+    const quoted = (await route.quote(request)) as BoundedCrossChainQuote
+    expect(quoted).toMatchObject({
       amountIn: 36_014n,
       maxAmountIn: 36_014n,
       reference: '0x17925106278411cc08135b1fbfa2c95bb7498aa6cfe02ea6311b23e718c2e373',
     })
+    // Relay's relayer fee, its gas and service parts together, is declared inside the input.
+    expect(quoted.fees.slice(1)).toStrictEqual([
+      {
+        kind: 'provider',
+        network: request.from.network,
+        asset: request.from.asset,
+        amount: 25_915n,
+        includedInAmountIn: true,
+      },
+    ])
   })
 })
 
@@ -1051,6 +1158,29 @@ describe('submit', () => {
     })
   })
 
+  test('saves the request ID as the reference before signing', async () => {
+    const { route, request, quote, source } = await quoted()
+    const sent: number[] = []
+    const saveReference = vi.fn(async (_reference: string) => {
+      sent.push(source.sent.length)
+    })
+    await expect(route.submit({ quote, request, saveReference })).resolves.toEqual({
+      reference: requestId,
+    })
+    expect(saveReference).toHaveBeenCalledExactlyOnceWith(requestId)
+    expect(sent).toStrictEqual([0])
+    expect(source.sent).toHaveLength(1)
+  })
+
+  test('submits nothing when the request ID cannot be saved', async () => {
+    const { route, request, quote, source } = await quoted()
+    const cause = new Error('storage down')
+    await expect(
+      route.submit({ quote, request, saveReference: () => Promise.reject(cause) }),
+    ).rejects.toBe(cause)
+    expect(source.sent).toHaveLength(0)
+  })
+
   test('signs each call in order on other chains, within one gas budget', async () => {
     const request = relayRequest({
       from: baseUsdcAccount(relayAccount.address),
@@ -1070,6 +1200,24 @@ describe('submit', () => {
       error('Relay Protocol gas exceeds the quoted fee'),
     )
     expect(source.sent).toHaveLength(1)
+  })
+
+  test('counts the L1 data fee of each OP-stack transaction against the budget', async () => {
+    const request = relayRequest({
+      from: baseUsdcAccount(relayAccount.address),
+      to: tempoOusdAccount(relayAccount.address),
+    })
+    const { route, quote, source } = await quoted({ request })
+    // Each transaction costs 50,000 gas at 2.2 gwei: 110,000,000,000,000 wei before its L1 fee.
+    const budget = quote.fees[0]?.amount as bigint
+    source.state.l1Fee = budget - 110_000_000_000_000n + 1n
+    await expect(route.submit({ quote, request })).rejects.toThrow(
+      error('Relay Protocol gas exceeds the quoted fee'),
+    )
+    expect(source.sent).toHaveLength(0)
+    source.state.l1Fee = budget / 2n - 110_000_000_000_000n
+    await route.submit({ quote, request })
+    expect(source.sent).toHaveLength(2)
   })
 
   test.each([
@@ -1245,6 +1393,83 @@ describe('status', () => {
     const { viem } = check({ status: relay })
     await expect(viemStatus(viem, operation(), context)).resolves.toEqual({ status: expected })
   })
+
+  const orderData = (deadline: unknown) => ({
+    protocol: { v2: { orderData: { output: { deadline } } } },
+  })
+  test.each<{
+    name: string
+    data?: unknown
+    expiresAt?: number
+    source?: 'tempo' | 'base'
+    expected: 'refunded' | 'pending'
+  }>([
+    {
+      name: 'an order past its deadline and grace',
+      data: orderData(now - 61),
+      expected: 'refunded',
+    },
+    { name: 'an order within the grace', data: orderData(now - 60), expected: 'pending' },
+    {
+      name: 'an order with a non-integer deadline',
+      data: orderData(String(now - 61)),
+      expected: 'pending',
+    },
+    {
+      name: 'non-object order output',
+      data: { protocol: { v2: { orderData: { output: 1 } } } },
+      expected: 'pending',
+    },
+    {
+      name: 'non-object order data',
+      data: { protocol: { v2: { orderData: 1 } } },
+      expected: 'pending',
+    },
+    { name: 'non-object protocol data', data: { protocol: { v2: 1 } }, expected: 'pending' },
+    { name: 'a quote without protocol data', data: { protocol: 1 }, expected: 'pending' },
+    {
+      name: 'a Tempo deposit-address quote past its expiry and grace',
+      source: 'tempo',
+      expiresAt: now - 61,
+      expected: 'refunded',
+    },
+    {
+      name: 'a Tempo deposit-address quote within the grace',
+      source: 'tempo',
+      expiresAt: now - 60,
+      expected: 'pending',
+    },
+    {
+      name: 'a deposit-address quote on another chain',
+      source: 'base',
+      expiresAt: now - 1_000,
+      expected: 'pending',
+    },
+    {
+      name: 'a deposit-address quote without a source client',
+      expiresAt: now - 1_000,
+      expected: 'pending',
+    },
+  ])(
+    'treats a request with no deposit for $name as $expected',
+    async ({ data, expiresAt, source, expected }) => {
+      const { viem } = check({ status: 'waiting' })
+      const base = operation()
+      const from = source === 'base' ? baseUsdcAccount(relayAccount.address) : base.request.from
+      const clients = {
+        ...viem.clients,
+        ...(source === 'tempo' ? { [tempo.id]: fakeChain(tempoChain).client } : {}),
+      }
+      const waiting = {
+        ...base,
+        request: { ...base.request, from },
+        quote: { ...base.quote, data, expiresAt: expiresAt ?? now + 25 },
+      }
+      await expect(viemStatus({ ...viem, clients }, waiting, context)).resolves.toEqual({
+        status: expected,
+      })
+    },
+  )
 
   test('polls by the saved reference, or else the quoted request ID', async () => {
     const { viem, api } = check({ status: 'waiting' })
@@ -1609,8 +1834,51 @@ describe('delivered', () => {
 })
 
 describe('with CrossChainFunder', () => {
+  // Same-currency funding takes at most the output plus slippage: 10,050 for 10,000 at 50 bps.
+  const atParity = (request: CrossChainRequest) => relayQuote(request, 10_050n)
+
+  // At the default 100 bps the cap is 10,100 plus the fees Relay itemizes, and nothing more.
+  test.each<[string, (request: CrossChainRequest) => RelayApiQuote, boolean]>([
+    [
+      'the output, slippage, and itemized relayer and app fees',
+      (request) =>
+        relayQuote(request, 10_100n + 25_915n + 7n, {
+          fees: relayFees(request, 5_907n, 20_008n, 7n),
+        }),
+      true,
+    ],
+    [
+      'a unit more than its itemized fees',
+      (request) =>
+        relayQuote(request, 10_101n + 25_915n, { fees: relayFees(request, 5_907n, 20_008n) }),
+      false,
+    ],
+    ['a fee it does not itemize', (request) => relayQuote(request, 36_014n), false],
+  ])('caps a quote taking %s', async (_name, quote, funded) => {
+    const { route, source, destination, api } = setup({ quote })
+    api.options.status = { status: 'success', txHashes: [fillHash] }
+    const client = source.client as unknown as {
+      request(args: { method: string }): Promise<unknown>
+    }
+    const send = client.request
+    vi.spyOn(client, 'request').mockImplementation(async (args) => {
+      if (args.method === 'eth_sendRawTransaction') destination.state.balance = 10_000n
+      return send(args)
+    })
+    const funding = crossChainFunder({
+      from: tempoOusdAccount(relayAccount.address),
+      to: baseUsdcAccount(relayAccount.address),
+      routes: [route],
+      operations: memoryStore(),
+      pollIntervalMs: 1,
+    }).ensureBalance({ minimum: 10_000n, target: 10_000n, operationId: 'top-up' })
+    if (funded) await expect(funding).resolves.toMatchObject({ status: 'acquired' })
+    else await expect(funding).rejects.toBeInstanceOf(NoRouteError)
+    expect(source.sent).toHaveLength(funded ? 1 : 0)
+  })
+
   test('funds from a Tempo client to a Base client with no other configuration', async () => {
-    const { route, source, destination, api } = setup()
+    const { route, source, destination, api } = setup({ quote: atParity })
     api.options.status = { status: 'success', txHashes: [fillHash] }
     const funder = crossChainFunder({
       from: tempoOusdAccount(relayAccount.address),
@@ -1634,13 +1902,13 @@ describe('with CrossChainFunder', () => {
       status: 'acquired',
       route: 'relay-protocol',
       reference: requestId,
-      input: { quotedAmount: 36_014n },
+      input: { quotedAmount: 10_050n },
     })
     expect(source.sent).toHaveLength(1)
   })
 
   test('recovers a delivery a payment already spent from its destination transaction', async () => {
-    const { route, source, destination, api } = setup()
+    const { route, source, destination, api } = setup({ quote: atParity })
     api.options.status = { status: 'success', txHashes: [fillHash] }
     const operations = memoryStore()
     const options = {

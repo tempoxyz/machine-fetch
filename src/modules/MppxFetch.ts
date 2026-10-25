@@ -9,16 +9,22 @@ import {
   type FromMppxOptions,
   fromMppx,
   type MppxClient,
+  type MppxCreateCredentialOptions,
+  type MppxCredentialClient,
   type MppxExtension,
   type MppxExtensionOptions,
+  mppxCreateCredential,
   mppxExtension,
   mppxRequirement,
 } from '../adapters/mppx.js'
 import type { PaymentClient, PaymentRequirement } from '../interfaces/payment.js'
 import type * as Errors from './Errors.js'
+import type * as Funder from './Funder.js'
+import type * as Policy from './Policy.js'
 
 export type {
   MppxClient as Client,
+  MppxCredentialClient as CredentialClient,
   MppxExtension as Extension,
   MppxPreparation as Preparation,
 } from '../adapters/mppx.js'
@@ -26,7 +32,24 @@ export type {
 /**
  * Adapts an existing Mppx client into a payment client for `MachineFetch.from`, reusing its
  * methods, transport, and raw fetch. Mppx does not expose its other create-time settings, so supply
- * them again in `options`. The client supplies Tempo auto-swap as its own funder; see `autoSwap`.
+ * them again in `options`; `maxPaymentRetries` defaults to 1, so one request signs once. The
+ * client supplies Tempo auto-swap as its own funder; see `autoSwap`.
+ *
+ * Create the Mppx client with `polyfill: false`. A polyfilled `globalThis.fetch` pays without
+ * machine-fetch's limits, so this throws, and every request rejects, while any Mppx wrapper
+ * replaces `globalThis.fetch`.
+ *
+ * @example
+ * ```ts
+ * import { MachineFetch } from 'machine-fetch'
+ * import { MppxFetch } from 'machine-fetch/mppx'
+ * import { Mppx, tempo } from 'mppx/client'
+ *
+ * const mppx = Mppx.create({ methods: [tempo({ account })], polyfill: false })
+ * const fetchPaid = MachineFetch.from(MppxFetch.client(mppx), {
+ *   maxPayment: { amount: '0.25', currency: 'USD' },
+ * })
+ * ```
  */
 export const client: <
   const methods extends Mppx.Methods,
@@ -48,7 +71,12 @@ export declare namespace client {
 
 /**
  * Creates an Mppx CLI extension backed by machine-fetch policy and funders. Each payment uses the
- * host's operation ID, or a random one, and the host's signal, when it supplies one.
+ * host's operation ID, or a random one, and the host's signal, when it supplies one. Without
+ * `allowRepay`, one extension prepares at most one payment per operation ID.
+ *
+ * A host that drives Mppx itself must call {@link createCredential}. Never call `preparePayment`
+ * from Mppx's `onChallengeReceived` or another event listener: Mppx ignores listener errors, so a
+ * policy rejection there would not stop signing.
  */
 export const extension: (options?: extension.Options) => MppxExtension = mppxExtension
 
@@ -61,3 +89,43 @@ export declare namespace extension {
 
 /** Normalizes an Mppx challenge into the payment requirement policy and funders evaluate. */
 export const requirement: (challenge: Challenge.Challenge) => PaymentRequirement = mppxRequirement
+
+/**
+ * Creates the credential for a 402 response, the supported pattern for hosts that drive an Mppx
+ * client directly. Mppx selects the challenge; the extension then resolves it, checks policy, and
+ * funds it; only then does Mppx sign. Any rejection stops signing, and a credential that answers a
+ * different challenge than the one checked is rejected. Do not run the extension from Mppx's
+ * `onChallengeReceived`, where Mppx ignores its errors.
+ *
+ * @example
+ * ```ts
+ * import { MppxFetch } from 'machine-fetch/mppx'
+ * import { Mppx, tempo } from 'mppx/client'
+ *
+ * const mppx = Mppx.create({ methods: [tempo({ account })], polyfill: false })
+ * const extension = MppxFetch.extension({ maxPayment: { amount: '0.25', currency: 'USD' } })
+ *
+ * const challenge = await mppx.rawFetch(url)
+ * if (challenge.status === 402) {
+ *   const credential = await MppxFetch.createCredential(mppx, challenge, { extension, operationId })
+ *   const response = await mppx.rawFetch(url, { headers: { Authorization: credential } })
+ * }
+ * ```
+ */
+export const createCredential: <const transport extends Transport.AnyTransport>(
+  mppx: MppxCredentialClient<transport>,
+  response: Transport.ResponseOf<transport>,
+  options: createCredential.Options,
+) => Promise<string> = mppxCreateCredential
+
+export declare namespace createCredential {
+  /** Options for {@link createCredential}. */
+  type Options = MppxCreateCredentialOptions
+  /** Errors {@link createCredential} can throw before or while signing. */
+  type ErrorType =
+    | Errors.InvalidConfigurationErrorType
+    | Policy.InvalidPaymentErrorType
+    | Policy.LimitExceededErrorType
+    | Funder.FundingErrorType
+    | Errors.GlobalErrorType
+}

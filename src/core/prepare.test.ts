@@ -1,10 +1,10 @@
 import { describe, expect, test, vi } from 'vitest'
 import { type ObservedEvent as MachineFetchEvent, observe } from '../../test/observe.js'
-import type { Funder, PaymentPlan, PaymentPreparation } from '../interfaces/funder.js'
+import type { Funder, PaymentPlan, PaymentPreparation, TrustedField } from '../interfaces/funder.js'
 import type { PaymentContext, PaymentRequirement } from '../interfaces/payment.js'
 import { InvalidConfigurationError, InvalidPaymentError, LimitExceededError } from './errors.js'
 import { resolvePolicy } from './policy.js'
-import { createBeforePayment, fundPayment, planPayment } from './prepare.js'
+import { createBeforePayment, fundPayment, planPayment, releaseUnsigned } from './prepare.js'
 import { neverAborted } from './time.js'
 
 const asset = `0x${'ab'.repeat(20)}`
@@ -86,7 +86,10 @@ describe('planPayment', () => {
     const policy = { maxPayment: { amount: '0.1', currency: 'USD' } }
     const metadata: Funder = {
       name: 'metadata',
-      resolve: (selected) => ({ ...selected, currency: 'USD', decimals: 6 }),
+      resolve: (selected) => ({
+        requirement: { ...selected, currency: 'USD', decimals: 6 },
+        trusted: ['currency', 'decimals'],
+      }),
       prepare: () => undefined,
     }
 
@@ -101,9 +104,14 @@ describe('planPayment', () => {
   // The challenge claims 18 decimals, which would let 10^12 units pass a $0.25 cap.
   const claimed = { ...requirement, amount: 10n ** 12n, currency: 'USD', decimals: 18 }
   const untrusted = new InvalidPaymentError(
-    'A currency maxPayment requires metadata from a matching funder',
+    'A currency maxPayment requires currency and decimals vouched for by a matching funder',
     {},
   )
+  const vouching = (trusted: readonly TrustedField[]): Funder => ({
+    name: 'metadata',
+    resolve: (selected) => ({ requirement: selected, trusted }),
+    prepare: vi.fn(),
+  })
 
   test.each<{ name: string; funders: readonly Funder[] }>([
     { name: 'no funder', funders: [] },
@@ -112,12 +120,22 @@ describe('planPayment', () => {
       funders: [{ name: 'declines', resolve: () => undefined, prepare: vi.fn() }],
     },
     { name: 'a catch-all funder', funders: [{ name: 'catch-all', prepare: vi.fn() }] },
+    {
+      name: 'a funder passing server metadata through',
+      funders: [{ name: 'passthrough', resolve: (selected) => selected, prepare: vi.fn() }],
+    },
+    { name: 'a funder vouching for nothing', funders: [vouching([])] },
+    { name: 'a funder vouching only for currency', funders: [vouching(['currency'])] },
+    { name: 'a funder vouching only for decimals', funders: [vouching(['decimals'])] },
   ])('rejects a currency maxPayment with challenge metadata and $name', async ({ funders }) => {
     await expect(planPayment(claimed, { ...display, funders })).rejects.toStrictEqual(untrusted)
   })
 
-  test('evaluates a currency maxPayment with metadata confirmed by a resolving funder', async () => {
-    const resolve = vi.fn((selected: PaymentRequirement) => selected)
+  test('evaluates a currency maxPayment with metadata a resolving funder vouches for', async () => {
+    const resolve = vi.fn((selected: PaymentRequirement) => ({
+      requirement: selected,
+      trusted: ['decimals', 'currency'] as const,
+    }))
     const funders = [{ name: 'metadata', resolve, prepare: vi.fn() }]
 
     await expect(planPayment(claimed, { ...display, funders })).resolves.toMatchObject({
@@ -444,10 +462,13 @@ describe('planPayment', () => {
           {
             name: 'metadata',
             resolve: (selected) => ({
-              ...selected,
-              currency: 'USD',
-              decimals: 6,
-              metadata: { trusted: true },
+              requirement: {
+                ...selected,
+                currency: 'USD',
+                decimals: 6,
+                metadata: { trusted: true },
+              },
+              trusted: ['currency', 'decimals'],
             }),
             prepare: () => undefined,
           },
@@ -459,12 +480,16 @@ describe('planPayment', () => {
     expect(Object.isFrozen(enriched.requirement.metadata)).toBe(true)
   })
 
-  test.each([
-    ['currency', { currency: 'EUR' }],
-    ['currency removal', { currency: undefined }],
-    ['decimals', { decimals: 18 }],
-    ['decimals removal', { decimals: undefined }],
-  ])('rejects replacement of selected %s metadata', async (_field, change) => {
+  const conflict = new InvalidPaymentError(
+    'Payment currency or decimals conflict with funder configuration',
+    {},
+  )
+  test.each<[string, Partial<PaymentRequirement>, Error]>([
+    ['currency', { currency: 'EUR' }, conflict],
+    ['currency removal', { currency: undefined }, changed],
+    ['decimals', { decimals: 18 }, conflict],
+    ['decimals removal', { decimals: undefined }, changed],
+  ])('rejects replacement of selected %s metadata', async (_field, change, error) => {
     const selected = { ...requirement, currency: 'USD', decimals: 6 }
     const source = {
       name: 'unsafe-metadata',
@@ -472,8 +497,40 @@ describe('planPayment', () => {
       prepare: () => undefined,
     }
 
-    await expect(planPayment(selected, { funders: [source] })).rejects.toStrictEqual(changed)
+    await expect(planPayment(selected, { funders: [source] })).rejects.toStrictEqual(error)
   })
+
+  test.each<{ name: string; result: unknown }>([
+    { name: 'a non-array trusted list', result: { requirement, trusted: 'currency' } },
+    { name: 'an unknown trusted field', result: { requirement, trusted: ['amount'] } },
+    { name: 'a non-object requirement', result: { requirement: null, trusted: [] } },
+  ])('rejects a funder resolution with $name', async ({ result }) => {
+    const source = {
+      name: 'invalid',
+      resolve: () => result as PaymentRequirement,
+      prepare: vi.fn(),
+    }
+
+    await expect(planPayment(requirement, { funders: [source] })).rejects.toStrictEqual(
+      configuration('Invalid funder resolution'),
+    )
+  })
+
+  test.each(['session', 'subscription', 'authorize'])(
+    'rejects a %s intent before resolving funders',
+    async (intent) => {
+      const resolve = vi.fn()
+      await expect(
+        planPayment(
+          { ...requirement, intent },
+          { funders: [{ name: 'f', resolve, prepare: vi.fn() }] },
+        ),
+      ).rejects.toStrictEqual(
+        new InvalidPaymentError('Only charge payments can be checked against policy', {}),
+      )
+      expect(resolve).not.toHaveBeenCalled()
+    },
+  )
 })
 
 describe('opaque plans', () => {
@@ -746,6 +803,138 @@ describe('createBeforePayment', () => {
     })
     return { beforePayment, events }
   }
+
+  const repaid = new LimitExceededError(
+    'Operation already prepared a payment; set allowRepay to pay again',
+    {},
+  )
+
+  test.each<{ name: string; policy: object; second: 'paid' | 'rejected' }>([
+    { name: 'by default', policy: {}, second: 'rejected' },
+    { name: 'with allowRepay false', policy: { allowRepay: false }, second: 'rejected' },
+    { name: 'with allowRepay undefined', policy: { allowRepay: undefined }, second: 'rejected' },
+    { name: 'with allowRepay', policy: { allowRepay: true }, second: 'paid' },
+  ])(
+    'prepares a second payment under one operation ID $name: $second',
+    async ({ policy, second }) => {
+      const prepare = vi.fn<Funder['prepare']>(() => undefined)
+      const { beforePayment } = pipeline([{ name: 'wallet', prepare }], policy)
+
+      await beforePayment(requirement, context())
+      const again = beforePayment(requirement, context())
+
+      if (second === 'paid') await expect(again).resolves.toBeUndefined()
+      else await expect(again).rejects.toStrictEqual(repaid)
+      expect(prepare).toHaveBeenCalledTimes(second === 'paid' ? 2 : 1)
+      // Another operation ID still pays.
+      await beforePayment(requirement, { ...context(), operationId: 'attempt-2' })
+    },
+  )
+
+  test('rejects a concurrent payment under the same operation ID', async () => {
+    let release = () => {}
+    const prepare = vi.fn<Funder['prepare']>(
+      () => new Promise<undefined>((resolve) => (release = () => resolve(undefined))),
+    )
+    const { beforePayment } = pipeline([{ name: 'wallet', prepare }])
+
+    const first = beforePayment(requirement, context())
+    await expect(beforePayment(requirement, context())).rejects.toStrictEqual(repaid)
+    release()
+    await expect(first).resolves.toBeUndefined()
+  })
+
+  test('lets an operation pay again after its preparation failed', async () => {
+    const prepare = vi
+      .fn<Funder['prepare']>()
+      .mockRejectedValueOnce(new Error('route down'))
+      .mockReturnValue(undefined)
+    const { beforePayment } = pipeline([{ name: 'wallet', prepare }])
+
+    await expect(beforePayment(requirement, context())).rejects.toThrow('route down')
+    await expect(beforePayment(requirement, context())).resolves.toBeUndefined()
+    await expect(beforePayment(requirement, context())).rejects.toStrictEqual(repaid)
+  })
+
+  test('does not release an operation another call reserved', async () => {
+    const { beforePayment } = pipeline([{ name: 'wallet', prepare: () => undefined }])
+
+    await beforePayment(requirement, context())
+    await expect(beforePayment(requirement, context())).rejects.toStrictEqual(repaid)
+    await expect(beforePayment(requirement, context())).rejects.toStrictEqual(repaid)
+  })
+
+  test('forgets the oldest operation ID beyond its bound', async () => {
+    const { beforePayment } = pipeline([{ name: 'wallet', prepare: () => undefined }])
+    const pay = (index: number) =>
+      beforePayment(requirement, { ...context(), operationId: `operation-${index}` })
+
+    for (let index = 0; index <= 10_000; index++) await pay(index)
+
+    await expect(pay(1)).rejects.toStrictEqual(repaid)
+    await expect(pay(0)).resolves.toBeUndefined()
+  })
+
+  test('forgets no paid operation ID for a preparation that fails at the bound', async () => {
+    const prepare = vi.fn<Funder['prepare']>(() => undefined)
+    const { beforePayment } = pipeline([{ name: 'wallet', prepare }])
+    const pay = (index: number) =>
+      beforePayment(requirement, { ...context(), operationId: `operation-${index}` })
+    for (let index = 0; index < 10_000; index++) await pay(index)
+
+    prepare.mockRejectedValueOnce(new Error('route down'))
+    await expect(pay(10_000)).rejects.toThrow('route down')
+
+    await expect(pay(0)).rejects.toStrictEqual(repaid)
+  })
+
+  test.each<{ name: string; release: 'own' | 'none' | 'stale'; second: 'paid' | 'rejected' }>([
+    { name: 'released by its own context', release: 'own', second: 'paid' },
+    { name: 'never released', release: 'none', second: 'rejected' },
+    { name: 'released by another context', release: 'stale', second: 'rejected' },
+  ])('lets an unsigned operation pay again when $name: $second', async ({ release, second }) => {
+    const { beforePayment } = pipeline([{ name: 'wallet', prepare: () => undefined }])
+    const first = context()
+    await beforePayment(requirement, first)
+
+    if (release === 'own') releaseUnsigned(first)
+    if (release === 'stale') releaseUnsigned(context())
+    const again = beforePayment(requirement, context())
+
+    if (second === 'paid') await expect(again).resolves.toBeUndefined()
+    else await expect(again).rejects.toStrictEqual(repaid)
+  })
+
+  test('releases an unsigned operation once, never a later payment under its ID', async () => {
+    const { beforePayment } = pipeline([{ name: 'wallet', prepare: () => undefined }])
+    const first = context()
+    await beforePayment(requirement, first)
+    releaseUnsigned(first)
+    await beforePayment(requirement, context())
+
+    releaseUnsigned(first)
+
+    await expect(beforePayment(requirement, context())).rejects.toStrictEqual(repaid)
+  })
+
+  test('keeps a later payment when a forgotten operation releases', async () => {
+    const { beforePayment } = pipeline([{ name: 'wallet', prepare: () => undefined }])
+    const first = context()
+    await beforePayment(requirement, first)
+    for (let index = 0; index < 10_000; index++)
+      await beforePayment(requirement, { ...context(), operationId: `operation-${index}` })
+    await beforePayment(requirement, context())
+
+    releaseUnsigned(first)
+
+    await expect(beforePayment(requirement, context())).rejects.toStrictEqual(repaid)
+  })
+
+  test.each([null, 'true', 1])('rejects allowRepay %s', (allowRepay) => {
+    expect(() => createBeforePayment({ allowRepay: allowRepay as never })).toThrow(
+      configuration('allowRepay must be a boolean'),
+    )
+  })
 
   test('threads the payment context payer to the funder', async () => {
     const prepare = vi.fn<Funder['prepare']>(() => undefined)
