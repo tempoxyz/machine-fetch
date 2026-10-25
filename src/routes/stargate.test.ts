@@ -241,6 +241,11 @@ describe('options', () => {
     ],
     ['an empty name', { name: ' ' }, 'Stargate route name must be a non-empty string'],
     ['a non-string name', { name: 1 }, 'Stargate route name must be a non-empty string'],
+    [
+      'the renamed quoteTtlSeconds',
+      { quoteTtlSeconds: 20 },
+      'quoteTtlSeconds was renamed quoteTtlMs; pass the duration in milliseconds',
+    ],
     ...[0, 999, 25_001, 1_000.5, '25000'].map((ttl): [string, Record<string, unknown>, string] => [
       `a quote TTL of ${ttl}`,
       { quoteTtlMs: ttl },

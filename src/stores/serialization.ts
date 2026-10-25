@@ -9,11 +9,12 @@ import type {
 const prefix = '~machine-fetch:'
 
 /**
- * Record format version. Version 2 keeps times in Unix milliseconds (`request.deadlineAt`,
- * `quote.expiresAt`); version 1 records, written in Unix seconds with `request.deadline`, are
- * converted on read.
+ * Record format version. Records stay in format 1, which machine-fetch 0.4 reads, so workers on
+ * either version can share a store during a rolling upgrade or a rollback. Format 1 holds
+ * `request.deadline` and `quote.expiresAt` in Unix seconds; the exact Unix milliseconds ride along
+ * in a top-level `milliseconds` object that 0.4 ignores, and are converted at this boundary.
  */
-const version = 2
+const version = 1
 
 /** Largest operation metadata, in bytes of UTF-8 JSON. */
 export const maxMetadataBytes = 4096
@@ -42,13 +43,37 @@ export function serialize(operation: CrossChainOperation): string {
 
 /** The record format without validation; {@link serialize} validates before writing. */
 export function encode(operation: CrossChainOperation): string {
-  return JSON.stringify({ version, operation }, (_key, value) => {
+  return JSON.stringify(toVersion1(operation), (_key, value) => {
     if (typeof value === 'bigint') return `${prefix}bigint:${value}`
     if (typeof value === 'string' && value.startsWith(prefix)) return `${prefix}string:${value}`
     if (typeof value === 'function' || typeof value === 'symbol')
       throw new OperationStoreError('Operation data must be JSON serializable')
     return value
   })
+}
+
+/**
+ * A format 1 record: times in Unix seconds as 0.4 reads them, rounded so a 0.4 worker never sees a
+ * quote outlive its expiry or a deadline pass early, with the exact milliseconds beside them.
+ */
+function toVersion1(operation: CrossChainOperation): unknown {
+  // Untyped or invalid operations are encoded as given for validation to reject.
+  const request: unknown = operation?.request
+  const quote: unknown = operation?.quote
+  if (!isRecord(request) || !isRecord(quote)) return { version, operation }
+  const { deadlineAt, ...fields } = request
+  const { expiresAt } = quote
+  if (!Number.isSafeInteger(deadlineAt) || !Number.isSafeInteger(expiresAt))
+    return { version, operation }
+  return {
+    version,
+    operation: {
+      ...operation,
+      request: { ...fields, deadline: Math.ceil((deadlineAt as number) / 1_000) },
+      quote: { ...quote, expiresAt: Math.floor((expiresAt as number) / 1_000) },
+    },
+    milliseconds: { deadlineAt, expiresAt },
+  }
 }
 
 /** Serializes a new claim, which must not arrive already completed. */
@@ -93,31 +118,39 @@ function isJsonValue(value: unknown, depth: number): boolean {
 /** Corrupt, incompatible, or incomplete records fail closed instead of appearing absent. */
 export function deserialize(serialized: string, id: string): CrossChainOperation {
   const record = parse(serialized)
-  const operation = !isRecord(record)
-    ? undefined
-    : record.version === version
-      ? record.operation
-      : record.version === 1
-        ? fromVersion1(record.operation)
-        : undefined
+  const operation =
+    isRecord(record) && record.version === version
+      ? fromVersion1(record.operation, record.milliseconds)
+      : undefined
   if (!isOperation(operation, id)) throw new OperationStoreError('Invalid operation record')
   return operation
 }
 
 /**
- * A version 1 operation with its Unix-second times in milliseconds; anything else is returned
- * unchanged for validation to reject.
+ * A format 1 operation with its times in Unix milliseconds: the exact `milliseconds` when they
+ * match the seconds (0.4 drops them when it rewrites a record), else the seconds converted.
+ * Anything else is returned unchanged for validation to reject.
  */
-function fromVersion1(operation: unknown): unknown {
+function fromVersion1(operation: unknown, milliseconds: unknown): unknown {
   if (!isRecord(operation) || !isRecord(operation.request) || !isRecord(operation.quote))
     return operation
   const { deadline, ...request } = operation.request
   const { expiresAt } = operation.quote
   if (typeof deadline !== 'number' || typeof expiresAt !== 'number') return operation
+  const exact = isRecord(milliseconds) ? milliseconds : {}
+  // A pair that disagrees with the seconds was not written by this format, so it fails closed.
+  if (
+    milliseconds !== undefined &&
+    (!Number.isSafeInteger(exact.deadlineAt) ||
+      !Number.isSafeInteger(exact.expiresAt) ||
+      Math.ceil((exact.deadlineAt as number) / 1_000) !== deadline ||
+      Math.floor((exact.expiresAt as number) / 1_000) !== expiresAt)
+  )
+    return undefined
   return {
     ...operation,
-    request: { ...request, deadlineAt: deadline * 1_000 },
-    quote: { ...operation.quote, expiresAt: expiresAt * 1_000 },
+    request: { ...request, deadlineAt: exact.deadlineAt ?? deadline * 1_000 },
+    quote: { ...operation.quote, expiresAt: exact.expiresAt ?? expiresAt * 1_000 },
   }
 }
 
@@ -154,15 +187,19 @@ export function checkReference(
     throw new OperationStoreError('Operation reference must not contain NUL')
   if (operation.reference !== undefined && operation.reference !== reference)
     throw new OperationStoreError('Conflicting operation reference')
+  // Recovery may complete an operation whose submission saved no reference; it stays without one.
+  if (operation.reference === undefined && operation.completedAt !== undefined)
+    throw new OperationStoreError('Cannot attach a reference to a completed operation')
 }
 
-/** Only a submitted operation, one with a reference, can settle. */
+/**
+ * Any claimed operation can settle: the funder completes one only after confirming its delivery,
+ * which recovery may do for a submission that saved no reference.
+ */
 export function checkComplete(
   operation: CrossChainOperation | undefined,
 ): asserts operation is CrossChainOperation {
   if (!operation) throw new OperationStoreError('Unknown operation')
-  if (operation.reference === undefined)
-    throw new OperationStoreError('Cannot complete an unsubmitted operation')
 }
 
 /** The prune cutoff in Unix milliseconds; rejects anything but a valid Date. */
@@ -186,13 +223,15 @@ export function storeError(cause: unknown): OperationStoreError {
     : new OperationStoreError('Operation store failed', { cause })
 }
 
-/** Only an operation without a submission reference may be released. */
+/** Only an operation without a submission reference that has not settled may be released. */
 export function checkRelease(
   operation: CrossChainOperation | undefined,
 ): asserts operation is CrossChainOperation {
   if (!operation) throw new OperationStoreError('Unknown operation')
   if (operation.reference !== undefined)
     throw new OperationStoreError('Cannot release a submitted operation')
+  if (operation.completedAt !== undefined)
+    throw new OperationStoreError('Cannot release a completed operation')
 }
 
 /**

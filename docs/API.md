@@ -1012,11 +1012,13 @@ class InvalidPaymentError extends Policy.PaymentPolicyError {
 
 #### `class Policy.LimitExceededError`
 
-The payment exceeds `maxPayment`, or its asset has no `maxPayment` entry.
+The payment exceeds `maxPayment` or a budget, its asset has no `maxPayment` entry, or its operation already paid. The `hint` names the limit to change.
 
 ```ts
 class LimitExceededError extends Policy.PaymentPolicyError {
-  constructor(shortMessage: string, options?: Errors.Options);
+  constructor(shortMessage: string, options?: Errors.Options & Readonly<{
+        hint?: string | undefined;
+    }>);
 }
 ```
 
@@ -1261,8 +1263,10 @@ type OperationStore = Readonly<{
      */
     release?: ((id: string) => void | Promise<void>) | undefined;
     /**
-     * Records that a submitted operation settled, setting `completedAt` to the store's clock once;
-     * later calls keep the first time. Must reject an operation without a reference.
+     * Records that an operation settled, setting `completedAt` to the store's clock once; later
+     * calls keep the first time. The funder calls it only after confirming delivery, which recovery
+     * may do for a submission that saved no reference, so it must accept one without a reference;
+     * `release` and `setReference` must then reject that operation.
      */
     complete?: ((id: string) => void | Promise<void>) | undefined;
     /**
@@ -1539,8 +1543,10 @@ type OperationStore = Readonly<{
      */
     release?: ((id: string) => void | Promise<void>) | undefined;
     /**
-     * Records that a submitted operation settled, setting `completedAt` to the store's clock once;
-     * later calls keep the first time. Must reject an operation without a reference.
+     * Records that an operation settled, setting `completedAt` to the store's clock once; later
+     * calls keep the first time. The funder calls it only after confirming delivery, which recovery
+     * may do for a submission that saved no reference, so it must accept one without a reference;
+     * `release` and `setReference` must then reject that operation.
      */
     complete?: ((id: string) => void | Promise<void>) | undefined;
     /**

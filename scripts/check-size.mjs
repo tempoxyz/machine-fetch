@@ -19,7 +19,7 @@ const budgets = {
   './privy': 3_400,
   './stores/memory': 2_600,
   './stores/local-storage': 3_000,
-  './stores/file': 4_200,
+  './stores/file': 4_400,
 }
 const verbose = process.argv.includes('--verbose')
 const { exports } = JSON.parse(readFileSync('package.json', 'utf8'))

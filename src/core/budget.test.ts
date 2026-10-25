@@ -76,7 +76,9 @@ describe('createBudget', () => {
     expect(budget.spent()).toEqual({ ...total, amount: 4n })
     const over = await plan(7n, {}, [])
     expect(() => budget(over, context)).toThrowError(
-      new LimitExceededError('Payment exceeds the remaining budget'),
+      new LimitExceededError('Payment exceeds the remaining budget', {
+        hint: 'Raise the budget total, or skip the request.',
+      }),
     )
   })
 
@@ -85,7 +87,9 @@ describe('createBudget', () => {
       name: 'a payment over the remaining total',
       total: { value: '1', currency: 'USD' } as Money,
       plan: () => plan(1_000_001n, usd),
-      error: new LimitExceededError('Payment exceeds the remaining budget'),
+      error: new LimitExceededError('Payment exceeds the remaining budget', {
+        hint: 'Raise the budget total, or skip the request.',
+      }),
     },
     {
       name: 'an unvouched currency',
@@ -127,7 +131,9 @@ describe('createBudget', () => {
       name: 'another asset',
       total: { network: 'eip155:1', asset, amount: 10n } as AssetAmount,
       plan: () => plan(1n, {}, []),
-      error: new LimitExceededError('Payment asset is outside the budget'),
+      error: new LimitExceededError('Payment asset is outside the budget', {
+        hint: 'Pay in the budget asset, or authorize this payment with another budget.',
+      }),
     },
   ])('rejects $name', async ({ total, plan, error }) => {
     const budget = createBudget({ total })

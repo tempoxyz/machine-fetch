@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import fc from 'fast-check'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { browserStorage, storedOperation as operation } from '../../test/fixtures/store.js'
+import { deserialize as deserializeVersion04 } from '../../test/fixtures/store-v0-4.js'
 import { OperationStoreError } from '../core/errors.js'
 import type { BoundedCrossChainQuote, CrossChainOperation } from '../interfaces/cross-chain.js'
 import { fileStore } from './file.js'
@@ -415,10 +416,11 @@ test.each([
   '{"version":"2"}',
   '{"version":2}',
   '{"version":1}',
+  '{"version":"1"}',
   '{"version":1,"operation":null}',
   '{"version":1,"operation":[]}',
   '{"version":1,"operation":{"id":"other"}}',
-  serialize(operation).replace('"version":2', '"version":3'),
+  serialize(operation).replace('"version":1', '"version":3'),
 ])('rejects an incompatible record: %s', (value) => {
   expect(thrown(() => deserialize(value, operation.id))).toStrictEqual(invalidRecord)
 })
@@ -482,10 +484,11 @@ test('reads and writes the versioned, tagged record format', () => {
   }
   const record = JSON.parse(serialize(tagged))
   expect(record).toMatchObject({
-    version: 2,
+    version: 1,
     operation: {
-      request: { amountOut: '~machine-fetch:bigint:100' },
+      request: { amountOut: '~machine-fetch:bigint:100', deadline: 2_000_000_000 },
       quote: {
+        expiresAt: 2_000_000_000,
         amountIn: '~machine-fetch:bigint:101',
         data: {
           amount: '~machine-fetch:bigint:-5',
@@ -502,19 +505,58 @@ test('reads and writes the versioned, tagged record format', () => {
 // biome-ignore lint/suspicious/noExplicitAny: tests reach into arbitrary record fields.
 type Json = Record<string, any>
 
-/** `operation` as machine-fetch 0.4 wrote it: format version 1, with times in Unix seconds. */
+/** `operation` as machine-fetch 0.4 wrote it: format 1, with times only in Unix seconds. */
 function version1(change: (record: Json) => void = () => {}): string {
   const record = JSON.parse(serialize(operation))
-  record.version = 1
-  const { deadlineAt, ...request } = record.operation.request
-  record.operation.request = { ...request, deadline: deadlineAt / 1_000 }
-  record.operation.quote.expiresAt /= 1_000
+  delete record.milliseconds
   change(record)
   return JSON.stringify(record)
 }
 
-test('a version 1 record reads with its times in milliseconds', () => {
+test('a record from 0.4 reads with its times in milliseconds', () => {
   expect(deserialize(version1(), operation.id)).toStrictEqual(operation)
+})
+
+/** `operation` with sub-second times, which format 1 holds only in `milliseconds`. */
+const precise: CrossChainOperation = {
+  ...operation,
+  request: { ...operation.request, deadlineAt: 2_000_000_000_001 },
+  quote: { ...operation.quote, expiresAt: 2_000_000_000_999 },
+}
+
+test('records keep exact milliseconds and round seconds safely for 0.4 readers', () => {
+  const record = JSON.parse(serialize(precise))
+  expect(record.operation.request.deadline).toBe(2_000_000_001)
+  expect(record.operation.request.deadlineAt).toBeUndefined()
+  expect(record.operation.quote.expiresAt).toBe(2_000_000_000)
+  expect(record.milliseconds).toStrictEqual({
+    deadlineAt: 2_000_000_000_001,
+    expiresAt: 2_000_000_000_999,
+  })
+  expect(deserialize(serialize(precise), operation.id)).toStrictEqual(precise)
+})
+
+test.each([
+  { name: 'an exact operation', value: operation },
+  { name: 'sub-second times', value: precise },
+  {
+    name: 'a completed operation with metadata',
+    value: { ...operation, reference: 'tx', completedAt: 5, metadata: { order: 1 } },
+  },
+])('0.4 reads a record with $name', ({ value }) => {
+  const read = deserializeVersion04(serialize(value), operation.id) as unknown as Json
+  expect(read.request.deadline).toBe(Math.ceil(value.request.deadlineAt / 1_000))
+  expect(read.quote.expiresAt).toBe(Math.floor(value.quote.expiresAt / 1_000))
+  expect(read.quote.amountIn).toBe(value.quote.amountIn)
+})
+
+test('a record 0.4 rewrote, dropping the milliseconds, reads in whole seconds', () => {
+  const rewritten = JSON.parse(serialize(precise))
+  delete rewritten.milliseconds
+  expect(deserialize(JSON.stringify(rewritten), operation.id)).toMatchObject({
+    request: { deadlineAt: 2_000_000_001_000 },
+    quote: { expiresAt: 2_000_000_000_000 },
+  })
 })
 
 test.each<{ name: string; change: (record: Json) => void }>([
@@ -525,7 +567,26 @@ test.each<{ name: string; change: (record: Json) => void }>([
   { name: 'a string expiry', change: (record) => (record.operation.quote.expiresAt = '1') },
   { name: 'an unsafe deadline', change: (record) => (record.operation.request.deadline = 2 ** 50) },
   { name: 'an unknown version', change: (record) => (record.version = 3) },
-])('a version 1 record with $name is invalid', ({ change }) => {
+  { name: 'non-object milliseconds', change: (record) => (record.milliseconds = 'exact') },
+  {
+    name: 'a string exact deadline',
+    change: (record) => (record.milliseconds = { deadlineAt: '1', expiresAt: 2_000_000_000_000 }),
+  },
+  {
+    name: 'a missing exact expiry',
+    change: (record) => (record.milliseconds = { deadlineAt: 2_000_000_000_000 }),
+  },
+  {
+    name: 'an exact deadline in another second',
+    change: (record) =>
+      (record.milliseconds = { deadlineAt: 2_000_000_001_000, expiresAt: 2_000_000_000_000 }),
+  },
+  {
+    name: 'an exact expiry in another second',
+    change: (record) =>
+      (record.milliseconds = { deadlineAt: 2_000_000_000_000, expiresAt: 1_999_999_999_999 }),
+  },
+])('a format 1 record with $name is invalid', ({ change }) => {
   expect(() => deserialize(version1(change), operation.id)).toThrow(invalidRecord)
 })
 

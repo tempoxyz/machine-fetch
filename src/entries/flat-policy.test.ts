@@ -37,6 +37,27 @@ describe('the removed nested policy option', () => {
     await expect(Payment.plan(requirement, legacy)).rejects.toStrictEqual(removed)
   })
 
+  test('the renamed deadlineSeconds is rejected instead of falling back to a default', async () => {
+    const renamed = new Errors.InvalidConfigurationError(
+      'deadlineSeconds was renamed deadlineMs; pass the duration in milliseconds',
+    )
+    const options = { deadlineSeconds: 20 } as Record<string, unknown>
+    expect(() => MppxFetch.create({ methods: [], ...options })).toThrow(renamed)
+    expect(() => MachineFetch.from(client, options)).toThrow(renamed)
+    expect(() => X402Fetch.from(new x402Client(), options)).toThrow(renamed)
+    expect(() => MppxFetch.extension(options)).toThrow(renamed)
+    await expect(Payment.plan(requirement, options)).rejects.toStrictEqual(renamed)
+  })
+
+  test("a custom funder's renamed defaultDeadlineSeconds is rejected", () => {
+    const funder = { name: 'custom', prepare: () => undefined, defaultDeadlineSeconds: 20 }
+    expect(() => MachineFetch.from(client, { funders: [funder] as never })).toThrow(
+      new Errors.InvalidConfigurationError(
+        'defaultDeadlineSeconds was renamed defaultDeadlineMs; pass the duration in milliseconds',
+      ),
+    )
+  })
+
   test('an explicit undefined policy key is rejected too', () => {
     expect(() =>
       MachineFetch.from(client, { policy: undefined } as Record<string, unknown>),

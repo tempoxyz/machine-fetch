@@ -12,6 +12,7 @@ import { immutableSnapshot } from '../core/immutable.js'
 import {
   addSlippage,
   assertDeadlineMs,
+  assertRenamed,
   resolvePolicy,
   withDefaultDeadline,
 } from '../core/policy.js'
@@ -209,6 +210,7 @@ export function crossChainFunder(options: CrossChainFunderOptions): CrossChainFu
     defaultDeadlineMs: settings.deadlineMs,
     async recover(operationId, recovery = {}) {
       assertOperationId(operationId)
+      assertRenamed(recovery, { deadlineSeconds: 'deadlineMs' })
       const { deadlineMs } = resolvePolicy({
         deadlineMs: recovery.deadlineMs ?? settings.deadlineMs,
       })
@@ -358,7 +360,7 @@ async function reconcile(
     pollIntervalMs: settings.pollIntervalMs,
   })
   const receipt = await confirm(settings, { ...bounds, operation, settlement })
-  await markComplete(settings, operation.id, settlement.reference)
+  await markComplete(settings, operation.id)
   return receipt
 }
 
@@ -377,16 +379,12 @@ async function statusOf(
 }
 
 /**
- * Records a confirmed, submitted operation as settled so the store can prune it. The funds are
- * already confirmed, so a store that fails to record it loses nothing: the operation stays
- * listed for `recover`, which confirms it again.
+ * Records a confirmed operation as settled so the store can prune it, including one recovered
+ * without a submission reference. The funds are already confirmed, so a store that fails to
+ * record it loses nothing: the operation stays listed for `recover`, which confirms it again.
  */
-async function markComplete(
-  settings: Settings,
-  operationId: string,
-  reference: string | undefined,
-): Promise<void> {
-  if (reference === undefined || !settings.store.complete) return
+async function markComplete(settings: Settings, operationId: string): Promise<void> {
+  if (!settings.store.complete) return
   try {
     await settings.store.complete(operationId)
   } catch {
@@ -486,7 +484,7 @@ async function acquire(settings: Settings, attempt: Attempt): Promise<PaymentPre
     signal,
     acceptDelivery: false,
   })
-  await markComplete(settings, operation.id, settlement.reference)
+  await markComplete(settings, operation.id)
   return Object.freeze({ funding })
 }
 
@@ -766,6 +764,7 @@ function settingsOf(options: CrossChainFunderOptions): Settings {
     throw new InvalidConfigurationError('A durable operation store is required')
   if (options.pollIntervalMs !== undefined && !isPositive(options.pollIntervalMs))
     throw new InvalidConfigurationError('pollIntervalMs must be positive')
+  assertRenamed(options, { deadlineSeconds: 'deadlineMs' })
   if (options.deadlineMs !== undefined) assertDeadlineMs(options.deadlineMs, 'deadlineMs')
   if (!Array.isArray(routes) || routes.length === 0)
     throw new InvalidConfigurationError('At least one trusted cross-chain route is required')
@@ -784,6 +783,7 @@ function settingsOf(options: CrossChainFunderOptions): Settings {
       throw new InvalidConfigurationError(
         `Cross-chain route ${route.name} must implement quote, submit, and status`,
       )
+    assertExecutionMode(route)
     names.add(route.name)
   }
   const reader = routes.find(
@@ -835,6 +835,23 @@ function accountSnapshot(account: EvmTokenAccount): EvmTokenAccount {
   if (!isTokenDecimals(account.decimals))
     throw new InvalidConfigurationError('Funding account decimals must be an integer from 0 to 255')
   return Object.freeze({ ...account })
+}
+
+/**
+ * Rejects an execution mode other than `'bounded'` and `'providerManaged'`. The removed
+ * `'provider-managed'` spelling would otherwise read as bounded and treat an estimate as a hard
+ * spending bound.
+ */
+function assertExecutionMode(route: Readonly<Record<string, unknown>>): void {
+  const mode = route.executionMode
+  if (mode === 'provider-managed')
+    throw new InvalidConfigurationError(
+      `Cross-chain route ${String(route.name)} executionMode 'provider-managed' was renamed 'providerManaged'`,
+    )
+  if (mode !== undefined && mode !== 'bounded' && mode !== 'providerManaged')
+    throw new InvalidConfigurationError(
+      `Cross-chain route ${String(route.name)} executionMode must be bounded or providerManaged`,
+    )
 }
 
 function routeSnapshot(route: CrossChainRoute): CrossChainRoute {

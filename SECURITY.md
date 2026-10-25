@@ -81,9 +81,10 @@ provider after ambiguous submission; reconcile the operation first.
   parity, beyond the provider fees they declare; an over-spend a bounded route reports is surfaced
   for reconciliation.
 - Relay orders must refund only to the sender and keep refunds open at least as long as the order;
-  with the default `submit`, the request ID is saved before signing, and a request with no deposit
-  settles as `refunded` after its order deadline. A custom `submit`'s reference is saved after it
-  returns.
+  with the default `submit` or the default `status`, the request ID is saved before signing and
+  names the submission, so the default status never polls Relay with a custody or other foreign
+  reference, and a request with no deposit settles as `refunded` after its order deadline. Only a
+  custom `submit` with a custom `status` has its own reference saved, after it returns.
 
 Access keys with cross-chain funding: set the Tempo source `from.owner` to the root account, and
 sign with a source client whose account is an access key for that root. Give the route a
@@ -151,8 +152,9 @@ Credential context crosses from funders into credential creation, so its type is
 time and adapters reject context they cannot use. x402 credentials are built entirely by the
 registered scheme and accept no funder context.
 
-A polyfilled `globalThis.fetch` pays without policy, so `MppxFetch.client` rejects one; create
-mppx clients with `polyfill: false`. A host that drives mppx itself must sign through
+A polyfilled `globalThis.fetch` pays without policy, so `MppxFetch.client` rejects one, and
+`X402Fetch` rejects an x402 transport that is an mppx payment wrapper; create mppx clients with
+`polyfill: false`. A host that drives mppx itself must sign through
 `MppxFetch.createCredential`, never from `onChallengeReceived` or another mppx event listener,
 whose errors mppx ignores.
 
@@ -197,4 +199,8 @@ establish that a transfer failed.
 
 Pruning deletes the claim that blocks a second funding under the same operation ID: after `prune`,
 a claim for a pruned ID succeeds again. Never reuse an operation ID, and prune only operations old
-enough that no retry or recovery for them can still arrive.
+enough that no retry or recovery for them can still arrive. `FileStore` publishes a prune marker
+before deleting anything, and every read and claim checks it, so a worker racing a prune never sees
+a submitted operation as unsubmitted or attaches a stale reference or release to a later claim.
+Workers on 0.4 do not check prune markers: prune a shared directory only once every worker runs
+this version.

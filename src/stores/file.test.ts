@@ -8,6 +8,7 @@ import { promisify } from 'node:util'
 import { afterEach, expect, test, vi } from 'vitest'
 import { storedOperation as operation } from '../../test/fixtures/store.js'
 import { InvalidConfigurationError, OperationStoreError } from '../core/errors.js'
+import type { CrossChainOperationStore } from '../interfaces/cross-chain.js'
 import { fileStore } from './file.js'
 import { encode, releasedReference, serialize } from './serialization.js'
 
@@ -21,6 +22,7 @@ vi.mock('node:fs/promises', async (original) => {
     ...actual,
     link: vi.fn(actual.link),
     open: vi.fn(actual.open),
+    readFile: vi.fn(actual.readFile),
     unlink: vi.fn(actual.unlink),
   }
 })
@@ -50,6 +52,7 @@ afterEach(() => {
   vi.mocked(fs.unlinkSync).mockReset().mockImplementation(actualUnlinkSync)
   vi.mocked(promises.link).mockReset().mockImplementation(actual.link)
   vi.mocked(promises.open).mockReset().mockImplementation(actual.open)
+  vi.mocked(promises.readFile).mockReset().mockImplementation(actual.readFile)
   vi.mocked(promises.unlink).mockReset().mockImplementation(actual.unlink)
   for (const path of directories.splice(0)) fs.rmSync(path, { recursive: true, force: true })
 })
@@ -461,19 +464,242 @@ test('an ID stops accepting claims at its generation limit', async () => {
   expect(await store.get(operation.id)).toBeUndefined()
 })
 
-test('a prune that cannot delete reports a store error and keeps the operation', async () => {
-  const store = fileStore({ directory: directory() })
+test('a prune interrupted while deleting hides the operation and the next prune finishes', async () => {
+  const path = directory()
+  const store = fileStore({ directory: path })
+  await store.claim(operation)
+  await store.release?.(operation.id)
   await store.claim(operation)
   await store.setReference(operation.id, 'tx')
   await store.complete?.(operation.id)
   const error = Object.assign(new Error('Permission denied'), { code: 'EACCES' })
-  vi.mocked(promises.unlink).mockRejectedValueOnce(error)
+  vi.mocked(promises.unlink).mockImplementation(async (file) => {
+    if (String(file).endsWith('.1.completed')) throw error
+    await actual.unlink(file)
+  })
   await expect(store.prune?.({ completedBefore: new Date(Date.now() + 1) })).rejects.toMatchObject({
     name: 'Errors.OperationStoreError',
     shortMessage: 'Operation store failed',
     cause: error,
   })
-  expect(await store.get(operation.id)).toMatchObject({ reference: 'tx' })
+  vi.mocked(promises.unlink).mockImplementation(actual.unlink)
+  // The marker came first, so the half-deleted generations are never read.
+  expect(await store.get(operation.id)).toBeUndefined()
+  expect(await store.list()).toStrictEqual({ operations: [], errors: [] })
+  expect(fs.readdirSync(path).filter((name) => name.endsWith('.json'))).toHaveLength(2)
+  expect(await store.prune?.({ completedBefore: new Date(Date.now() + 1) })).toEqual([])
+  expect(fs.readdirSync(path)).toEqual([`${digest}.pruned`])
+  // The next claim starts after the pruned generations.
+  expect(await store.claim(operation)).toBe(true)
+  expect(fs.existsSync(join(path, `${digest}.2.json`))).toBe(true)
+  expect(await store.get(operation.id)).toStrictEqual(operation)
+})
+
+/** The opaque file-name stem of `operation`. */
+const digest = createHash('sha256').update(operation.id).digest('hex')
+
+/** Publishes the marker a concurrent prune writes first, naming the generation reads start at. */
+function concurrentPrune(path: string, next: number, at = '') {
+  fs.writeFileSync(join(path, `${digest}${at}.pruned`), String(next), { flag: 'wx' })
+}
+
+test('a read that a prune overtakes reads again past it instead of a half-deleted generation', async () => {
+  const path = directory()
+  const store = fileStore({ directory: path })
+  await store.claim(operation)
+  await store.setReference(operation.id, 'tx')
+  await store.complete?.(operation.id)
+  const reference = join(path, `${digest}.reference`)
+  vi.mocked(promises.readFile).mockImplementation(async (file, options) => {
+    // A prune publishes its marker and deletes the reference while this read walks.
+    if (file === reference && !fs.existsSync(join(path, `${digest}.pruned`))) {
+      concurrentPrune(path, 1)
+      fs.unlinkSync(reference)
+    }
+    return actual.readFile(file, options)
+  })
+  expect(await store.get(operation.id)).toBeUndefined()
+})
+
+test('a claim that a prune overtakes claims again past the pruned generations', async () => {
+  const path = directory()
+  const store = fileStore({ directory: path })
+  await store.claim(operation)
+  await store.release?.(operation.id)
+  vi.mocked(promises.link).mockImplementationOnce(async (temporary, destination) => {
+    concurrentPrune(path, 3)
+    await actual.link(temporary, destination)
+  })
+  expect(await store.claim(operation)).toBe(true)
+  expect(fs.existsSync(join(path, `${digest}.3.json`))).toBe(true)
+  expect(await store.get(operation.id)).toStrictEqual(operation)
+  expect(await store.claim(operation)).toBe(false)
+})
+
+test.each<{ name: string; write: (store: CrossChainOperationStore) => Promise<void> }>([
+  {
+    name: 'a reference',
+    write: async (store) => {
+      await store.setReference(operation.id, 'tx')
+    },
+  },
+  {
+    name: 'a release',
+    write: async (store) => {
+      await store.release?.(operation.id)
+    },
+  },
+  {
+    name: 'a completion',
+    write: async (store) => {
+      await store.complete?.(operation.id)
+    },
+  },
+])('$name that a prune overtakes reports the operation unknown', async ({ write }) => {
+  const path = directory()
+  const store = fileStore({ directory: path })
+  await store.claim(operation)
+  vi.mocked(promises.link).mockImplementationOnce(async (temporary, destination) => {
+    concurrentPrune(path, 1)
+    await actual.link(temporary, destination)
+  })
+  await expect(write(store)).rejects.toStrictEqual(new OperationStoreError('Unknown operation'))
+  expect(await store.get(operation.id)).toBeUndefined()
+})
+
+test('a prune that loses its marker to a different one deletes nothing', async () => {
+  const path = directory()
+  const store = fileStore({ directory: path })
+  await store.claim(operation)
+  await store.setReference(operation.id, 'tx')
+  await store.complete?.(operation.id)
+  vi.mocked(promises.link).mockImplementationOnce(async (temporary, destination) => {
+    concurrentPrune(path, 7)
+    await actual.link(temporary, destination)
+  })
+  expect(await store.prune?.({ completedBefore: new Date(Date.now() + 1) })).toEqual([])
+  expect(fs.existsSync(join(path, `${digest}.json`))).toBe(true)
+})
+
+test.each(['soon', '0', ''])(
+  'a corrupt prune marker %j is reported, not read as absent',
+  async (marker) => {
+    const path = directory()
+    const store = fileStore({ directory: path })
+    await store.claim(operation)
+    fs.writeFileSync(join(path, `${digest}.pruned`), marker)
+    await expect(store.get(operation.id)).rejects.toStrictEqual(
+      new OperationStoreError('Invalid operation record'),
+    )
+    await expect(store.claim(operation)).rejects.toThrow(OperationStoreError)
+    expect((await store.list()).errors.map(({ key }) => key)).toEqual([`${digest}.json`])
+    expect(await store.prune?.({ completedBefore: new Date(Date.now() + 1) })).toEqual([])
+  },
+)
+
+test('an ID claimed again after a prune is listed through its marker', async () => {
+  const path = directory()
+  const store = fileStore({ directory: path })
+  await store.claim(operation)
+  await store.setReference(operation.id, 'tx')
+  await store.complete?.(operation.id)
+  expect(await store.prune?.({ completedBefore: new Date(Date.now() + 1) })).toEqual([operation.id])
+  expect(await store.claim(operation)).toBe(true)
+  await store.setReference(operation.id, 'second')
+  expect(await store.list()).toStrictEqual({
+    operations: [{ ...operation, reference: 'second' }],
+    errors: [],
+  })
+  // A second prune chains a second marker.
+  await store.complete?.(operation.id)
+  expect(await store.prune?.({ completedBefore: new Date(Date.now() + 1) })).toEqual([operation.id])
+  expect(fs.readFileSync(join(path, `${digest}.1.pruned`), 'utf8')).toBe('2')
+  expect(await store.get(operation.id)).toBeUndefined()
+  expect(await store.claim(operation)).toBe(true)
+  expect(fs.existsSync(join(path, `${digest}.2.json`))).toBe(true)
+})
+
+test('the generation limit counts only generations since the last prune', async () => {
+  const path = directory()
+  const store = fileStore({ directory: path })
+  concurrentPrune(path, 500)
+  for (let generation = 500; generation < 599; generation++) {
+    fs.writeFileSync(join(path, `${digest}.${generation}.json`), serialize(operation))
+    fs.writeFileSync(join(path, `${digest}.${generation}.reference`), releasedReference)
+  }
+  expect(await store.claim(operation)).toBe(true)
+  await store.release?.(operation.id)
+  await expect(store.claim(operation)).rejects.toStrictEqual(
+    new OperationStoreError('Operation ID has reached its generation limit'),
+  )
+})
+
+test.each<{ name: string; slot: string; expected: unknown }>([
+  { name: 'a reference', slot: 'tx', expected: { ...operation, reference: 'tx', completedAt: 1 } },
+  { name: 'a release', slot: releasedReference, expected: undefined },
+  {
+    name: 'another completion',
+    slot: '\u0000completed:9',
+    expected: { ...operation, completedAt: 9 },
+  },
+])(
+  'a completion that loses the reference slot to $name settles what won',
+  async ({ slot, expected }) => {
+    const path = directory()
+    const store = fileStore({ directory: path })
+    await store.claim(operation)
+    vi.spyOn(Date, 'now').mockReturnValue(1)
+    vi.mocked(promises.link).mockImplementationOnce(async (temporary, destination) => {
+      fs.writeFileSync(destination, slot, { mode: 0o600, flag: 'wx' })
+      await actual.link(temporary, destination)
+    })
+    const completion = store.complete?.(operation.id)
+    if (expected === undefined)
+      await expect(completion).rejects.toStrictEqual(new OperationStoreError('Unknown operation'))
+    else await completion
+    expect(await store.get(operation.id)).toStrictEqual(expected)
+  },
+)
+
+test.each<{
+  name: string
+  write: (store: CrossChainOperationStore) => Promise<void>
+  message: string
+}>([
+  {
+    name: 'A reference',
+    write: async (store) => {
+      await store.setReference(operation.id, 'tx')
+    },
+    message: 'Cannot attach a reference to a completed operation',
+  },
+  {
+    name: 'A release',
+    write: async (store) => {
+      await store.release?.(operation.id)
+    },
+    message: 'Cannot release a completed operation',
+  },
+])('$name that loses the slot to a completion is rejected', async ({ write, message }) => {
+  const path = directory()
+  const store = fileStore({ directory: path })
+  await store.claim(operation)
+  vi.mocked(promises.link).mockImplementationOnce(async (temporary, destination) => {
+    fs.writeFileSync(destination, '\u0000completed:4', { mode: 0o600, flag: 'wx' })
+    await actual.link(temporary, destination)
+  })
+  await expect(write(store)).rejects.toStrictEqual(new OperationStoreError(message))
+  expect(await store.get(operation.id)).toStrictEqual({ ...operation, completedAt: 4 })
+})
+
+test('a corrupt reference-less completion is reported', async () => {
+  const path = directory()
+  const store = fileStore({ directory: path })
+  await store.claim(operation)
+  fs.writeFileSync(join(path, `${digest}.reference`), '\u0000completed:soon')
+  await expect(store.get(operation.id)).rejects.toStrictEqual(
+    new OperationStoreError('Invalid operation record'),
+  )
 })
 
 test.each<{ name: string; live: boolean }>([

@@ -75,6 +75,15 @@ export function reconcile(error: Errors.ErrorType): string | undefined {
   return undefined
 }
 
+// A reused cross-chain operation ID escapes paid requests, so the aggregate union names it too.
+export function mismatchedOperation(error: Errors.ErrorType): string | undefined {
+  if (error.name === 'CrossChainFunder.OperationMismatchError') return error.operation.id
+  return undefined
+}
+
+// A LimitExceededError names the limit to change in its hint.
+export const repaid = new Policy.LimitExceededError('already paid', { hint: 'Set allowRepay.' })
+
 // A route refusal narrows to what funding needed; the type argument narrows the kind.
 export function refusal(error: unknown): bigint | undefined {
   const limit = Funder.cheapestRefusal(error, Funder.FundingLimitError)

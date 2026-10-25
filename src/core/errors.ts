@@ -1,3 +1,5 @@
+// Type-only, so the funder module that raises it is not loaded with every error.
+import type { OperationMismatchErrorType } from '../funders/cross-chain.js'
 import { version } from '../version.js'
 
 /** The generated API reference, which documents every error class under its own heading. */
@@ -154,16 +156,26 @@ export class InvalidPaymentError extends PaymentPolicyError {
   }
 }
 
-/** The payment exceeds `maxPayment`, or its asset has no `maxPayment` entry. */
+/**
+ * The payment exceeds `maxPayment` or a budget, its asset has no `maxPayment` entry, or its
+ * operation already paid. The `hint` names the limit to change.
+ */
 export class LimitExceededError extends PaymentPolicyError {
   /** The error's literal name, for narrowing without `instanceof`. */
   override readonly name = 'Policy.LimitExceededError' as const
 
-  constructor(shortMessage: string, options: ErrorOptions = {}) {
+  constructor(
+    shortMessage: string,
+    options: ErrorOptions &
+      Readonly<{
+        /** The next step, for a limit other than `maxPayment`. @default 'Raise `maxPayment`, or skip the request.' */
+        hint?: string | undefined
+      }> = {},
+  ) {
     super(shortMessage, {
       ...options,
       docsPath: docsPath('Policy.LimitExceededError'),
-      hint: 'Raise `maxPayment`, or skip the request.',
+      hint: options.hint ?? 'Raise `maxPayment`, or skip the request.',
     })
   }
 }
@@ -449,6 +461,7 @@ export type ErrorType =
   | SourceBalanceErrorType
   | FundingRecoveryErrorType
   | OperationStoreErrorType
+  | OperationMismatchErrorType
 
 /**
  * Any other error a call can reject with, such as a Fetch `TypeError` or an upstream protocol

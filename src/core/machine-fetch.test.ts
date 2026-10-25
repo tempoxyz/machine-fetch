@@ -135,7 +135,9 @@ describe('machineFetch', () => {
 
     await fetcher(url, { operationId: 'attempt-1' })
     await expect(fetcher(url, { operationId: 'attempt-1' })).rejects.toStrictEqual(
-      new LimitExceededError('Operation already prepared a payment; set allowRepay to pay again'),
+      new LimitExceededError('Operation already prepared a payment; set allowRepay to pay again', {
+        hint: 'Set `allowRepay` to pay again under this operation ID, or skip the request.',
+      }),
     )
     expect(raw).toHaveBeenCalledOnce()
   })

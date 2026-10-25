@@ -57,3 +57,11 @@ export function invalidPayment(message: string, cause?: unknown): PaymentPolicyE
 export function signingError(cause: unknown): Error {
   return cause instanceof Error ? cause : new Error('Payment signing failed')
 }
+
+/** mppx tags every payment-aware Fetch wrapper with this global symbol, across bundles. */
+const mppxFetchWrapper = Symbol.for('mppx.fetch.wrapper')
+
+/** Whether a Fetch function is an mppx payment wrapper, which pays without machine-fetch policy. */
+export function isMppxWrapper(fetch: unknown): boolean {
+  return typeof fetch === 'function' && Boolean((fetch as never)[mppxFetchWrapper])
+}

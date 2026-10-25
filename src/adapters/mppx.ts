@@ -25,6 +25,7 @@ import type {
 } from '../interfaces/payment.js'
 import {
   invalidPayment,
+  isMppxWrapper,
   parseAtomicAmount,
   parseNetwork,
   signingError,
@@ -189,14 +190,6 @@ export function fromMppx<
     ...options,
     rejectPolyfill: true,
   })
-}
-
-/** mppx tags every payment-aware Fetch wrapper with this global symbol, across bundles. */
-const mppxFetchWrapper = Symbol.for('mppx.fetch.wrapper')
-
-/** Whether a Fetch function is an mppx payment wrapper, which pays without machine-fetch policy. */
-function isMppxWrapper(fetch: unknown): boolean {
-  return typeof fetch === 'function' && Boolean((fetch as never)[mppxFetchWrapper])
 }
 
 /**
