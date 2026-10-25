@@ -13,7 +13,7 @@ import type { Transport } from 'viem';
 // @public
 const crossChain: (options: PrivyRouteOptions) => CrossChainRoute;
 
-// @public (undocumented)
+// @public
 namespace crossChain {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
 }
@@ -25,7 +25,7 @@ interface CrossChainRoute extends CrossChainRoute_2<EstimatedCrossChainQuote> {
 // @public
 const evm: (options: PrivyRouteOptions) => EvmRoute;
 
-// @public (undocumented)
+// @public
 namespace evm {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
 }
@@ -131,7 +131,5 @@ type PrivyWallet = Readonly<{
     id: string;
     address: Address;
 }>;
-
-// (No @packageDocumentation comment for this package)
 
 ```

@@ -2,7 +2,7 @@ import { InvalidPaymentError, type PaymentPolicyError } from '../core/errors.js'
 import { isEvmNetwork } from '../core/validate.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
 
-/** Fields shared by official and Mppx-translated x402 payment requirements. */
+/** Fields shared by official and mppx-translated x402 payment requirements. */
 type X402Selection = Readonly<{
   scheme: string
   network: string
@@ -32,7 +32,7 @@ export function x402PaymentRequirement(
 }
 
 /**
- * Parses a challenged amount in atomic units. Mppx and x402 schemas type amounts as strings; only
+ * Parses a challenged amount in atomic units. mppx and x402 schemas type amounts as strings; only
  * the canonical decimal spelling is accepted, so one amount cannot be written two ways.
  */
 export function parseAtomicAmount(value: unknown): bigint {
@@ -58,10 +58,10 @@ export function signingError(cause: unknown): Error {
   return cause instanceof Error ? cause : new Error('Payment signing failed')
 }
 
-/** Mppx tags every payment-aware Fetch wrapper with this global symbol, across bundles. */
+/** mppx tags every payment-aware Fetch wrapper with this global symbol, across bundles. */
 const mppxFetchWrapper = Symbol.for('mppx.fetch.wrapper')
 
-/** Whether a Fetch function is an Mppx payment wrapper, which pays without machine-fetch policy. */
+/** Whether a Fetch function is an mppx payment wrapper, which pays without machine-fetch policy. */
 export function isMppxWrapper(fetch: unknown): boolean {
   return typeof fetch === 'function' && Boolean((fetch as never)[mppxFetchWrapper])
 }

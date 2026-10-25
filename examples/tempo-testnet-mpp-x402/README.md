@@ -6,7 +6,7 @@ offers either:
 - 0.001 pathUSD through MPP on Tempo testnet (chain 42431), or
 - 0.001 USDC through x402 on Base Sepolia.
 
-The Mppx client is configured with only the `evm` method, so it selects the x402 offer. A trusted,
+The mppx client is configured with only the `evm` method, so it selects the x402 offer. A trusted,
 prefunded inventory relay accepts 0.001 pathUSD from the client on Tempo testnet and releases 0.001
 canonical USDC to the same client address on Base Sepolia. The client then signs the x402 payment,
 and the E2E check verifies that the server recipient received the USDC.

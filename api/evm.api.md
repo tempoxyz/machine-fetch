@@ -14,7 +14,7 @@ import type { Transport } from 'viem';
 // @public
 const amount: (options: amount.Options) => AssetAmount;
 
-// @public (undocumented)
+// @public
 namespace amount {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
     type Options = Readonly<{
@@ -27,7 +27,7 @@ namespace amount {
 // @public
 const create: (options: create.Options) => EvmFunder_2;
 
-// @public (undocumented)
+// @public
 namespace create {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
     type Options = EvmFunderOptions;
@@ -107,9 +107,7 @@ interface EvmRoute_2 {
         reference?: string | undefined;
     }> | undefined>;
     readonly executionMode?: 'bounded' | 'providerManaged' | undefined;
-    // (undocumented)
     readonly name: string;
-    // (undocumented)
     quote(request: EvmQuoteRequest): EvmQuote | undefined | Promise<EvmQuote | undefined>;
 }
 
@@ -135,7 +133,7 @@ type EvmTokenAccount = Readonly<{
 // @public
 const from: (route: EvmRoute_2) => EvmRoute_2;
 
-// @public (undocumented)
+// @public
 namespace from {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
 }
@@ -143,7 +141,7 @@ namespace from {
 // @public
 const tokenAccount: (options: tokenAccount.Options) => EvmTokenAccount;
 
-// @public (undocumented)
+// @public
 namespace tokenAccount {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
     type Options = Readonly<{
@@ -152,7 +150,5 @@ namespace tokenAccount {
         owner: Address;
     }>;
 }
-
-// (No @packageDocumentation comment for this package)
 
 ```

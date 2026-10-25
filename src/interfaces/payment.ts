@@ -25,7 +25,7 @@ export type PaymentRequirement = Readonly<{
   decimals?: number | undefined
   /**
    * Set when the payment client may itself spend assets other than `asset` to pay, in amounts it
-   * cannot bound before signing, such as Mppx's Tempo machine-token route. Every `maxFundingSpend`
+   * cannot bound before signing, such as mppx's Tempo machine-token route. Every `maxFundingSpend`
    * policy rejects such a payment, whichever funder matches; funders must preserve it.
    */
   unboundedFunding?: boolean | undefined
@@ -99,7 +99,7 @@ export type PaymentClient<context = never> = Readonly<{
   bind: (hooks: PaymentHooks<context>) => BoundPaymentClient
   /**
    * Funders the client supplies for payments it knows how to fund, tried after the configured
-   * ones. The Mppx client supplies Tempo auto-swap.
+   * ones. The mppx client supplies Tempo auto-swap.
    * @default []
    */
   funders?: readonly Funder<context>[] | undefined
@@ -223,7 +223,7 @@ export type MachineFetchOptions<context = never> = MachineFetchFromOptions<conte
     client: PaymentClient<context>
   }>
 
-/** Fetch's `RequestInit` plus the paid request's identity, as Mppx adds `context`. */
+/** Fetch's `RequestInit` plus the paid request's identity, as mppx adds `context`. */
 export type MachineFetchRequestInit = globalThis.RequestInit & {
   /**
    * Caller-chosen operation ID for this request's payment and funding work, never sent to the paid

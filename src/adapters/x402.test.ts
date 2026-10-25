@@ -487,7 +487,7 @@ describe('fromX402', () => {
         fromX402(new x402Client(), polyfill ? {} : { fetch: wrapper as typeof fetch }),
       ).toThrow(
         new InvalidConfigurationError(
-          'The x402 transport is an Mppx payment wrapper that bypasses machine-fetch policy; pass an unwrapped fetch, create the Mppx client with polyfill: false, or call Mppx.restore()',
+          'The x402 transport is an mppx payment wrapper that bypasses machine-fetch policy; pass an unwrapped fetch, create the mppx client with polyfill: false, or call Mppx.restore()',
         ),
       )
     } finally {

@@ -18,6 +18,7 @@ export type { CrossChainFunder, EnsureBalanceOptions } from '../interfaces/cross
  */
 export const create: (options: create.Options) => CrossChainFunder = crossChainFunder
 
+/** Types attached to {@link create}. */
 export declare namespace create {
   /** Options for {@link create}. */
   type Options = CrossChainFunderOptions

@@ -37,12 +37,6 @@ const temporaryFile = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\
  */
 const maxGenerations = 100
 
-/**
- * Prefix of the value a reference file holds when recovery completed a submission that saved no
- * reference; the completion time follows. Like {@link releasedReference}, it starts with NUL.
- */
-const completedPrefix = '\u0000completed:'
-
 /** A stored Unix-millisecond time. */
 const storedTime = /^\d{1,15}$/
 
@@ -66,17 +60,25 @@ type Snapshot = Readonly<{
   generation: number | undefined
   record: string | undefined
   reference: string | undefined
+  /** A completion time, or the release marker once a release settled against completion. */
   completed: string | undefined
 }>
 
 /**
  * Creates a persistent store in a private directory on a local POSIX filesystem supporting hard links.
  *
- * Each ID holds numbered generations of immutable files. A generation's single reference file holds
- * either its submission reference, a release marker, or the completion of a submission recovered
- * without a reference, so publishing one excludes the others. Releasing lets the next claim create
- * a new generation. A settled generation's completion file holds the time `complete` first
- * recorded.
+ * Each ID holds numbered generations of immutable files, each published only if absent, so the
+ * first value wins. A generation's reference file holds either its submission reference or a
+ * release marker, so a reference and a release exclude each other. Its completion file holds
+ * either the time `complete` first recorded or, once a release settles, the release marker, so a
+ * completion and a release exclude each other too: a release publishes its marker in the
+ * reference file and then in the completion file, and fails if a completion time is there first;
+ * a completion that finds the release marker there reports the operation unknown. A read that
+ * finds a released reference file without a completion file, left by a 0.4 worker's release or an
+ * interrupted one, finishes the release the same way, so a generation reads as released only once
+ * no completion can follow, and a claim creates the next generation only then. A reference that
+ * races a completion of an operation without one may still attach; the operation reads as
+ * completed with that reference, which it is either way.
  *
  * `prune` first publishes a marker naming the generation after the pruned one, then deletes the
  * pruned generations' files. Reads start past every marker, so a pruned ID reads as absent at
@@ -86,11 +88,13 @@ type Snapshot = Readonly<{
  * racing a prune either lands before the marker, where prune sees it, or reports the operation
  * unknown or claims anew. Markers stay, a few bytes per pruned ID.
  *
- * Generation 0 uses the original `<hash>.json` and `<hash>.reference` names and records stay in
- * the format 0.4 reads, so workers on 0.4 and on this version can share a directory during a
- * rolling upgrade or a rollback and contend for the same claims. Workers on 0.4 do not know prune
- * markers or reference-less completions: call `prune` only once every worker sharing the
- * directory runs this version.
+ * Generation 0 uses the original `<hash>.json` and `<hash>.reference` names, records stay in the
+ * format 0.4 reads, and reference files only ever hold what 0.4 writes, so workers on 0.4 and on
+ * this version can share a directory during a rolling upgrade or a rollback and contend for the
+ * same claims. Workers on 0.4 ignore completion files, so like before this version they may
+ * release, or attach a reference to, an operation completed without one; this version then still
+ * reads it as completed. They do not know prune markers either: call `prune` only once every worker
+ * sharing the directory runs this version.
  *
  * The directory must be owned by the current user and not writable by group or others, since
  * anyone who can write it can forge or erase claims. A claim creates at most 100 generations per
@@ -115,6 +119,14 @@ export function fileStore(options: FileStoreOptions): CrossChainOperationStore {
     generation: number,
     suffix: 'json' | 'reference' | 'completed' | 'pruned',
   ) => join(root, `${digest}${generation ? `.${generation}` : ''}.${suffix}`)
+  /**
+   * Publishes a generation's completion file, a time or the release marker; returns the value that
+   * won when another came first.
+   */
+  const settleCompletion = async (digest: string, generation: number, value: string) => {
+    const file = path(digest, generation, 'completed')
+    return (await publish(root, file, value)) ? value : await read(file)
+  }
   /** Whether a prune published a marker at `start` since a read began there. */
   const moved = async (digest: string, start: number) =>
     (await read(path(digest, start, 'pruned'))) !== undefined
@@ -144,8 +156,12 @@ export function fileStore(options: FileStoreOptions): CrossChainOperationStore {
       }
       const reference =
         generation === undefined ? undefined : await read(path(digest, generation, 'reference'))
-      const completed =
+      let completed =
         generation === undefined ? undefined : await read(path(digest, generation, 'completed'))
+      // Finishes a release that 0.4 or an interrupted worker left, so no completion can follow it.
+      // A prune deleting this generation can make it land among pruned files, never read again.
+      if (generation !== undefined && reference === releasedReference && completed === undefined)
+        completed = await settleCompletion(digest, generation, releasedReference)
       // Markers are never removed, so no marker now means no deletion overlapped these reads.
       if (await moved(digest, start)) continue
       return { start, generation, record, reference, completed }
@@ -155,31 +171,25 @@ export function fileStore(options: FileStoreOptions): CrossChainOperationStore {
   const live = async (digest: string, id?: string) => {
     const current = await latest(digest)
     const { start, generation, record, reference, completed } = current
-    if (generation === undefined || record === undefined || reference === releasedReference)
+    if (generation === undefined || record === undefined) return undefined
+    if (completed === releasedReference) {
+      // Only a release that won the reference file settles in the completion file.
+      if (reference !== releasedReference) throw new OperationStoreError('Invalid operation record')
       return undefined
+    }
     const recorded = id ?? recordId(record)
     // Never report a record under the wrong identity.
     if (hash(recorded) !== digest) throw new OperationStoreError('Invalid operation record')
     const operation = deserialize(record, recorded)
-    if (reference?.startsWith(completedPrefix)) {
-      const time = reference.slice(completedPrefix.length)
-      if (!storedTime.test(time)) throw new OperationStoreError('Invalid operation record')
-      return { start, generation, operation: { ...operation, completedAt: Number(time) } }
-    }
-    if (reference === undefined) return { start, generation, operation }
-    // Persisted references are validated like new ones, so corrupt recovery state fails closed.
-    checkReference(operation, reference)
     if (completed !== undefined && !storedTime.test(completed))
       throw new OperationStoreError('Invalid operation record')
-    return {
-      start,
-      generation,
-      operation: {
-        ...operation,
-        reference,
-        ...(completed === undefined ? {} : { completedAt: Number(completed) }),
-      },
-    }
+    const settled = completed === undefined ? {} : { completedAt: Number(completed) }
+    // A release that lost to a completion leaves its marker; the operation settled without a reference.
+    if (reference === undefined || (completed !== undefined && reference === releasedReference))
+      return { start, generation, operation: { ...operation, ...settled } }
+    // Persisted references are validated like new ones, so corrupt recovery state fails closed.
+    checkReference(operation, reference)
+    return { start, generation, operation: { ...operation, reference, ...settled } }
   }
   /** The live generation of a known ID, or Unknown operation. */
   const known = async (id: string) => {
@@ -229,16 +239,10 @@ export function fileStore(options: FileStoreOptions): CrossChainOperationStore {
     const { start, generation, operation } = await known(id)
     checkComplete(operation)
     if (operation.completedAt !== undefined) return
-    const now = String(Date.now())
-    if (operation.reference === undefined) {
-      // In the reference slot, so a late reference or release cannot follow a completion.
-      const value = completedPrefix + now
-      // Another worker filled the slot first: complete what it left, or report it released.
-      if ((await settle(id, generation, value)) !== value) return complete(id)
-    } else {
-      // The first completion wins; a concurrent one recorded nearly the same time.
-      await publish(root, path(hash(id), generation, 'completed'), now)
-    }
+    // The first completion wins, as a concurrent one recorded nearly the same time, unless a
+    // release settled there first.
+    const winner = await settleCompletion(hash(id), generation, String(Date.now()))
+    if (winner === releasedReference) throw new OperationStoreError('Unknown operation')
     await unpruned(id, start)
   }
   return guardStore({
@@ -264,7 +268,8 @@ export function fileStore(options: FileStoreOptions): CrossChainOperationStore {
         const digest = hash(id)
         for (;;) {
           const current = await latest(digest)
-          if (current.generation !== undefined && current.reference !== releasedReference)
+          // A release counts once it settled against completion, which every read finishes.
+          if (current.generation !== undefined && current.completed !== releasedReference)
             return false
           const generation =
             current.generation === undefined ? current.start : current.generation + 1
@@ -282,19 +287,17 @@ export function fileStore(options: FileStoreOptions): CrossChainOperationStore {
       checkReference(operation, reference)
       const winner = await settle(id, generation, reference)
       if (winner === releasedReference) throw new OperationStoreError('Unknown operation')
-      if (winner?.startsWith(completedPrefix))
-        throw new OperationStoreError('Cannot attach a reference to a completed operation')
       if (winner !== reference) throw new OperationStoreError('Conflicting operation reference')
       await unpruned(id, start)
     },
     async release(id) {
       const { start, generation, operation } = await known(id)
       checkRelease(operation)
-      const winner = await settle(id, generation, releasedReference)
-      if (winner?.startsWith(completedPrefix))
-        throw new OperationStoreError('Cannot release a completed operation')
-      if (winner !== releasedReference)
+      if ((await settle(id, generation, releasedReference)) !== releasedReference)
         throw new OperationStoreError('Cannot release a submitted operation')
+      // A completion that published its time first wins; the operation stays settled.
+      if ((await settleCompletion(hash(id), generation, releasedReference)) !== releasedReference)
+        throw new OperationStoreError('Cannot release a completed operation')
       await unpruned(id, start)
     },
     complete,

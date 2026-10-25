@@ -81,9 +81,21 @@ new export.
   equivalent inline (`// Stryker disable next-line <Mutator>: <reason>`) only when no test can
   observe it.
 - Public API changes must update the reports in `api/` with `pnpm api:update`; CI fails when the built
-  declarations drift from them. Compile-time contracts live in `test/types/`.
-- `pnpm check:package` installs the packed tarball into a consumer project and type-checks every
-  entry point and `test/types/` with TypeScript 5.0, 5.9, 6.0, and 7 under `NodeNext` and `Bundler`
-  resolution, after linting the package with publint and attw. Run it after `pnpm build`.
+  declarations drift from them, or when a public signature references a type no entry point exports
+  by name (`ae-forgotten-export`): export that type from its module. Compile-time contracts live in
+  `test/types/`.
+- `pnpm check:package` lints the packed tarball with publint and attw, then installs it with the real
+  peers from npm, the range floors and the newest in-range releases (`--peers lowest|highest` picks
+  one), in clean projects outside the repository. Each audits its peers (`pnpm audit --prod`; high and
+  critical advisories fail unless accepted in the script with a reason) and type-checks every entry
+  point and `test/types/` with TypeScript 5.0, 5.9, 6.0, and 7 under `NodeNext` and `Bundler`
+  resolution, emitting declarations so a public type a consumer cannot name fails (TS2742). A project
+  without `mppx` must then type-check and import every other entry point. It needs the npm registry;
+  run it after `pnpm build`.
+- `pnpm check:size` bundles each entry point and fails past its gzipped budget or when an entry other
+  than `machine-fetch/mppx` pulls in Mppx. `pnpm test:workerd` loads every entry point in workerd.
+- CI also builds, type-checks, and tests against the lowest supported peers (the floors of the peer
+  ranges) and the newest in-range peers, and the weekly workflow fails when a peer's newest release
+  falls outside its range.
 - Run `pnpm check`, `pnpm test`, `pnpm build`, and `pnpm audit` before release.
 - All commits must be signed and use Conventional Commits.

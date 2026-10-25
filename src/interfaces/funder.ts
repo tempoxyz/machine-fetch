@@ -149,7 +149,7 @@ export type Funder<context = never> = Readonly<{
 
 /**
  * A selected payment after metadata resolution and policy validation. Only plans returned by
- * `planPayment` can be funded; copies and hand-built plans are rejected.
+ * `Payment.plan` can be funded; copies and hand-built plans are rejected.
  */
 export type PaymentPlan<context = never> = Readonly<{
   requirement: PaymentRequirement

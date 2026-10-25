@@ -1,0 +1,63 @@
+name: Bug report
+description: Report a bug in machine-fetch.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Never paste private keys, credentials, authorization headers, or signed payment credentials.
+
+        Report vulnerabilities privately as [SECURITY.md](https://github.com/tempoxyz/machine-fetch/blob/main/SECURITY.md) describes, not here.
+
+  - type: checkboxes
+    attributes:
+      label: Check existing issues
+      options:
+        - label: I checked there isn't [already an issue](https://github.com/tempoxyz/machine-fetch/issues) for this bug.
+          required: true
+
+  - type: textarea
+    attributes:
+      label: Describe the bug
+      description: What you did, what you expected, and what happened instead. Include the error's name, shortMessage, and operationId when there is one.
+      placeholder: I called… I expected… Instead…
+    validations:
+      required: true
+
+  - type: textarea
+    attributes:
+      label: Steps to reproduce
+      description: A minimal reproduction, as code or a link to a repository.
+    validations:
+      required: false
+
+  - type: dropdown
+    attributes:
+      label: Entry point
+      multiple: true
+      options:
+        - machine-fetch
+        - machine-fetch/mppx
+        - machine-fetch/x402
+        - machine-fetch/evm
+        - machine-fetch/cross-chain
+        - machine-fetch/relay
+        - machine-fetch/stargate
+        - machine-fetch/privy
+        - machine-fetch/stores/*
+    validations:
+      required: false
+
+  - type: input
+    attributes:
+      label: machine-fetch version
+      placeholder: x.y.z (not latest)
+    validations:
+      required: true
+
+  - type: textarea
+    attributes:
+      label: Environment
+      description: Versions of mppx, viem, and @x402/* if used, your runtime (Node.js, Bun, Cloudflare Workers, browser), and the chain or network.
+    validations:
+      required: false

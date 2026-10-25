@@ -36,6 +36,9 @@ jobs:
       - name: Audit and check
         run: pnpm run "/^(audit|check)$/"
 
+      - name: Check bundle sizes and the Workers runtime
+        run: pnpm run "/^(check:size|test:workerd)$/"
+
   package-and-tests:
     name: Build package and run tests
     permissions:
@@ -66,12 +69,17 @@ jobs:
         run: pnpm check:docs
 
   packed-package:
-    name: Packed package types
+    name: Packed package types (${{ matrix.peers }} peers)
     permissions:
       contents: read
       id-token: write
+    # Each peer set installs the tarball with the real peers from npm, audits them, and runs eight
+    # full type checks, about three minutes on a runner.
+    strategy:
+      fail-fast: false
+      matrix:
+        peers: [lowest, highest]
     runs-on: ubuntu-latest
-    # Eight full type checks of the tarball and its peers take about three minutes on a runner.
     timeout-minutes: 10
     steps:
       - name: Secure runner
@@ -83,7 +91,9 @@ jobs:
       - name: Install dependencies
         uses: ./.github/actions/install-dependencies # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
       - name: Build and check packed package
-        run: pnpm build && pnpm check:package
+        env:
+          PEERS: ${{ matrix.peers }}
+        run: pnpm build && pnpm check:package --peers "$PEERS"
 
   latest-peers:
     name: Latest in-range peers (${{ matrix.part }})
@@ -110,9 +120,8 @@ jobs:
           persist-credentials: false
       - name: Install dependencies
         uses: ./.github/actions/install-dependencies # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
-      # The locked peers are the range floors. `pnpm add` saves the peer ranges but keeps locked
-      # versions that satisfy them, so `pnpm update` then resolves the newest versions the ranges
-      # and the minimum release age allow.
+      # `pnpm add` saves the peer ranges but keeps locked versions that satisfy them, so `pnpm update`
+      # then resolves the newest versions the ranges and the minimum release age allow.
       - name: Install newest in-range peers
         shell: bash
         run: |
@@ -122,6 +131,48 @@ jobs:
         env:
           SCRIPTS: ${{ matrix.scripts }}
         run: pnpm run "$SCRIPTS"
+
+  lowest-peers:
+    name: Lowest supported peers (${{ matrix.part }})
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [types and build, tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Secure runner
+        uses: tempoxyz/gh-actions/actions/secure-runner@35019557465e3c38ee3468be171771fd73577584 # 2026-10-20T06-22-38Z-35019557
+      - name: Clone repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        uses: ./.github/actions/install-dependencies # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+      # Each peer range is `>=floor <ceiling`; the floors are the oldest releases consumers may use.
+      # @x402/evm is a dev dependency released in lockstep with @x402/core, so it moves with it.
+      - name: Install lowest supported peers
+        shell: bash
+        run: |
+          node -e '
+          const { peerDependencies } = require("./package.json")
+          for (const [name, range] of Object.entries(peerDependencies)) {
+            const floor = /^>=(\d+\.\d+\.\d+)\s/.exec(range)?.[1]
+            if (!floor) throw Error(name + " peer range " + range + " has no floor")
+            process.stdout.write(name + "@" + floor + "\0")
+            if (name === "@x402/core") process.stdout.write("@x402/evm@" + floor + "\0")
+          }' | xargs -0 pnpm add -D --ignore-scripts
+          pnpm list --depth 0 mppx viem @x402/core @x402/fetch @x402/evm
+      - name: Check types and build
+        if: matrix.part == 'types and build'
+        run: pnpm run "/^(build|check:examples|check:tests|check:types)$/"
+      # Coverage is enforced with the locked peers; a suite the lowest peers skip would lower it.
+      - name: Test
+        if: matrix.part == 'tests'
+        run: pnpm exec vitest run
 
   local-e2e:
     name: Local swap and payment E2E

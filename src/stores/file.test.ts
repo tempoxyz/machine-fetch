@@ -7,6 +7,10 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, expect, test, vi } from 'vitest'
 import { storedOperation as operation } from '../../test/fixtures/store.js'
+import {
+  deserialize as deserializeVersion04,
+  fileStore as fileStoreVersion04,
+} from '../../test/fixtures/store-v0-4.js'
 import { InvalidConfigurationError, OperationStoreError } from '../core/errors.js'
 import type { CrossChainOperationStore } from '../interfaces/cross-chain.js'
 import { fileStore } from './file.js'
@@ -634,24 +638,37 @@ test('the generation limit counts only generations since the last prune', async 
   )
 })
 
-test.each<{ name: string; slot: string; expected: unknown }>([
-  { name: 'a reference', slot: 'tx', expected: { ...operation, reference: 'tx', completedAt: 1 } },
-  { name: 'a release', slot: releasedReference, expected: undefined },
+/** Publishes `value` at `destination` first, as a racing worker would, then lets the write continue. */
+function raceTo(suffix: string, value: string, before?: () => void) {
+  vi.mocked(promises.link).mockImplementation(async (temporary, destination) => {
+    if (String(destination).endsWith(suffix) && !fs.existsSync(destination)) {
+      before?.()
+      fs.writeFileSync(destination, value, { mode: 0o600, flag: 'wx' })
+    }
+    await actual.link(temporary, destination)
+  })
+}
+
+test.each<{ name: string; reference?: string; slot: string; expected: unknown }>([
+  { name: 'another completion', slot: '9', expected: { ...operation, completedAt: 9 } },
   {
-    name: 'another completion',
-    slot: '\u0000completed:9',
-    expected: { ...operation, completedAt: 9 },
+    name: 'another completion of a submitted operation',
+    reference: 'tx',
+    slot: '9',
+    expected: { ...operation, reference: 'tx', completedAt: 9 },
   },
+  { name: 'a release', slot: releasedReference, expected: undefined },
 ])(
-  'a completion that loses the reference slot to $name settles what won',
-  async ({ slot, expected }) => {
+  'a completion that loses the completion file to $name settles what won',
+  async ({ reference, slot, expected }) => {
     const path = directory()
     const store = fileStore({ directory: path })
     await store.claim(operation)
+    if (reference) await store.setReference(operation.id, reference)
     vi.spyOn(Date, 'now').mockReturnValue(1)
-    vi.mocked(promises.link).mockImplementationOnce(async (temporary, destination) => {
-      fs.writeFileSync(destination, slot, { mode: 0o600, flag: 'wx' })
-      await actual.link(temporary, destination)
+    raceTo('.completed', slot, () => {
+      if (slot === releasedReference)
+        fs.writeFileSync(join(path, `${digest}.reference`), releasedReference)
     })
     const completion = store.complete?.(operation.id)
     if (expected === undefined)
@@ -661,45 +678,117 @@ test.each<{ name: string; slot: string; expected: unknown }>([
   },
 )
 
-test.each<{
-  name: string
-  write: (store: CrossChainOperationStore) => Promise<void>
-  message: string
-}>([
-  {
-    name: 'A reference',
-    write: async (store) => {
-      await store.setReference(operation.id, 'tx')
-    },
-    message: 'Cannot attach a reference to a completed operation',
-  },
-  {
-    name: 'A release',
-    write: async (store) => {
-      await store.release?.(operation.id)
-    },
-    message: 'Cannot release a completed operation',
-  },
-])('$name that loses the slot to a completion is rejected', async ({ write, message }) => {
+test('a release that loses the completion file to a completion is rejected and stays settled', async () => {
   const path = directory()
   const store = fileStore({ directory: path })
   await store.claim(operation)
-  vi.mocked(promises.link).mockImplementationOnce(async (temporary, destination) => {
-    fs.writeFileSync(destination, '\u0000completed:4', { mode: 0o600, flag: 'wx' })
-    await actual.link(temporary, destination)
-  })
-  await expect(write(store)).rejects.toStrictEqual(new OperationStoreError(message))
+  raceTo('.completed', '4')
+  await expect(store.release?.(operation.id)).rejects.toStrictEqual(
+    new OperationStoreError('Cannot release a completed operation'),
+  )
+  expect(fs.readFileSync(join(path, `${digest}.reference`), 'utf8')).toBe(releasedReference)
   expect(await store.get(operation.id)).toStrictEqual({ ...operation, completedAt: 4 })
+  expect(await store.claim(operation)).toBe(false)
+  await expect(store.complete?.(operation.id)).resolves.toBeUndefined()
+  await expect(store.setReference(operation.id, 'tx')).rejects.toStrictEqual(
+    new OperationStoreError('Cannot attach a reference to a completed operation'),
+  )
 })
 
-test('a corrupt reference-less completion is reported', async () => {
+test('a reference that races a completion attaches to the completed operation', async () => {
   const path = directory()
   const store = fileStore({ directory: path })
   await store.claim(operation)
-  fs.writeFileSync(join(path, `${digest}.reference`), '\u0000completed:soon')
+  raceTo('.reference', 'tx', () => fs.writeFileSync(join(path, `${digest}.completed`), '4'))
+  await expect(store.setReference(operation.id, 'tx')).resolves.toBeUndefined()
+  expect(await store.get(operation.id)).toStrictEqual({
+    ...operation,
+    reference: 'tx',
+    completedAt: 4,
+  })
+})
+
+test('a read finishes a release that left no completion file, so no completion follows it', async () => {
+  const path = directory()
+  const store = fileStore({ directory: path })
+  await store.claim(operation)
+  // As a 0.4 worker, or one interrupted between the two files, leaves it.
+  fs.writeFileSync(join(path, `${digest}.reference`), releasedReference)
+  expect(await store.get(operation.id)).toBeUndefined()
+  expect(fs.readFileSync(join(path, `${digest}.completed`), 'utf8')).toBe(releasedReference)
+  await expect(store.complete?.(operation.id)).rejects.toStrictEqual(
+    new OperationStoreError('Unknown operation'),
+  )
+  expect(await store.claim(operation)).toBe(true)
+  expect(await store.get(operation.id)).toStrictEqual(operation)
+})
+
+test('a release finishes a release of the same operation interrupted before its completion file', async () => {
+  const path = directory()
+  const store = fileStore({ directory: path })
+  await store.claim(operation)
+  raceTo('.completed', releasedReference)
+  await store.release?.(operation.id)
+  expect(await store.get(operation.id)).toBeUndefined()
+})
+
+test.each<{ name: string; reference?: string; completed: string }>([
+  { name: 'a time that is not a number', reference: 'tx', completed: 'soon' },
+  { name: 'a release marker without a released reference', completed: releasedReference },
+  { name: 'a release marker beside a reference', reference: 'tx', completed: releasedReference },
+])('a completion file with $name is reported', async ({ reference, completed }) => {
+  const path = directory()
+  const store = fileStore({ directory: path })
+  await store.claim(operation)
+  if (reference) fs.writeFileSync(join(path, `${digest}.reference`), reference)
+  fs.writeFileSync(join(path, `${digest}.completed`), completed)
   await expect(store.get(operation.id)).rejects.toStrictEqual(
     new OperationStoreError('Invalid operation record'),
   )
+})
+
+/** `operation` under another ID. */
+function withId(id: string): typeof operation {
+  return { ...operation, id, request: { ...operation.request, operationId: id } }
+}
+
+test('a directory this version writes stays readable and writable by 0.4 workers', async () => {
+  const path = directory()
+  const store = fileStore({ directory: path })
+  const old = fileStoreVersion04(path)
+  const other = withId(`${operation.id}-other`)
+  const third = withId(`${operation.id}-third`)
+  await store.claim(operation)
+  // Recovery completes a submission that saved no reference.
+  await store.complete?.(operation.id)
+  await store.claim(other)
+  await store.setReference(other.id, 'tx')
+  await store.complete?.(other.id)
+  await store.claim(third)
+  await store.release?.(third.id)
+  const listed = await old.list()
+  expect(listed.map(({ id, reference }) => ({ id, reference }))).toEqual(
+    expect.arrayContaining([
+      { id: operation.id, reference: undefined },
+      { id: other.id, reference: 'tx' },
+    ]),
+  )
+  expect(listed).toHaveLength(2)
+  expect(await old.get(operation.id)).toMatchObject({ id: operation.id })
+  expect(await old.get(third.id)).toBeUndefined()
+  expect(await old.claim(operation)).toBe(false)
+  // 0.4 ignores completions, as before; this version still reads the operation as completed.
+  await old.release(operation.id)
+  expect(await store.get(operation.id)).toStrictEqual({
+    ...operation,
+    completedAt: expect.any(Number),
+  })
+  expect(await store.claim(operation)).toBe(false)
+  // A 0.4 claim after this version's release starts the next generation, which both read.
+  const claimed = deserializeVersion04(serialize(third), third.id)
+  expect(await old.claim(claimed)).toBe(true)
+  expect(await store.get(third.id)).toStrictEqual(third)
+  expect(await old.get(third.id)).toStrictEqual(claimed)
 })
 
 test.each<{ name: string; live: boolean }>([

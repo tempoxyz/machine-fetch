@@ -21,6 +21,4 @@ export { MemoryStore }
 interface MemoryStore_2 extends CrossChainOperationStore {
 }
 
-// (No @packageDocumentation comment for this package)
-
 ```

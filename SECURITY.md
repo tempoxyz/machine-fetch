@@ -2,7 +2,12 @@
 
 ## Reporting
 
-Report vulnerabilities privately through GitHub Security Advisories. Do not open a public issue.
+If you believe you've found a security vulnerability, do not report it in a GitHub issue, pull
+request, or discussion. Email [security@tempo.xyz](mailto:security@tempo.xyz) instead. We acknowledge
+reports within 5 days and follow up in more detail within 10 days.
+
+machine-fetch is pre-1.0 and has not been audited, and it has no active bug bounty. Include the
+affected version, entry point, and a reproduction, but never a live private key or credential.
 
 ## Trust model
 
@@ -18,7 +23,7 @@ funder's is rejected too. A custom funder must list only fields it took from tru
 configuration, never from the challenge; a bare requirement vouches for nothing. Policy bounds one
 charge, so sessions, subscriptions, and other intents are rejected.
 
-Without `allowRepay`, a wrapper signs at most one payment per operation ID, and Mppx clients make
+Without `allowRepay`, a wrapper signs at most one payment per operation ID, and mppx clients make
 one paid attempt per request. An ID whose credential was never produced, because signing failed or
 was cancelled, may pay again; one that produced a credential may not. `operationId` is never sent
 to the paid server: funding is idempotent under it, but payment idempotency needs server support.
@@ -53,11 +58,11 @@ queued payment cannot buy the same shortfall twice. Nothing reserves a balance b
 and payment, so concurrent payments from one account can count the same balance.
 
 The built-in Tempo funder vouches only for its configured tokens, and only on charges. Every
-auto-swap input it offers has the requested token's decimals, so Mppx's cap keeps each swap's input
+auto-swap input it offers has the requested token's decimals, so mppx's cap keeps each swap's input
 within the missing amount plus `maxSlippageBps` at parity, whatever the DEX quotes. Tempo auto-swap
 enforces `maxFundingSpend`: it offers an input only when that input's ceiling covers parity plus
-slippage, and passes that bound to Mppx as `maxAmountIn`, which caps the DEX approve and pull
-whatever the quote. Mppx only swaps from the inputs machine-fetch lists (`fallback: false`). Mppx's
+slippage, and passes that bound to mppx as `maxAmountIn`, which caps the DEX approve and pull
+whatever the quote. mppx only swaps from the inputs machine-fetch lists (`fallback: false`). mppx's
 machine-token route is still marked `unboundedFunding` and is rejected under any ceiling.
 
 Cross-chain funders contact and execute only routes supplied by the application. Named adapters
@@ -119,7 +124,7 @@ evidence in place of the destination balance.
 Funding caps are per-operation, asset-denominated maximum debits, including all gas and approval
 costs. A route must validate those maxima against the transactions it signs; an estimate is not
 a bound. Missing accounting fails closed when caps are enabled. A payment client that can fund a
-payment itself with debits it cannot bound, such as Mppx's Tempo machine-token route and its fee
+payment itself with debits it cannot bound, such as mppx's Tempo machine-token route and its fee
 token, marks the requirement `unboundedFunding`; any funding cap then rejects it before signing,
 whichever funder matches. Payment price limits do not cap
 bridge fees. `Funder.quote` is read-only, and `Payment.quote` re-checks every quote against
@@ -148,10 +153,10 @@ time and adapters reject context they cannot use. x402 credentials are built ent
 registered scheme and accept no funder context.
 
 A polyfilled `globalThis.fetch` pays without policy, so `MppxFetch.client` rejects one, and
-`X402Fetch` rejects an x402 transport that is an Mppx payment wrapper; create Mppx clients with
-`polyfill: false`. A host that drives Mppx itself must sign through
-`MppxFetch.createCredential`, never from `onChallengeReceived` or another Mppx event listener,
-whose errors Mppx ignores.
+`X402Fetch` rejects an x402 transport that is an mppx payment wrapper; create mppx clients with
+`polyfill: false`. A host that drives mppx itself must sign through
+`MppxFetch.createCredential`, never from `onChallengeReceived` or another mppx event listener,
+whose errors mppx ignores.
 
 A bound x402 client creates credentials only for requests sent through its binding; any other
 credential creation on that client fails closed instead of skipping policy. After `dispose()`, a
@@ -198,4 +203,8 @@ enough that no retry or recovery for them can still arrive. `FileStore` publishe
 before deleting anything, and every read and claim checks it, so a worker racing a prune never sees
 a submitted operation as unsubmitted or attaches a stale reference or release to a later claim.
 Workers on 0.4 do not check prune markers: prune a shared directory only once every worker runs
-this version.
+this version. They also ignore completion files, so, as before this version, a 0.4 worker may
+release an operation completed without a reference, and a 0.4 claim may then start a new generation
+for its ID; release only follows a submission proven not to have happened, so this does not open a
+second submission of a landed one. Reference files hold only what 0.4 reads, so 0.4 workers keep
+listing and reading every operation.

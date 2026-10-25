@@ -40,6 +40,7 @@ export const plan: <context = never>(
   options?: plan.Options<context>,
 ) => Promise<PaymentPlan<context>> = planPayment
 
+/** Types attached to {@link plan}. */
 export declare namespace plan {
   /** Options for {@link plan}: funders plus local policy, whose omitted fields take their defaults. */
   type Options<context = never> = Readonly<{
@@ -64,6 +65,7 @@ export const fund: <context = never>(
   context?: Partial<PaymentContext>,
 ) => Promise<PaymentPreparation<context> | undefined> = fundPayment
 
+/** Types attached to {@link fund}. */
 export declare namespace fund {
   /** Errors {@link fund} can throw. */
   type ErrorType =
@@ -96,6 +98,7 @@ export const quote: <context = never>(
   context?: quote.Context,
 ) => Promise<readonly PaymentQuote[]> = quotePayment
 
+/** Types attached to {@link quote}. */
 export declare namespace quote {
   /** Optional cancellation and payer passed to the funder's `quote`. */
   type Context = Partial<Pick<PaymentContext, 'payer' | 'signal'>>

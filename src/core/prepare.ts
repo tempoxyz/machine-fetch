@@ -91,7 +91,7 @@ async function planSnapshot<context>(
   return issue({ requirement: selected, policy, trusted: Object.freeze([]) })
 }
 
-/** Whether a plan was issued by {@link planPayment} or the payment pipeline, unmodified. */
+/** Whether a plan was issued by `Payment.plan` or the payment pipeline, unmodified. */
 export function isPlan(plan: unknown): plan is PaymentPlan<unknown> {
   return typeof plan === 'object' && plan !== null && plans.has(plan)
 }
@@ -156,7 +156,7 @@ function sameOptional<value>(
 }
 
 /**
- * Runs the plan's funder, if any. Only plans returned by {@link planPayment} are accepted, so a
+ * Runs the plan's funder, if any. Only plans returned by `Payment.plan` are accepted, so a
  * modified copy cannot bypass the policy it was validated against.
  */
 export async function fundPayment<context = never>(

@@ -18,7 +18,7 @@ type BoundedCrossChainQuote = CrossChainQuoteBase & Readonly<{
 // @public
 const create: (options: create.Options) => CrossChainFunder_2;
 
-// @public (undocumented)
+// @public
 namespace create {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
     type Options = CrossChainFunderOptions;
@@ -179,7 +179,7 @@ type DeliveredReader = (input: Readonly<{
 // @public
 const deserialize: (serialized: string, id: string) => CrossChainOperation;
 
-// @public (undocumented)
+// @public
 namespace deserialize {
     type ErrorType = Errors.OperationStoreErrorType | Errors.GlobalErrorType;
 }
@@ -206,7 +206,6 @@ const maxMetadataBytes: number;
 // @public
 class OperationMismatchError extends BaseError {
     constructor(operation: CrossChainOperation, status: CrossChainStatus | undefined, options?: ErrorOptions_2);
-    // (undocumented)
     readonly name: 'CrossChainFunder.OperationMismatchError';
     readonly operation: CrossChainOperation;
     readonly status: CrossChainStatus | undefined;
@@ -233,11 +232,9 @@ type OperationStore_2 = CrossChainOperationStore;
 // @public
 const serialize: (operation: CrossChainOperation) => string;
 
-// @public (undocumented)
+// @public
 namespace serialize {
     type ErrorType = Errors.OperationStoreErrorType | Errors.GlobalErrorType;
 }
-
-// (No @packageDocumentation comment for this package)
 
 ```

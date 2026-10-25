@@ -13,7 +13,7 @@ import type { Transport } from 'viem';
 // @public
 const create: (options: create.Options) => RelayProtocolRoute_2;
 
-// @public (undocumented)
+// @public
 namespace create {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
     type Options = RelayProtocolRouteOptions;
@@ -96,7 +96,5 @@ type SpendLimit = (input: Readonly<{
     token: Address;
     owner: Address;
 }>) => bigint | undefined | Promise<bigint | undefined>;
-
-// (No @packageDocumentation comment for this package)
 
 ```

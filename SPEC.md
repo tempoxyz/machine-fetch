@@ -74,7 +74,7 @@ Implementation layout:
 
 - `src/interfaces/`: shared payment, policy, funding, route, and operation contracts.
 - `src/core/`: protocol- and chain-neutral orchestration, policy, validation, and errors.
-- `src/adapters/`: Mppx and x402 integrations.
+- `src/adapters/`: mppx and x402 integrations.
 - `src/funders/`: EVM, Tempo, and cross-chain funding implementations, and Viem token helpers.
 - `src/routes/`: provider implementations, including Relay Protocol and Privy.
 - `src/stores/`: operation stores.
@@ -90,7 +90,7 @@ are package entry points.
 
 ```text
 machine-fetch                      MachineFetch, Payment, Policy, Funder, Budget, Errors
-machine-fetch/mppx                 MppxFetch: existing Mppx clients, the CLI extension, challenges
+machine-fetch/mppx                 MppxFetch: existing mppx clients, the CLI extension, challenges
 machine-fetch/x402                 X402Fetch: official x402 client adapter
 machine-fetch/evm                  Evm, EvmFunder, EvmRoute: Viem tokens and exact-output routes
 machine-fetch/cross-chain          CrossChain, CrossChainFunder, OperationStore: exact-output relay
@@ -113,7 +113,7 @@ condition), `machine-fetch/stores/file` resolves to a stand-in whose `FileStore.
 
 ### Naming
 
-Every export belongs to a PascalCase module, in the style of ox and Mppx, named for what it
+Every export belongs to a PascalCase module, in the style of ox and mppx, named for what it
 returns or groups: `MachineFetch`, `X402Fetch`, `EvmFunder`, `RelayProtocolRoute`,
 `FileStore`. A module's type of the same name is its main type (`Funder.Funder`,
 `MachineFetch.MachineFetch`). Functions are `create` when they build something new and `from` when
@@ -137,13 +137,13 @@ implementation must preserve.
 
 ### `MppxFetch.create` and `MachineFetch.from`
 
-`MppxFetch.create(options)`, from `machine-fetch/mppx`, builds an Mppx client from
-`options.methods` and is the default entry point; see [Mppx](#mppx). `MachineFetch.from(client, options?)` wraps any `Payment.Client`,
-such as an existing Mppx client (`MppxFetch.client`), an official x402 client (`X402Fetch.client`),
+`MppxFetch.create(options)`, from `machine-fetch/mppx`, builds an mppx client from
+`options.methods` and is the default entry point; see [mppx](#mppx). `MachineFetch.from(client, options?)` wraps any `Payment.Client`,
+such as an existing mppx client (`MppxFetch.client`), an official x402 client (`X402Fetch.client`),
 or a custom one. Both return the same paid Fetch function and run the same pipeline.
 
 The returned function follows the Fetch call shape; each call is one payment operation. Its init
-accepts every `RequestInit` field plus `operationId`, the caller-chosen operation ID, the way Mppx
+accepts every `RequestInit` field plus `operationId`, the caller-chosen operation ID, the way mppx
 adds `context`. An init without `operationId` reaches the payment client unchanged. Otherwise the
 client receives a plain copy without it, made by reading every standard `RequestInit` member by
 property access, as Fetch does, plus the init's other own fields; a `Request` or class-instance
@@ -194,7 +194,7 @@ one payment per operation ID: a later preparation under an ID whose payment alre
 preparation, such as a protocol client's paid retry or a repeated call, rejects with
 `Policy.LimitExceededError` before signing. A failed preparation does not count, nor one whose
 credential creation then fails or is cancelled, which the client reports with `paymentFailed` (the
-Mppx and x402 adapters do), so the request may be retried under the same ID; a produced credential
+mppx and x402 adapters do), so the request may be retried under the same ID; a produced credential
 counts. Tracking is in memory, per wrapper,
 and keeps the latest 10,000 IDs whose payment passed preparation; only a preparation that succeeds
 forgets the oldest, never one that fails. A non-boolean `allowRepay` throws
@@ -239,14 +239,14 @@ selected payment.
 
 ### Credential context
 
-A funder may return credential context for the payment client, such as Mppx auto-swap settings.
+A funder may return credential context for the payment client, such as mppx auto-swap settings.
 The context type is part of the contract: a payment client declares the context it accepts, and
 every configured funder must return a compatible type. A client that accepts none, the default,
 cannot be combined with a funder that returns context; TypeScript rejects that configuration.
 Funders that never return context fit every client. Adapters still reject context they cannot use
 at run time.
 
-The Mppx adapter accepts any context. The x402 adapter accepts none.
+The mppx adapter accepts any context. The x402 adapter accepts none.
 
 ### `Funder.Funder`
 
@@ -274,7 +274,7 @@ No funder is required. Without a match, policy still runs and the payment client
 normal credential flow.
 
 A `Payment.Client` may supply its own `funders` for payments it knows how to fund. They are tried
-after the configured funders, under the same rules. The Mppx client supplies
+after the configured funders, under the same rules. The mppx client supplies
 [Tempo auto-swap](#tempo-atomic-auto-swap) this way.
 
 ### `Payment.Plan`
@@ -312,7 +312,7 @@ protocol challenge selection
   -> immutable Payment.Requirement and Payment.Context
   -> Payment.plan       no funds move: funder resolution and policy validation
   -> Payment.fund       funds may move: the selected funder's prepare
-  -> credential creation (owned by Mppx or x402)
+  -> credential creation (owned by mppx or x402)
   -> authenticated retry
 ```
 
@@ -430,7 +430,7 @@ total cannot be bounded before signing: any payment whose intent is not `charge`
   known, otherwise `Policy.InvalidPaymentError`; a ceiling with more fractional digits than the payment's
   `decimals` is also `Policy.InvalidPaymentError`.
 - An asset list needs no metadata and applies to every payment, so it is the cap to use when no
-  funder resolves the payment, such as direct Mppx or Stripe payments. It applies the entry for the
+  funder resolves the payment, such as direct mppx or Stripe payments. It applies the entry for the
   payment's network and asset. A payment in an unlisted asset is rejected with `Policy.LimitExceededError`;
   an empty list therefore rejects every payment.
 - A payment above its ceiling is rejected with `Policy.LimitExceededError`.
@@ -453,7 +453,7 @@ routes' source-asset input; custom funders are responsible for the controls they
 - Display amounts (`Policy.Money.value`) are base-10 digits with an optional `.` and fractional digits, at
   most 1,024 characters. Leading zeros are allowed; signs, exponents, whitespace, and separators are
   not. They are converted with exact integer arithmetic.
-- Atomic amounts read from payment challenges and provider quotes (x402, native Mppx, and Relay
+- Atomic amounts read from payment challenges and provider quotes (x402, native mppx, and Relay
   Protocol) must be canonical non-negative decimal integer strings: `0`, or a nonzero digit
   followed by digits. Relay's relayer and app fees may also be canonical negative integers (a
   rebate, such as `-3`): a negative fee is dropped like a zero one, since declared fees only raise
@@ -527,48 +527,48 @@ explicit ID of a balance replenishment. Its `reference` carries the provider ref
 submitted operation when one is known, such as a Privy wallet-action ID.
 
 Protocol-client and route errors propagate unchanged when they are already `Error` values. Both
-Mppx and official x402 preserve preparation `Error` identity, including `Funder.FundingRecoveryError` and
+mppx and official x402 preserve preparation `Error` identity, including `Funder.FundingRecoveryError` and
 its fields. The x402 pre-credential hook throws outside upstream credential recovery, so recovery
 hooks cannot bypass preparation failures. Non-Error preparation failures are replaced with a
 bounded generic error.
 
 ## Protocol integrations
 
-### Mppx
+### mppx
 
-`MppxFetch.create(options)` creates a paid Fetch function from Mppx methods plus machine-fetch
-funders, policy, and lifecycle callbacks. Mppx pays both MPP and x402 challenges. `MppxFetch.client(client, options?)` adapts an existing Mppx client, reusing its
-methods, transport, and raw Fetch implementation; create-time Mppx settings that the client does not
-expose must be supplied again through `options`. Omitted settings take Mppx's defaults for an
+`MppxFetch.create(options)` creates a paid Fetch function from mppx methods plus machine-fetch
+funders, policy, and lifecycle callbacks. mppx pays both MPP and x402 challenges. `MppxFetch.client(client, options?)` adapts an existing mppx client, reusing its
+methods, transport, and raw Fetch implementation; create-time mppx settings that the client does not
+expose must be supplied again through `options`. Omitted settings take mppx's defaults for an
 unpolyfilled client; in particular `acceptPaymentPolicy` defaults to `'always'`, paying challenges
 from any origin. `maxPaymentRetries` defaults to 1 for both, so one request signs at most once.
-Funders for either may return any Mppx credential context. Both take `autoSwap`;
+Funders for either may return any mppx credential context. Both take `autoSwap`;
 see [Tempo atomic auto-swap](#tempo-atomic-auto-swap).
 
 A polyfilled `globalThis.fetch` pays without machine-fetch's limits. `MppxFetch.client` throws
 `Errors.InvalidConfigurationError` when it is created, and its requests reject the same way, while
-any Mppx payment wrapper replaces `globalThis.fetch` or is the client's raw Fetch. Create the Mppx
-client with `polyfill: false`. `MppxFetch.create` builds its own Mppx client, which unwraps any
-Mppx payment wrapper, the polyfill included, into the Fetch beneath it, so a polyfill never answers
-its challenges; every supported Mppx release (0.13.6 and later) unwraps it.
+any mppx payment wrapper replaces `globalThis.fetch` or is the client's raw Fetch. Create the mppx
+client with `polyfill: false`. `MppxFetch.create` builds its own mppx client, which unwraps any
+mppx payment wrapper, the polyfill included, into the Fetch beneath it, so a polyfill never answers
+its challenges; every supported mppx release (0.13.6 and later) unwraps it.
 
-Mppx selects native MPP or x402 challenges, creates their credentials, and retries requests. Mppx
+mppx selects native MPP or x402 challenges, creates their credentials, and retries requests. mppx
 event listeners are observational and swallow errors, so each request runs through a request-local
-Mppx wrapper whose `onChallenge` hook calls `beforePayment` with that request's payment context and
+mppx wrapper whose `onChallenge` hook calls `beforePayment` with that request's payment context and
 lets policy or funding failures stop credential creation.
 
-`MppxFetch.extension(options?)` exposes the same policy and funder pipeline as a method-agnostic Mppx CLI
-extension. Mppx selects and displays the challenge, obtains optional user confirmation, then calls
+`MppxFetch.extension(options?)` exposes the same policy and funder pipeline as a method-agnostic mppx CLI
+extension. mppx selects and displays the challenge, obtains optional user confirmation, then calls
 the extension immediately before credential creation. Each payment is its own operation, with the
 host's operation ID and signal when it supplies them, otherwise a random ID and a signal that never
-aborts. The Mppx CLI supplies neither, so CLI-driven funding cannot resume after a crash. Hosts
+aborts. The mppx CLI supplies neither, so CLI-driven funding cannot resume after a crash. Hosts
 that supply an operation ID must persist it before preparation and use one ID per payment;
 preparation then reconciles funding interrupted by a crash, exactly as a request's `operationId`
 does. The
 result also carries the funder's funding receipt, when it reported one. Extensions run only when
 explicitly listed in `mppx.config.ts`; `machine-fetch` does not install a separate CLI. It takes
 `autoSwap` and tries Tempo auto-swap after its configured funders. Rejection aborts signing. When
-both Mppx and a funder provide object credential contexts, they are shallow-merged with funder
+both mppx and a funder provide object credential contexts, they are shallow-merged with funder
 fields taking precedence. `compose(current, prepared)` defines the combination for non-object
 contexts or custom merge semantics; without it, non-object contexts are rejected with
 `Errors.InvalidConfigurationError`. A funder's undefined context counts as none; `null` is a context and reaches `compose`. `compose` sees only
@@ -576,26 +576,26 @@ the configured funders' contexts: the built-in Tempo context sets only `autoSwap
 object context, and a non-object host context for a Tempo payment is rejected with
 `Errors.InvalidConfigurationError`.
 
-A host that drives an Mppx client itself calls `MppxFetch.createCredential(mppx, response, options)`
-with the 402 response and an extension. Mppx selects the challenge; the extension resolves, checks
-policy, and funds it; only then does Mppx sign. Any rejection, or cancellation observed before
+A host that drives an mppx client itself calls `MppxFetch.createCredential(mppx, response, options)`
+with the 402 response and an extension. mppx selects the challenge; the extension resolves, checks
+policy, and funds it; only then does mppx sign. Any rejection, or cancellation observed before
 signing, stops signing, and a credential that answers a different challenge than the one checked
-rejects with `Errors.InvalidConfigurationError`. Running the extension from Mppx's
-`onChallengeReceived` or another event listener is unsupported: Mppx ignores listener errors, so a
+rejects with `Errors.InvalidConfigurationError`. Running the extension from mppx's
+`onChallengeReceived` or another event listener is unsupported: mppx ignores listener errors, so a
 policy rejection there would not stop signing.
 
 Native MPP request bodies are method-defined. The adapter normalizes their common amount, asset,
 network, recipient, currency, and decimal fields. The amount must follow the atomic grammar, chain
 IDs must be positive safe integers, every network a challenge names must agree, and EVM networks
-must be canonical. Mppx x402 challenges are parsed through Mppx's public x402 schema. A challenge
+must be canonical. mppx x402 challenges are parsed through mppx's public x402 schema. A challenge
 that fails any of these checks, or names no asset, is rejected with `Policy.InvalidPaymentError`.
 
 ### Official x402 client
 
 `X402Fetch.from(client, options?)` creates a paid Fetch function from an existing official x402 client.
 Its optional `fetch` transport, `globalThis.fetch` by default, is used for initial requests and
-paid retries and exposed as `raw`. A transport that is an Mppx payment wrapper, such as the
-polyfill `Mppx.create` installs by default, would pay Mppx challenges without machine-fetch's
+paid retries and exposed as `raw`. A transport that is an mppx payment wrapper, such as the
+polyfill `Mppx.create` installs by default, would pay mppx challenges without machine-fetch's
 limits, so it throws `Errors.InvalidConfigurationError` when the client is created.
 `X402Fetch.client(client, options?)` exposes that client as a `Payment.Client` for the core constructor.
 
@@ -629,9 +629,9 @@ fails with `Policy.LimitExceededError`, with the upstream error as `cause`.
 
 ### Tempo atomic auto-swap
 
-Every Mppx entry point (`MppxFetch.create`, `MppxFetch.client`, and `MppxFetch.extension`) funds
-MPP `tempo` payments through Mppx's canonical Tempo Stablecoin DEX auto-swap, with no funder to
-configure. Mppx checks the requested TIP-20 balance and may batch an exact-output swap with the
+Every mppx entry point (`MppxFetch.create`, `MppxFetch.client`, and `MppxFetch.extension`) funds
+MPP `tempo` payments through mppx's canonical Tempo Stablecoin DEX auto-swap, with no funder to
+configure. mppx checks the requested TIP-20 balance and may batch an exact-output swap with the
 payment in one transaction. Machine-fetch adds a built-in funder after the configured funders, so a
 configured funder that matches a payment takes precedence.
 
@@ -657,20 +657,20 @@ Any other Tempo payment is declined, so a currency `maxPayment` rejects it with
   trusted payment tokens.
 - `false`: never swap. The funder still vouches for known tokens' metadata.
 
-Machine-fetch passes Mppx an exact input list (`fallback: false`), so Mppx never adds its own
+Machine-fetch passes mppx an exact input list (`fallback: false`), so mppx never adds its own
 defaults. It supplies the auto-swap context immediately before signing, so its policy overrides the
 Tempo method's own `autoSwap` setting:
 
-- `maxSlippageBps` is converted to Mppx's percent unit.
+- `maxSlippageBps` is converted to mppx's percent unit.
 - The requested token is never offered as its own input.
-- Only inputs with the requested token's decimals are offered, so Mppx's cap on each swap's input,
+- Only inputs with the requested token's decimals are offered, so mppx's cap on each swap's input,
   in the requested token's atomic units, is a parity bound whatever the DEX quotes.
 - With `sameCurrencyOnly`, only inputs in the requested token's currency are offered.
 - When no input is eligible, or `autoSwap` is `false`, auto-swap is disabled for the payment.
 
 A swap's maximum input is parity plus `maxSlippageBps`, rounded up, on the shortfall, or on the
 whole payment amount when the balance is unknown. Under `maxFundingSpend`, an input is offered only
-when its ceiling (zero without an entry) covers that maximum, and Mppx enforces it as
+when its ceiling (zero without an entry) covers that maximum, and mppx enforces it as
 `maxAmountIn`. When `autoSwap` is passed explicitly and no input has a ceiling, creating the entry
 point throws `Errors.InvalidConfigurationError`.
 
@@ -679,7 +679,7 @@ creation. They run only when some input is eligible. `spendLimit` and `balance` 
 payment's `network`, the `token`, and the `payer` when the host supplied one.
 
 - `defer` receives the requirement and `{ payer }`, before any other reader. `true` leaves the
-  payment to another settlement the method supports, such as a machine token Mppx tries first:
+  payment to another settlement the method supports, such as a machine token mppx tries first:
   swapping is disabled and nothing else is read. A value that is not a boolean rejects with
   `Funder.FundingError`.
 - `spendLimit` reads how much of a token the signer may still spend, such as an access key's
@@ -704,10 +704,10 @@ input is skipped. A value that is neither `undefined` (for a limit) nor a non-ne
 rejects with `Funder.FundingError`, and cancellation during a read rejects with the signal's
 reason. An input in another currency, eligible only without `sameCurrencyOnly`, has no exchange
 rate to bound it, so no reader is called for it and it is offered unchecked; a swap it cannot fund
-fails in Mppx's simulation before signing. Fees the signer pays in an input token count against its
+fails in mppx's simulation before signing. Fees the signer pays in an input token count against its
 limit too and are not included.
 
-Payment then uses the existing balance, and Mppx rejects a shortfall. A `tempo` payment that no
+Payment then uses the existing balance, and mppx rejects a shortfall. A `tempo` payment that no
 funder supplies context for also runs with auto-swap disabled, so the method's own setting never
 swaps outside machine-fetch policy. This covers unknown tokens and configured funders that return
 no context or an undefined one.
@@ -717,9 +717,9 @@ input. When the payer holds the payment, it returns one quote with an empty `max
 swapping is disabled or no input qualifies, it returns `[]`.
 
 The funder declares `enforcesFundingSpend`. A nonzero `tempo` charge with `machineTokenEnabled`
-lets Mppx pay by swapping its machine token, whatever the auto-swap context says, and debit the
+lets mppx pay by swapping its machine token, whatever the auto-swap context says, and debit the
 transaction fee in a pathUSD or USDC.e fee token it selects. Neither debit is known before signing.
-The Mppx adapter marks such a payment `unboundedFunding`, unless it is in the machine token itself,
+The mppx adapter marks such a payment `unboundedFunding`, unless it is in the machine token itself,
 so every `maxFundingSpend` policy rejects it whichever funder matches. A zero-amount challenge is a
 signed proof and is not marked.
 
@@ -919,7 +919,8 @@ each record that cannot be read is reported in `errors` with its backend `key` (
 file name) and an `Errors.OperationStoreError`, and the other operations are still listed. Stores
 may implement `complete(id)`, which records `completedAt` (Unix milliseconds, store clock) once,
 for an operation with or without a reference (recovery may confirm a submission that saved none);
-`release` and `setReference` then reject a completed operation without a reference, and `prune({ completedBefore })`, which
+`release` and `setReference` then reject a completed operation without a reference (in `FileStore`,
+a reference that races the completion may still attach), and `prune({ completedBefore })`, which
 deletes operations whose `completedAt` is before the given `Date` and returns their IDs. Prune never
 deletes unreadable records, and an invalid cutoff throws `Errors.InvalidConfigurationError`.
 `OperationStore.serialize` and `OperationStore.deserialize` expose the built-in record format for
@@ -1209,7 +1210,7 @@ successful receipt like a Relay delivery. The route reads balances and delivered
 ### Cancellation
 
 `Payment.Context.signal` is the request's only cancellation source: adapters pass it through, and
-funders receive it in `Funder.Context`. Mppx uses request-local challenge hooks. The x402 adapter
+funders receive it in `Funder.Context`. mppx uses request-local challenge hooks. The x402 adapter
 matches hooks to their request by challenge identity and serializes only signing for its shared
 client; HTTP requests and funding remain concurrent. CLI extensions forward a signal when their host supplies one.
 
@@ -1291,7 +1292,7 @@ An implementation conforms to this specification when:
   funder, and per-asset limits reject unlisted assets.
 - Only `charge` payments pass policy, and without `allowRepay` one wrapper prepares at most one
   payment per operation ID.
-- Mppx and x402 adapters preserve their upstream clients' payment responsibilities.
+- mppx and x402 adapters preserve their upstream clients' payment responsibilities.
 - A disposed wrapper rejects with `MachineFetch.DisposedError`; the x402 adapter prevents simultaneous bindings to one
   client, and a disposed binding rejects before any upstream call.
 - EVM acquisition uses exact output, bounded input, a bounded deadline, and post-balance
@@ -1315,10 +1316,19 @@ to `0700`, and records to `0600`. Existing directory modes are retained. It sync
 before returning publication success. A claim creates at most 100 numbered generations per ID
 since its last prune; a claim past the last throws `Errors.OperationStoreError`. Reads walk every
 existing generation, so an operation that an earlier, unbounded version claimed beyond the limit
-stays visible to `get` and `list`; a generation's single reference file records either its
-reference, a release marker, or the completion of an operation recovered without a reference, so a
-release and a reference can never both succeed, and releasing lets the next claim start a new
-generation. Records are deleted only by `prune`.
+stays visible to `get` and `list`. Every file is published only if absent, so the first value
+wins. A generation's reference file records either its reference or a release marker, so a release
+and a reference can never both succeed. Its completion file records either the time `complete`
+first recorded or the release marker, so a release and a completion can never both succeed either:
+a release publishes its marker in the reference file, then in the completion file, and throws
+`Errors.OperationStoreError` (`Cannot release a completed operation`) when a completion time is
+there first, in which case the operation stays completed; a completion that finds the release marker
+there throws `Unknown operation`. A read that finds a released reference file without a completion
+file, as a 0.4 worker's release or an interrupted one leaves it, publishes the release marker there
+first, so a generation reads as released, and the next claim starts a new generation, only once no
+completion can follow. A reference that races the completion of an operation without one may still
+attach, and the operation then reads as completed with that reference. Records are deleted only by
+`prune`.
 `prune` first publishes a marker naming the generation after the pruned one, then deletes the
 pruned generations' files, newest first. Reads start past every marker, so a pruned ID reads as
 absent at once and its next claim starts a new generation that no leftover file can reach. Every
@@ -1328,10 +1338,14 @@ prune overtakes claims again past it, and a reference, release, or completion th
 overtakes throws `Errors.OperationStoreError` (`Unknown operation`). A prune interrupted while
 deleting leaves files no read reaches, and the next `prune` finishes deleting them. Markers stay, a
 few bytes per pruned ID.
-Generation 0 keeps the original file names and records stay in the format 0.4 reads, so workers on
-0.4 and on this version can share a store during a rolling upgrade or a rollback and contend for
-the same claims. Workers on 0.4 know neither prune markers nor completions without a reference:
-call `prune` only once every worker sharing the directory runs this version. Concurrent claim
+Generation 0 keeps the original file names, records stay in the format 0.4 reads, and reference
+files hold only references and release markers, as 0.4 writes them, so workers on 0.4 and on this
+version can share a store during a rolling upgrade or a rollback and contend for the same claims.
+Workers on 0.4 ignore completion files: as before this version, they may release, or attach a
+reference to, an operation completed without a reference, which this version still reads as
+completed, and once a 0.4 worker released it, a 0.4 claim may start a new generation for its ID.
+They also do not know prune markers: call `prune` only once every worker sharing the directory runs
+this version. Concurrent claim
 losers never submit; a reference cannot overwrite a different winner. Temporary files older than
 one hour, left by interrupted writes, are removed when the store is created; newer ones are
 ignored.

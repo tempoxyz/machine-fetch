@@ -111,10 +111,19 @@ jobs:
         with:
           skip-cache: true
 
+      # npm trusted publishing exchanges this job's OIDC token for a one-time publish token, so no
+      # npm token is stored. It needs npm 11.5.1 or later; pnpm publishes through the npm CLI.
+      - name: Check npm supports trusted publishing
+        shell: bash
+        run: |
+          npm --version
+          node -e 'const [major, minor, patch] = process.argv[1].split(".").map(Number); if (major < 11 || (major === 11 && (minor < 5 || (minor === 5 && patch < 1)))) throw Error("npm " + process.argv[1] + " cannot use trusted publishing")' "$(npm --version)"
+
       - name: Publish to npm
         uses: tempoxyz/gh-actions/vendor/changesets/action@35019557465e3c38ee3468be171771fd73577584 # 2026-10-20T06-22-38Z-35019557
         env:
           NPM_CONFIG_IGNORE_SCRIPTS: "true"
+          NPM_CONFIG_PROVENANCE: "true"
         with:
           create-github-releases: true
           publish-script: pnpm changeset:publish

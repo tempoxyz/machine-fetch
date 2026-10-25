@@ -9,7 +9,7 @@ const account = privateKeyToAccount(process.env.EVM_PRIVATE_KEY as `0x${string}`
 // not method-level auto-swap, applies its slippage policy to the swap. Asset limits ($1 of each
 // six-decimal stablecoin) apply to every payment, including x402 offers that no funder resolves.
 const fetchPaid = MppxFetch.create({
-  methods: [tempo({ account }), evm({ account })],
+  methods: [tempo.charge({ account }), evm({ account })],
   autoSwap: { tokens: [ousd] },
   maxPayment: [
     {

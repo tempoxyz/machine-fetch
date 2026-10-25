@@ -52,7 +52,7 @@ const states = new WeakMap<x402Client, ClientState>()
 /** Options for adapting an existing official x402 client. */
 export type FromX402Options = Readonly<{
   /**
-   * Unwrapped transport used for both the initial request and paid retry; an Mppx payment wrapper,
+   * Unwrapped transport used for both the initial request and paid retry; an mppx payment wrapper,
    * such as the polyfill `Mppx.create` installs by default, is rejected.
    * @default globalThis.fetch
    */
@@ -75,10 +75,10 @@ export function x402Fetch(client: x402Client, options: X402FetchOptions = {}): M
  */
 export function fromX402(client: x402Client, options: FromX402Options = {}): PaymentClient<never> {
   const raw = options.fetch ?? globalThis.fetch
-  // It would pay any Mppx challenge itself, without machine-fetch's limits.
+  // It would pay any mppx challenge itself, without machine-fetch's limits.
   if (isMppxWrapper(raw))
     throw new InvalidConfigurationError(
-      'The x402 transport is an Mppx payment wrapper that bypasses machine-fetch policy; pass an unwrapped fetch, create the Mppx client with polyfill: false, or call Mppx.restore()',
+      'The x402 transport is an mppx payment wrapper that bypasses machine-fetch policy; pass an unwrapped fetch, create the mppx client with polyfill: false, or call Mppx.restore()',
     )
   const state = getState(client)
   return {
