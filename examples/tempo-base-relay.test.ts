@@ -8,6 +8,7 @@ import {
   fillHash,
   relayAccount,
   relayApi,
+  relayFees,
   relayQuote,
   relayRequest,
   requestId,
@@ -34,7 +35,10 @@ describe('Tempo-to-Base example', () => {
       const tempo = fakeChain(tempoChain, { account: relayAccount })
       const baseChain = fakeChain(base)
       baseChain.state.balance = balance
-      const quote = relayQuote(relayRequest({ amountOut: 10_000n - balance }))
+      const request = relayRequest({ amountOut: 10_000n - balance })
+      // Relay's input is the output plus its itemized relayer fee, as in a captured quote.
+      const fees = relayFees(request, 5_907n, 20_008n)
+      const quote = relayQuote(request, request.amountOut + 25_915n, { fees })
       const api = relayApi({ quote, status: { status: 'success', txHashes: [fillHash] } })
       vi.stubGlobal('fetch', api.fetch)
       // Relay fills the destination once the Tempo deposit is broadcast.

@@ -11,10 +11,16 @@ policy before asking an upstream client to create a credential. Malformed challe
 amounts must have one canonical decimal spelling, EVM networks and chain IDs must be canonical, and
 decimals must be valid, or the payment is rejected before funding or signing. Configure a
 `maxPayment` ceiling in production. A per-asset ceiling needs no metadata and rejects every
-unlisted asset. A currency ceiling trusts only `currency` and `decimals` returned by a matching
-funder's `resolve`, because a server can misstate them; payments without such metadata are
-rejected. Custom funders must resolve these fields from trusted token configuration, never from
-the challenge.
+unlisted asset. A currency ceiling trusts only the `currency` and `decimals` a matching funder
+vouches for by listing them in a `Funder.Resolution`'s `trusted`, because a server can misstate
+them; payments without vouched metadata are rejected, and a server value that conflicts with the
+funder's is rejected too. A custom funder must list only fields it took from trusted token
+configuration, never from the challenge; a bare requirement vouches for nothing. Policy bounds one
+charge, so sessions, subscriptions, and other intents are rejected.
+
+Without `allowRepay`, a wrapper signs at most one payment per operation ID, and Mppx clients make
+one paid attempt per request. `operationId` is never sent to the paid server: funding is
+idempotent under it, but payment idempotency needs server support.
 
 Policy cannot be bypassed after validation. Funder resolution may only add missing metadata, and
 `Payment.fund` accepts only plans issued by `Payment.plan`, so a copied or edited plan cannot carry a
@@ -28,7 +34,15 @@ payment it will not sign. Without `payer`, the configured account is trusted to 
 The EVM funder executes only routes supplied by the application. It never executes a router
 address, calldata, approval target, or transaction supplied by the paid server. Route
 implementations are trusted code and must independently validate their contracts, approvals,
-quotes, and chain.
+quotes, and chain. Same-currency funding is capped at the shortfall plus `maxSlippageBps` at
+parity, whatever the route quotes, and `maxFundingSpend` caps bounded routes' input before
+execution (gas excluded). A bounded route that reports spending more than its `maxAmountIn` raises
+`Funder.FundingRecoveryError`. Nothing reserves a balance between preparation and payment, so
+concurrent payments from one account can count the same balance.
+
+The built-in Tempo funder vouches only for its configured tokens, and only on charges. Every
+auto-swap input it offers has the requested token's decimals, so Mppx's cap keeps each swap's input
+within the missing amount plus `maxSlippageBps` at parity, whatever the DEX quotes.
 
 Cross-chain funders contact and execute only routes supplied by the application. Named adapters
 are opt-in convenience integrations, not an endorsement or automatic trust grant. Relay quotes are
@@ -41,6 +55,13 @@ Relay's `/chains` registry for depository addresses, and a deposit-address quote
 address. Custom execution callbacks own wallet signing, must
 stay within the validated limits, and must validate every step they submit. Never retry through another
 provider after ambiguous submission; reconcile the operation first.
+
+- Same-currency cross-chain quotes cannot charge more than the output plus `maxSlippageBps` at
+  parity, beyond the provider fees they declare; an over-spend a bounded route reports is surfaced
+  for reconciliation.
+- Relay orders must refund only to the sender and keep refunds open at least as long as the order;
+  the request ID is saved before signing, and a request with no deposit settles as `refunded` after
+  its order deadline.
 
 ## Payment operations and recovery
 
@@ -98,6 +119,11 @@ Credential context crosses from funders into credential creation, so its type is
 time and adapters reject context they cannot use. x402 credentials are built entirely by the
 registered scheme and accept no funder context.
 
+A polyfilled `globalThis.fetch` pays without policy, so `MppxFetch.client` rejects one; create
+Mppx clients with `polyfill: false`. A host that drives Mppx itself must sign through
+`MppxFetch.createCredential`, never from `onChallengeReceived` or another Mppx event listener,
+whose errors Mppx ignores.
+
 A bound x402 client creates credentials only for requests sent through its binding; any other
 credential creation on that client fails closed instead of skipping policy. After `dispose()`, a
 wrapper or binding rejects every request before contacting the upstream client. `raw` Fetch always
@@ -106,7 +132,8 @@ bypasses payment handling and policy by design.
 ## Sensitive data
 
 Do not place private keys in source, request metadata, lifecycle events, or errors. Funders and
-observers must not log credentials, signatures, or authorization headers.
+observers must not log credentials, signatures, or authorization headers. Privy routes cap
+provider text in error messages at 200 characters and keep the full upstream error only as `cause`.
 
 ## Local test dependencies
 
@@ -120,8 +147,10 @@ overrides if tests begin compiling those packages. Security scanning remains ena
 Choose persistence explicitly. `MemoryStore.create` is disposable and cannot prevent duplicate submissions
 after restart. `LocalStorageStore.create` requires Web Locks for cooperating same-origin tabs, but browser
 storage can be cleared or evicted and is accessible to same-origin scripts. `FileStore.create` requires a
-trusted local POSIX directory, uses private creation modes and atomic immutable publication, and
-is not intended for network filesystems or multiple hosts. Storage and quota errors stop funding;
+trusted local POSIX directory owned by the current user and not writable by group or others, since
+anyone who can write it can forge or erase claims; it rejects any other. It uses private creation
+modes and atomic immutable publication, keeps at most 100 generations per operation ID, and is not
+intended for network filesystems or multiple hosts. Storage and quota errors stop funding;
 there is no automatic volatile fallback. Store public operation metadata only, never credentials
 or keys. Keep operation IDs and records until reconciliation and application retention
 requirements allow removal; clearing a store cannot establish that a transfer failed.

@@ -497,7 +497,7 @@ describe('resumable funding', () => {
     })
   })
 
-  test('reports cancellation during a claim as ambiguous, then releases it unsubmitted', async () => {
+  test('releases a claim cancelled before submission, then fails plainly', async () => {
     const f = setup()
     const controller = new AbortController()
     const cause = new Error('cancelled')
@@ -507,10 +507,61 @@ describe('resumable funding', () => {
         requirement,
         context({ signal: controller.signal }),
       ),
+      new FundingError('Cross-chain funding was cancelled before submission', { cause }),
+    )
+    expect(f.entries.has('operation')).toBe(false)
+    expect(f.submit).not.toHaveBeenCalled()
+  })
+
+  test('waits for a cancelled claim to be released before failing', async () => {
+    const f = setup()
+    const controller = new AbortController()
+    const cause = new Error('cancelled')
+    let finish!: () => void
+    const released = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    const operations = interruptedClaim(
+      f,
+      () => controller.abort(cause),
+      async (id) => {
+        await released
+        f.entries.delete(id)
+      },
+    )
+    const settled = vi.fn()
+    const work = Promise.resolve(
+      crossChainFunder({ ...f.options, operations }).prepare(
+        requirement,
+        context({ signal: controller.signal }),
+      ),
+    ).catch((error: unknown) => {
+      settled()
+      return error
+    })
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(settled).not.toHaveBeenCalled()
+    finish()
+    expect(await work).toStrictEqual(
+      new FundingError('Cross-chain funding was cancelled before submission', { cause }),
+    )
+    expect(f.entries.has('operation')).toBe(false)
+  })
+
+  test('reports cancellation after submission starts as ambiguous', async () => {
+    const f = setup()
+    const controller = new AbortController()
+    const cause = new Error('cancelled')
+    f.submit.mockImplementation(() => {
+      controller.abort(cause)
+      // Submission never settles, so only the cancellation can end the attempt.
+      return new Promise<never>(() => {}) as never
+    })
+    await rejectsExactly(
+      crossChainFunder(f.options).prepare(requirement, context({ signal: controller.signal })),
       reconcile(cause),
     )
-    await vi.waitFor(() => expect(f.entries.has('operation')).toBe(false))
-    expect(f.submit).not.toHaveBeenCalled()
+    expect(f.entries.has('operation')).toBe(true)
   })
 
   test('keeps an unsubmittable claim for reconciliation when release fails', async () => {

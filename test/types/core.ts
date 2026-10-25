@@ -145,3 +145,29 @@ export const autoSwapOff: MachineFetch.AutoSwap = false
 export const autoSwapTokens: MachineFetch.AutoSwap = { tokens: [usdc] }
 // @ts-expect-error auto-swap tokens are Viem tokens carrying their chain addresses and currency
 export const autoSwapAddress: MachineFetch.AutoSwap = { tokens: [usdc.addresses[base.id]] }
+// A funder vouches only for configured metadata, listed by field name.
+export const vouching: Funder.Funder = {
+  name: 'configured',
+  resolve: (requirement) => ({
+    requirement: { ...requirement, currency: 'USD', decimals: 6 },
+    trusted: ['currency', 'decimals'],
+  }),
+  prepare: () => undefined,
+}
+export const unvouched: Funder.Resolution = {
+  requirement: {
+    protocol: 'mpp',
+    method: 'm',
+    intent: 'charge',
+    network: 'n',
+    asset: 'a',
+    amount: 1n,
+  },
+  // @ts-expect-error only currency and decimals can be vouched for
+  trusted: ['amount'],
+}
+
+// Repaying under one operation ID is an explicit opt-in.
+MachineFetch.from(noContextClient, { allowRepay: true })
+// @ts-expect-error allowRepay is a boolean
+MachineFetch.from(noContextClient, { allowRepay: 'yes' })

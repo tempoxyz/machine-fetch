@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
+import { lstatSync, mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs'
 import { link, open, readdir, readFile, unlink } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { OperationStoreError } from '../core/errors.js'
+import { InvalidConfigurationError, OperationStoreError } from '../core/errors.js'
 import type { CrossChainOperation, CrossChainOperationStore } from '../interfaces/cross-chain.js'
 import {
   checkReference,
@@ -17,6 +17,21 @@ import {
 /** Generation-0 record files, one per operation ID ever claimed. */
 const firstGeneration = /^([\da-f]{64})\.json$/
 
+/** Temporary files written by {@link publish}. */
+const temporaryFile = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\.tmp$/
+
+/**
+ * Generations kept per operation ID. Each read walks every generation, so a bound keeps reads
+ * cheap; an ID released this many times is almost certainly a retry loop, and further claims fail.
+ */
+const maxGenerations = 100
+
+/**
+ * Age after which a temporary file is a crash leftover. Publication holds one for milliseconds;
+ * removing a file a stalled writer still needs only makes that write fail.
+ */
+const staleTemporaryMs = 60 * 60 * 1000
+
 /**
  * Creates a persistent store in a private directory on a local POSIX filesystem supporting hard links.
  *
@@ -25,6 +40,11 @@ const firstGeneration = /^([\da-f]{64})\.json$/
  * Releasing lets the next claim create a new generation; nothing is ever deleted, so no write can
  * race a removal. Generation 0 uses the original `<hash>.json` and `<hash>.reference` names, so
  * stores written by, and workers running, earlier versions contend for the same claims.
+ *
+ * The directory must be owned by the current user and not writable by group or others, since
+ * anyone who can write it can forge or erase claims. Each ID keeps at most 100
+ * generations. Temporary files older than an hour, left by interrupted writes, are removed on
+ * creation.
  */
 export function fileStore(directory: string): CrossChainOperationStore {
   const root = resolve(directory)
@@ -33,13 +53,15 @@ export function fileStore(directory: string): CrossChainOperationStore {
   } catch (cause) {
     throw new OperationStoreError('Cannot create the operation store directory', { cause })
   }
+  checkDirectory(root)
+  removeStaleTemporaryFiles(root)
   const hash = (id: string) => createHash('sha256').update(id).digest('hex')
   const path = (id: string, generation: number, suffix: 'json' | 'reference') =>
     join(root, `${hash(id)}${generation ? `.${generation}` : ''}.${suffix}`)
   /** The newest generation for an ID, with its raw record and reference file. */
   const latest = async (id: string) => {
     let found: { generation: number; record: string } | undefined
-    for (let generation = 0; ; generation++) {
+    for (let generation = 0; generation < maxGenerations; generation++) {
       const record = await read(path(id, generation, 'json'))
       if (record === undefined) break
       found = { generation, record }
@@ -89,6 +111,8 @@ export function fileStore(directory: string): CrossChainOperationStore {
         const current = await latest(id)
         if (current && current.reference !== releasedReference) return false
         const generation = current ? current.generation + 1 : 0
+        if (generation === maxGenerations)
+          throw new OperationStoreError('Operation ID has reached its generation limit')
         return publish(root, path(id, generation, 'json'), record)
       })()
     },
@@ -109,6 +133,39 @@ export function fileStore(directory: string): CrossChainOperationStore {
         throw new OperationStoreError('Cannot release a submitted operation')
     },
   })
+}
+
+/** Rejects a directory that another user could write, since its records gate submissions. */
+function checkDirectory(root: string): void {
+  const getuid = process.getuid
+  if (getuid === undefined)
+    throw new InvalidConfigurationError('The file store requires a POSIX platform')
+  const stats = statSync(root)
+  if (stats.uid !== getuid())
+    throw new InvalidConfigurationError('The operation store directory must be owned by this user')
+  if (stats.mode & 0o022)
+    throw new InvalidConfigurationError(
+      'The operation store directory must not be writable by group or others',
+    )
+}
+
+/** Removes temporary files that interrupted writes left behind. */
+function removeStaleTemporaryFiles(root: string): void {
+  const now = Date.now()
+  try {
+    for (const name of readdirSync(root)) {
+      if (!temporaryFile.test(name)) continue
+      const path = join(root, name)
+      try {
+        if (now - lstatSync(path).mtimeMs > staleTemporaryMs) unlinkSync(path)
+      } catch (error) {
+        // Another store may remove the same leftover first.
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
+    }
+  } catch (cause) {
+    throw new OperationStoreError('Cannot remove stale temporary files', { cause })
+  }
 }
 
 async function read(path: string): Promise<string | undefined> {

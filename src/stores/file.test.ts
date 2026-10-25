@@ -7,10 +7,14 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, expect, test, vi } from 'vitest'
 import { storedOperation as operation } from '../../test/fixtures/store.js'
-import { OperationStoreError } from '../core/errors.js'
+import { InvalidConfigurationError, OperationStoreError } from '../core/errors.js'
 import { fileStore } from './file.js'
 import { releasedReference, serialize } from './serialization.js'
 
+vi.mock('node:fs', async (original) => {
+  const actual = await original<typeof fs>()
+  return { ...actual, unlinkSync: vi.fn(actual.unlinkSync) }
+})
 vi.mock('node:fs/promises', async (original) => {
   const actual = await original<typeof promises>()
   return {
@@ -21,6 +25,7 @@ vi.mock('node:fs/promises', async (original) => {
   }
 })
 const actual = await vi.importActual<typeof promises>('node:fs/promises')
+const { unlinkSync: actualUnlinkSync } = await vi.importActual<typeof fs>('node:fs')
 
 /** Opens real handles, failing one method on the nth open call (none for 0); returns them all. */
 function failOnOpen(nth: number, method: 'writeFile' | 'sync', error: Error) {
@@ -41,6 +46,8 @@ function directory() {
   return path
 }
 afterEach(() => {
+  vi.restoreAllMocks()
+  vi.mocked(fs.unlinkSync).mockReset().mockImplementation(actualUnlinkSync)
   vi.mocked(promises.link).mockReset().mockImplementation(actual.link)
   vi.mocked(promises.open).mockReset().mockImplementation(actual.open)
   vi.mocked(promises.unlink).mockReset().mockImplementation(actual.unlink)
@@ -336,4 +343,97 @@ test('stores written by earlier versions share the same claim and reference file
   expect(fs.readFileSync(`${base}.reference`, 'utf8')).toBe('tx')
   expect(await fileStore(path).get(operation.id)).toEqual({ ...operation, reference: 'tx' })
   await expect(store.setReference(operation.id, 'other')).rejects.toThrow('Conflicting')
+})
+
+test.each([
+  { name: 'group-writable', mode: 0o770 },
+  { name: 'world-writable', mode: 0o702 },
+])('a $name directory is rejected', ({ mode }) => {
+  const path = directory()
+  fs.chmodSync(path, mode)
+  expect(() => fileStore(path)).toThrow(
+    new InvalidConfigurationError(
+      'The operation store directory must not be writable by group or others',
+    ),
+  )
+})
+
+test('a group-readable directory is accepted', async () => {
+  const path = directory()
+  fs.chmodSync(path, 0o750)
+  expect(await fileStore(path).claim(operation)).toBe(true)
+})
+
+test('a directory owned by another user is rejected', () => {
+  const path = directory()
+  const uid = fs.statSync(path).uid
+  vi.spyOn(process, 'getuid').mockReturnValue(uid + 1)
+  expect(() => fileStore(path)).toThrow(
+    new InvalidConfigurationError('The operation store directory must be owned by this user'),
+  )
+})
+
+test('a platform without user IDs is rejected', () => {
+  const getuid = process.getuid
+  Reflect.set(process, 'getuid', undefined)
+  try {
+    expect(() => fileStore(directory())).toThrow(
+      new InvalidConfigurationError('The file store requires a POSIX platform'),
+    )
+  } finally {
+    Reflect.set(process, 'getuid', getuid)
+  }
+})
+
+test('creation removes only stale temporary files it wrote', () => {
+  const path = directory()
+  const stale = new Date(Date.now() - 2 * 60 * 60 * 1000)
+  const names = {
+    stale: '00000000-0000-4000-8000-000000000000.tmp',
+    fresh: '11111111-1111-4111-8111-111111111111.tmp',
+    foreign: 'interrupted.tmp',
+  }
+  for (const name of Object.values(names)) fs.writeFileSync(join(path, name), '{partial')
+  fs.utimesSync(join(path, names.stale), stale, stale)
+  fs.utimesSync(join(path, names.foreign), stale, stale)
+
+  fileStore(path)
+
+  expect(fs.readdirSync(path).sort()).toEqual([names.fresh, names.foreign].sort())
+})
+
+test.each([
+  { name: 'removed by another store', code: 'ENOENT', error: undefined },
+  {
+    name: 'not removable',
+    code: 'EACCES',
+    error: new OperationStoreError('Cannot remove stale temporary files'),
+  },
+])('a stale temporary file $name', ({ code, error }) => {
+  const path = directory()
+  const name = join(path, '00000000-0000-4000-8000-000000000000.tmp')
+  fs.writeFileSync(name, '')
+  const stale = new Date(0)
+  fs.utimesSync(name, stale, stale)
+  vi.mocked(fs.unlinkSync).mockImplementationOnce(() => {
+    throw Object.assign(new Error('unlink failed'), { code })
+  })
+  if (error) expect(() => fileStore(path)).toThrow(error)
+  else expect(() => fileStore(path)).not.toThrow()
+})
+
+test('an ID stops accepting claims at its generation limit', async () => {
+  const path = directory()
+  const store = fileStore(path)
+  const digest = createHash('sha256').update(operation.id).digest('hex')
+  for (let generation = 0; generation < 100; generation++) {
+    const name = generation ? [digest, generation].join('.') : digest
+    fs.writeFileSync(join(path, [name, 'json'].join('.')), serialize(operation))
+    fs.writeFileSync(join(path, [name, 'reference'].join('.')), releasedReference)
+  }
+
+  await expect(store.claim(operation)).rejects.toStrictEqual(
+    new OperationStoreError('Operation ID has reached its generation limit'),
+  )
+  expect(await store.get(operation.id)).toBeUndefined()
 })

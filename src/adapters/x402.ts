@@ -16,17 +16,22 @@ import { invalidPayment, x402PaymentRequirement } from './shared.js'
 /** One `bind` call; its identity distinguishes it from later bindings of the same client. */
 type Binding = Readonly<{ beforePayment: BeforePayment }>
 
-/** Credential creation started by a bound fetch, matched to upstream hooks by challenge identity. */
-type Creation = Readonly<{
-  binding: Binding
-  context: PaymentContext
-  paymentRequired: PaymentRequired
-}>
+/**
+ * Credential creation started by a bound fetch. Upstream hooks find it by the identity of the
+ * challenge object, which the official fetch wrapper parses afresh for each request.
+ */
+type Creation = {
+  readonly binding: Binding
+  readonly context: PaymentContext
+  /** Releases the client's signing lock once this creation holds it. */
+  release: (() => void) | undefined
+}
 
 type ClientState = {
   binding: Binding | undefined
-  creation: Creation | undefined
-  pending: Promise<void>
+  creations: Map<PaymentRequired, Creation>
+  /** Settles when the last creation queued for signing releases the lock. */
+  signing: Promise<void>
 }
 
 const states = new WeakMap<x402Client, ClientState>()
@@ -64,34 +69,31 @@ export function fromX402(client: x402Client, options: FromX402Options = {}): Pay
         fetch: async (input, init, context) => {
           if (state.binding !== binding) throw disposed()
           context.signal.throwIfAborted()
-          // The upstream hook has no request context. Serialize only credential creation so
-          // concurrent HTTP requests cannot lend one another a payment context.
+          // The upstream hook has no request context: it finds this request's creation by challenge
+          // identity, so concurrent requests fund in parallel without lending one another a context.
           let failure: { error: unknown } | undefined
           const scoped = new Proxy(client, {
             get(target, key) {
               if (key === 'createPaymentPayload')
-                return (paymentRequired: PaymentRequired) => {
-                  const run = state.pending.then(async () => {
+                return async (paymentRequired: PaymentRequired) => {
+                  try {
                     if (state.binding !== binding) throw disposed()
                     context.signal.throwIfAborted()
-                    state.creation = { binding, context, paymentRequired }
+                    const creation: Creation = { binding, context, release: undefined }
+                    state.creations.set(paymentRequired, creation)
                     try {
                       const payload = await target.createPaymentPayload(paymentRequired)
                       if (state.binding !== binding) throw disposed()
                       context.signal.throwIfAborted()
                       return payload
                     } finally {
-                      state.creation = undefined
+                      state.creations.delete(paymentRequired)
+                      creation.release?.()
                     }
-                  })
-                  state.pending = run.then(
-                    () => undefined,
-                    () => undefined,
-                  )
-                  return run.catch((error) => {
+                  } catch (error) {
                     failure = { error }
                     throw error
-                  })
+                  }
                 }
               const value = Reflect.get(target, key)
               // Stryker disable next-line ConditionalExpression: upstream reads only methods through this proxy
@@ -120,21 +122,39 @@ export function x402Requirement(context: PaymentCreationContext): PaymentRequire
   const { resource, x402Version } = context.paymentRequired as Partial<PaymentRequired>
   if (x402Version !== 2 || typeof resource?.url !== 'string')
     throw invalidPayment('Only x402 version 2 payment challenges are supported')
+  // Upstream does not validate the server's requirement fields; reject malformed ones as untrusted.
+  const selection: unknown = context.selectedRequirements
+  if (!isRecord(selection)) throw invalidPayment('x402 payment requirement must be an object')
+  for (const field of ['scheme', 'network', 'asset', 'payTo'] as const) {
+    const value = selection[field]
+    if (typeof value !== 'string' || value === '')
+      throw invalidPayment(`x402 payment requirement ${field} must be a non-empty string`)
+  }
+  if (selection.extra !== undefined && !isRecord(selection.extra))
+    throw invalidPayment('x402 payment requirement extra must be an object')
   return x402PaymentRequirement(context.selectedRequirements, resource.url, x402Version)
+}
+
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function getState(client: x402Client): ClientState {
   const existing = states.get(client)
   if (existing) return existing
-  const state: ClientState = { binding: undefined, creation: undefined, pending: Promise.resolve() }
+  const state: ClientState = {
+    binding: undefined,
+    creations: new Map(),
+    signing: Promise.resolve(),
+  }
   states.set(client, state)
   // Upstream hooks cannot be removed, so one hook per client serves every binding and fails closed
   // for any credential creation that the current binding did not start.
   client.onBeforePaymentCreation(async (upstream) => {
     try {
-      const creation = state.creation
-      if (creation?.paymentRequired !== upstream.paymentRequired) {
-        if (state.binding || creation)
+      const creation = state.creations.get(upstream.paymentRequired)
+      if (!creation) {
+        if (state.binding || state.creations.size > 0)
           throw new InvalidConfigurationError(
             'A bound x402 client creates payments only through its fetch',
             {},
@@ -142,6 +162,7 @@ function getState(client: x402Client): ClientState {
         return
       }
       if (creation.binding !== state.binding) throw disposed()
+      // Funding can take minutes, so it runs outside the signing lock.
       const prepared = await creation.binding.beforePayment(
         x402Requirement(upstream),
         creation.context,
@@ -151,12 +172,28 @@ function getState(client: x402Client): ClientState {
       if (creation.binding !== state.binding) throw disposed()
       if (prepared?.context !== undefined)
         throw new InvalidConfigurationError('x402 funders cannot provide credential context')
+      // Signing is serialized per client: its scheme signs one credential at a time, and a request
+      // cancelled or disposed while queued never signs.
+      creation.release = await lock(state)
+      creation.context.signal.throwIfAborted()
+      if (creation.binding !== state.binding) throw disposed()
     } catch (cause) {
       // This hook runs outside upstream credential recovery, so rejection cannot be bypassed.
       throw cause instanceof Error ? cause : new Error('Payment preparation failed')
     }
   })
   return state
+}
+
+/** Waits for the client's signing lock and returns its release. */
+async function lock(state: ClientState): Promise<() => void> {
+  const previous = state.signing
+  let release!: () => void
+  state.signing = new Promise((resolve) => {
+    release = resolve
+  })
+  await previous
+  return release
 }
 
 function disposed(): MachineFetchError {

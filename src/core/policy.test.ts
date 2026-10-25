@@ -1,5 +1,6 @@
 import fc from 'fast-check'
 import { describe, expect, test } from 'vitest'
+import type { TrustedField } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
 import type { AssetAmount, PaymentPolicy } from '../interfaces/policy.js'
 import {
@@ -258,13 +259,18 @@ describe('resolvePolicy', () => {
   })
 })
 
+const both: readonly TrustedField[] = ['currency', 'decimals']
+const none: readonly TrustedField[] = []
+
 describe('assertRequirement', () => {
   const display = (value: string, decimals: number, payment: bigint) => ({
     payment: { ...requirement, amount: payment, currency: 'USD', decimals },
     policy: { maxPayment: { amount: value, currency: 'USD' } },
-    trusted: [true],
+    trusted: [both],
   })
-  const untrusted = invalidPayment('A currency maxPayment requires metadata from a matching funder')
+  const untrusted = invalidPayment(
+    'A currency maxPayment requires currency and decimals vouched for by a matching funder',
+  )
   const assets: readonly AssetAmount[] = [
     limit('tempo:mainnet', 'PathUSD', 5n),
     limit('eip155:8453', evmChecksum, 10n),
@@ -274,7 +280,7 @@ describe('assertRequirement', () => {
     name: string
     payment: PaymentRequirement
     policy: PaymentPolicy
-    trusted?: readonly boolean[]
+    trusted?: readonly (readonly TrustedField[])[]
   }>([
     { name: 'a zero amount without a limit', payment: { ...requirement, amount: 0n }, policy: {} },
     ...[0, 255].map((decimals) => ({
@@ -291,7 +297,7 @@ describe('assertRequirement', () => {
       name: 'a display limit compared case-insensitively',
       payment: { ...requirement, currency: 'usd', decimals: 6 },
       policy: { maxPayment: { ...usd, currency: 'Usd' } },
-      trusted: [true],
+      trusted: [both],
     },
     {
       name: 'an EVM payment at its own limit, matched case-insensitively',
@@ -308,9 +314,11 @@ describe('assertRequirement', () => {
       payment: { ...evm, amount: 0n },
       policy: { maxPayment: [limit('eip155:8453', evmAsset, 0n)] },
     },
-  ])('allows $name', ({ payment, policy, trusted = [true, false] }) => {
+  ])('allows $name', ({ payment, policy, trusted = [both, none] }) => {
     for (const trustedMetadata of trusted)
-      expect(() => assertRequirement(payment, resolvePolicy(policy), trustedMetadata)).not.toThrow()
+      expect(() =>
+        assertRequirement(payment, resolvePolicy(policy), new Set(trustedMetadata)),
+      ).not.toThrow()
   })
 
   test.each<{
@@ -318,7 +326,7 @@ describe('assertRequirement', () => {
     payment: PaymentRequirement
     policy: PaymentPolicy
     error: PaymentPolicyError
-    trusted?: readonly boolean[]
+    trusted?: readonly (readonly TrustedField[])[]
   }>([
     {
       name: 'a negative amount',
@@ -340,21 +348,21 @@ describe('assertRequirement', () => {
     },
     {
       name: 'a display limit without payment currency',
-      trusted: [true],
+      trusted: [both],
       payment: { ...requirement, decimals: 6 },
       policy: { maxPayment: usd },
       error: invalidPayment('Payment currency cannot be compared with maxPayment'),
     },
     {
       name: 'a display limit in another currency',
-      trusted: [true],
+      trusted: [both],
       payment: { ...requirement, currency: 'EUR', decimals: 6 },
       policy: { maxPayment: usd },
       error: invalidPayment('Payment currency cannot be compared with maxPayment'),
     },
     {
       name: 'a display limit without payment decimals',
-      trusted: [true],
+      trusted: [both],
       payment: { ...requirement, currency: 'USD' },
       policy: { maxPayment: usd },
       error: invalidPayment('Payment decimals are required to enforce maxPayment'),
@@ -379,21 +387,21 @@ describe('assertRequirement', () => {
       payment: { ...requirement, currency: 'USD', decimals: 6 },
       policy: { maxPayment: usd },
       error: untrusted,
-      trusted: [false],
+      trusted: [none, ['currency'], ['decimals']],
     },
     {
       name: 'a large payment whose challenge overstates its decimals',
       payment: { ...requirement, amount: 10n ** 12n, currency: 'USD', decimals: 18 },
       policy: { maxPayment: { amount: '0.25', currency: 'USD' } },
       error: untrusted,
-      trusted: [false],
+      trusted: [none, ['currency'], ['decimals']],
     },
     {
       name: 'a display limit without any payment metadata',
       payment: requirement,
       policy: { maxPayment: usd },
       error: untrusted,
-      trusted: [false],
+      trusted: [none, ['currency'], ['decimals']],
     },
     {
       name: 'an EVM payment over its own limit',
@@ -425,10 +433,10 @@ describe('assertRequirement', () => {
       policy: { maxPayment: [] },
       error: limitExceeded('Payment asset has no maxPayment limit'),
     },
-  ])('rejects $name', ({ payment, policy, error, trusted = [true, false] }) => {
+  ])('rejects $name', ({ payment, policy, error, trusted = [both, none] }) => {
     for (const trustedMetadata of trusted)
       expect(
-        thrown(() => assertRequirement(payment, resolvePolicy(policy), trustedMetadata)),
+        thrown(() => assertRequirement(payment, resolvePolicy(policy), new Set(trustedMetadata))),
       ).toStrictEqual(error)
   })
 })
@@ -494,9 +502,11 @@ describe('parseUnits', () => {
         const at = parseUnits(value, decimals)
         const payment = { ...requirement, currency: 'USD', decimals }
 
-        expect(() => assertRequirement({ ...payment, amount: at }, policy, true)).not.toThrow()
+        expect(() =>
+          assertRequirement({ ...payment, amount: at }, policy, new Set(both)),
+        ).not.toThrow()
         expect(
-          thrown(() => assertRequirement({ ...payment, amount: at + 1n }, policy, true)),
+          thrown(() => assertRequirement({ ...payment, amount: at + 1n }, policy, new Set(both))),
         ).toStrictEqual(limitExceeded('Payment exceeds maxPayment'))
       }),
       properties,

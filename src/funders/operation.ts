@@ -21,7 +21,9 @@ export type Settlement = Readonly<{
 /**
  * Submits only a newly claimed operation, then waits for provider completion. A claimed operation
  * that cannot be submitted (expired quote or cancellation) is released when the store supports it,
- * because nothing was broadcast; otherwise it stays claimed for reconciliation.
+ * because nothing was broadcast, and then fails with a plain FundingError; otherwise it stays
+ * claimed for reconciliation. A bounded route that reports spending more than its quote's
+ * `maxAmountIn` needs reconciliation too.
  */
 export async function settleOperation(
   options: Readonly<{
@@ -31,6 +33,13 @@ export async function settleOperation(
     signal: AbortSignal
     submit: boolean
     pollIntervalMs: number
+    /**
+     * The caller's own cancellation, when it holds back aborting `signal` until submission starts,
+     * so a claim cancelled before submission is released rather than abandoned.
+     */
+    cancel?: AbortSignal | undefined
+    /** Called synchronously just before `route.submit`, once the claim is known submittable. */
+    onSubmit?: (() => void) | undefined
   }>,
 ): Promise<Settlement> {
   let operation = immutableSnapshot(options.operation)
@@ -38,8 +47,9 @@ export async function settleOperation(
   let reference = operation.reference
   if (options.submit) {
     // Checked synchronously before submit, so no await can let the quote expire in between.
-    const failure = unsubmittable(operation, signal)
+    const failure = unsubmittable(operation, signal, options.cancel)
     if (failure) await releaseUnsubmitted(operation, store, failure)
+    options.onSubmit?.()
   }
   try {
     if (options.submit) {
@@ -76,6 +86,10 @@ export async function settleOperation(
       const result = await route.status(operation, { signal })
       signal.throwIfAborted()
       if (result.status === 'completed') {
+        if (overspent(operation, route, result.amountIn))
+          throw new FundingError(
+            'Cross-chain route reported spending more than the quoted maximum input',
+          )
         const destinationTxs = transactionsOf(result.destinationTxs)
         return Object.freeze({
           ...(reference === undefined ? {} : { reference }),
@@ -90,6 +104,21 @@ export async function settleOperation(
   } catch (cause) {
     throw recoveryError(operation.id, reference, { cause })
   }
+}
+
+/** Whether a bounded route reports an actual spend above the quote's guaranteed maximum. */
+function overspent(
+  operation: CrossChainOperation,
+  route: CrossChainRoute,
+  amountIn: unknown,
+): boolean {
+  const { maxAmountIn } = operation.quote as Partial<Record<'maxAmountIn', unknown>>
+  return (
+    route.executionMode !== 'provider-managed' &&
+    typeof amountIn === 'bigint' &&
+    typeof maxAmountIn === 'bigint' &&
+    amountIn > maxAmountIn
+  )
 }
 
 function isText(value: unknown): value is string {
@@ -125,22 +154,38 @@ export function recoveryError(
   )
 }
 
-/** Why a claimed operation must not be submitted now, if anything. */
+/**
+ * Why a claimed operation must not be submitted now, if anything: the raw reason, kept as the cause
+ * of a recovery error, and the plain error reported once the claim is released.
+ */
 function unsubmittable(
   operation: CrossChainOperation,
   signal: AbortSignal,
-): Readonly<{ reason: unknown }> | undefined {
-  if (signal.aborted) return { reason: signal.reason }
-  if (operation.quote.expiresAt <= nowSeconds())
-    return { reason: new FundingError('Cross-chain quote expired before submission') }
+  cancel: AbortSignal | undefined,
+): Readonly<{ reason: unknown; error: FundingError }> | undefined {
+  const cancelled = signal.aborted ? signal : cancel?.aborted ? cancel : undefined
+  if (cancelled)
+    return {
+      reason: cancelled.reason,
+      error: new FundingError('Cross-chain funding was cancelled before submission', {
+        cause: cancelled.reason,
+      }),
+    }
+  if (operation.quote.expiresAt <= nowSeconds()) {
+    const error = new FundingError('Cross-chain quote expired before submission')
+    return { reason: error, error }
+  }
   return undefined
 }
 
-/** Releases a claim proven unsubmitted and rethrows its reason, or keeps it for reconciliation. */
+/**
+ * Releases a claim proven unsubmitted and then throws a plain FundingError, or keeps it for
+ * reconciliation when it cannot be released.
+ */
 async function releaseUnsubmitted(
   operation: CrossChainOperation,
   store: CrossChainOperationStore,
-  failure: Readonly<{ reason: unknown }>,
+  failure: Readonly<{ reason: unknown; error: FundingError }>,
 ): Promise<never> {
   if (!store.release) throw new FundingRecoveryError(operation.id, { cause: failure.reason })
   try {
@@ -148,5 +193,5 @@ async function releaseUnsubmitted(
   } catch (cause) {
     throw new FundingRecoveryError(operation.id, { cause })
   }
-  throw failure.reason
+  throw failure.error
 }

@@ -89,7 +89,10 @@ describe('machineFetch', () => {
       funders: [
         {
           name: 'source',
-          resolve: (value) => ({ ...value, currency: 'USD', decimals: 6 }),
+          resolve: (value) => ({
+            requirement: { ...value, currency: 'USD', decimals: 6 },
+            trusted: ['currency', 'decimals'],
+          }),
           prepare: () => {
             order.push('prepare')
             return undefined
@@ -110,7 +113,10 @@ describe('machineFetch', () => {
       funders: [
         {
           name: 'metadata',
-          resolve: (value) => ({ ...value, currency: 'USD', decimals: 6 }),
+          resolve: (value) => ({
+            requirement: { ...value, currency: 'USD', decimals: 6 },
+            trusted: ['currency', 'decimals'],
+          }),
           prepare: () => undefined,
         },
       ],
@@ -121,6 +127,17 @@ describe('machineFetch', () => {
       new LimitExceededError('Payment exceeds maxPayment'),
     )
     expect(raw).not.toHaveBeenCalled()
+  })
+
+  test('rejects a second payment under one operation ID unless allowRepay is set', async () => {
+    const { client, raw } = paymentClient()
+    const fetcher = machineFetch({ client })
+
+    await fetcher(url, { operationId: 'attempt-1' })
+    await expect(fetcher(url, { operationId: 'attempt-1' })).rejects.toStrictEqual(
+      new LimitExceededError('Operation already prepared a payment; set allowRepay to pay again'),
+    )
+    expect(raw).toHaveBeenCalledOnce()
   })
 
   test('validates policy when the wrapper is created, before binding', () => {
@@ -212,10 +229,10 @@ describe('machineFetch', () => {
   })
 
   test.each(['attempt-1', 'a', ' padded '])(
-    'operationId %j is used unchanged and never forwarded upstream',
+    'operationId %j is used unchanged and never sent to the paid server',
     async (operationId) => {
       const { client, contexts, raw } = paymentClient()
-      const fetcher = machineFetch({ client })
+      const fetcher = machineFetch({ client, allowRepay: true })
       const headers = { accept: 'application/json' }
 
       await fetcher(url, { operationId })

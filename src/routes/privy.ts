@@ -10,6 +10,17 @@ import type {
 } from '../interfaces/cross-chain.js'
 import type { EvmQuoteRequest, EvmRoute } from '../interfaces/evm.js'
 
+/** Wallet-action statuses Privy documents; any other status fails closed. */
+const actionStatuses: readonly unknown[] = [
+  'pending',
+  'succeeded',
+  'rejected',
+  'failed',
+] satisfies readonly PrivyAction['status'][]
+
+/** Longest upstream text copied into an error message. */
+const maxUpstreamText = 200
+
 /** Narrow Privy SDK surface consumed by the adapters. */
 export type PrivyClient = Readonly<{
   wallets(): Readonly<{
@@ -204,6 +215,7 @@ export function privyCrossChainRoute(
         }),
       )
       validateActionIdentity(action, configured.wallet.id, operation.reference)
+      checkStatus(action)
       if (action.status === 'pending') return Object.freeze({ status: 'pending' as const })
       if (action.status !== 'succeeded') return Object.freeze({ status: 'actionRequired' as const })
       const amounts = validateAction(action, operationTerms(operation.request))
@@ -391,12 +403,33 @@ async function waitForAction(
       }),
     )
     validateActionIdentity(action, options.wallet.id, actionId)
+    checkStatus(action)
     if (action.status !== 'pending') {
-      if (action.status !== 'succeeded') throw new FundingError(`Privy swap was ${action.status}`)
+      if (action.status !== 'succeeded')
+        throw new FundingError(`Privy swap was ${action.status}${failureReason(action)}`)
       return action
     }
     await sleep(Math.min(options.pollIntervalMs ?? 1_000, untilDeadline(deadline)), signal)
   }
+}
+
+function checkStatus(action: PrivyAction): void {
+  if (!actionStatuses.includes(action.status))
+    throw new FundingError(`Privy action status ${upstreamText(action.status)} is not recognized`)
+}
+
+/** Privy's failure message for a terminal action, when it sent one. */
+function failureReason(action: PrivyAction): string {
+  const reason = (action as Readonly<{ failure_reason?: unknown }>).failure_reason
+  return isRecord(reason) && typeof reason.message === 'string'
+    ? `: ${upstreamText(reason.message)}`
+    : ''
+}
+
+/** Quotes untrusted provider text and bounds its length, so errors stay single-line and small. */
+function upstreamText(value: unknown): string {
+  const text = JSON.stringify(value) ?? String(value)
+  return text.length > maxUpstreamText ? `${text.slice(0, maxUpstreamText)}…` : text
 }
 
 function assertWallet(actual: Address, expected: Address): void {

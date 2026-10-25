@@ -19,16 +19,29 @@ const expired: CrossChainOperation = {
 }
 const cancelled = new Error('cancelled')
 const noReference = new FundingError('Cross-chain submission has no reference')
+const cancelledBeforeSubmission = new FundingError(
+  'Cross-chain funding was cancelled before submission',
+  { cause: cancelled },
+)
+const expiredBeforeSubmission = new FundingError('Cross-chain quote expired before submission')
 const unsubmittable = [
   {
     name: 'a cancelled claim',
     options: { signal: AbortSignal.abort(cancelled) },
     reason: cancelled,
+    error: cancelledBeforeSubmission,
+  },
+  {
+    name: 'a claim whose caller cancelled while aborting was held back',
+    options: { cancel: AbortSignal.abort(cancelled) },
+    reason: cancelled,
+    error: cancelledBeforeSubmission,
   },
   {
     name: 'an expired claim',
     options: { operation: expired },
-    reason: new FundingError('Cross-chain quote expired before submission'),
+    reason: expiredBeforeSubmission,
+    error: expiredBeforeSubmission,
   },
 ]
 
@@ -116,6 +129,57 @@ describe('settleOperation', () => {
       expect(Object.isFrozen(result)).toBe(true)
     },
   )
+
+  test('announces a submission synchronously before submitting', async () => {
+    const { route, settle } = harness()
+    const order: string[] = []
+    route.submit.mockImplementation(() => {
+      order.push('submit')
+      return { reference: 'transfer' }
+    })
+    await settle({ submit: true, cancel: signal, onSubmit: () => order.push('onSubmit') })
+    expect(order).toEqual(['onSubmit', 'submit'])
+  })
+
+  test.each<{
+    name: string
+    executionMode?: 'bounded' | 'provider-managed'
+    amountIn: bigint
+    overspent: boolean
+  }>([
+    { name: 'a bounded spend above the maximum input', amountIn: 102n, overspent: true },
+    {
+      name: 'an explicitly bounded spend above the maximum input',
+      executionMode: 'bounded',
+      amountIn: 102n,
+      overspent: true,
+    },
+    { name: 'a bounded spend at the maximum input', amountIn: 101n, overspent: false },
+    {
+      name: 'a provider-managed spend above an estimated maximum',
+      executionMode: 'provider-managed',
+      amountIn: 102n,
+      overspent: false,
+    },
+  ])('checks $name', async ({ executionMode, amountIn, overspent }) => {
+    const { route, settle } = harness()
+    route.status.mockReturnValue({ ...completed, amountIn })
+    const work = settle({
+      operation: submitted,
+      route: { ...route, executionMode } as unknown as CrossChainRoute,
+    })
+    if (overspent)
+      await rejectsExactly(
+        work,
+        new FundingRecoveryError(id, {
+          reference: 'saved',
+          cause: new FundingError(
+            'Cross-chain route reported spending more than the quoted maximum input',
+          ),
+        }),
+      )
+    else await expect(work).resolves.toStrictEqual({ reference: 'saved', amountIn })
+  })
 
   test('submits the claimed quote with the live signal and saves the reference first', async () => {
     const { route, store, settle } = harness()
@@ -222,12 +286,14 @@ describe('settleOperation', () => {
   })
 
   test.each(unsubmittable)(
-    'releases $name before submission and rethrows why',
-    async ({ options, reason }) => {
+    'releases $name before submission, then fails plainly',
+    async ({ options, error }) => {
       const { route, store, settle } = harness()
-      await rejectsExactly(settle({ ...options, submit: true }), reason)
+      const onSubmit = vi.fn()
+      await rejectsExactly(settle({ ...options, onSubmit, submit: true }), error)
       expect(store.release).toHaveBeenCalledWith(id)
       expect(route.submit).not.toHaveBeenCalled()
+      expect(onSubmit).not.toHaveBeenCalled()
     },
   )
 

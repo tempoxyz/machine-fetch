@@ -385,6 +385,31 @@ describe('relayProtocolRoute', () => {
     expect(Object.isFrozen(data)).toBe(false)
   })
 
+  test('saves the request ID as the reference before submitting', async () => {
+    const order: string[] = []
+    const submit = vi.fn<NonNullable<RelayProtocolRouteOptions['submit']>>(() => {
+      order.push('submit')
+      return { reference: 'relay-request' }
+    })
+    const saveReference = vi.fn(async (reference: string) => {
+      order.push(`save ${reference}`)
+    })
+    const { relay } = route(providerQuote(), { submit })
+    await expect(
+      relay.submit({ quote: savedQuote(), request, saveReference }),
+    ).resolves.toStrictEqual({ reference: 'relay-request' })
+    expect(order).toStrictEqual(['save relay-request', 'submit'])
+  })
+
+  test('submits nothing when the reference cannot be saved', async () => {
+    const { relay, submit } = route()
+    const cause = new Error('storage down')
+    await expect(
+      relay.submit({ quote: savedQuote(), request, saveReference: () => Promise.reject(cause) }),
+    ).rejects.toBe(cause)
+    expect(submit).not.toHaveBeenCalled()
+  })
+
   test.each([
     { name: 'equal to', maxAmountIn: 105n, submitted: true },
     { name: 'below', maxAmountIn: 104n, submitted: false },
@@ -776,5 +801,117 @@ describe('provider quote parsing', () => {
       }),
       { numRuns: 300 },
     )
+  })
+})
+
+describe('provider fees', () => {
+  const fee = (amount: string, currency: unknown = sourceCurrency) => ({ amount, currency })
+  const provider = (amount: bigint) => ({
+    kind: 'provider',
+    network: source.network,
+    asset: ousd,
+    amount,
+    includedInAmountIn: true,
+  })
+  const gas = {
+    kind: 'gas' as const,
+    network: source.network,
+    asset: ousd,
+    amount: 2n,
+    includedInAmountIn: false,
+  }
+
+  test.each<{ name: string; fees: unknown; expected: readonly bigint[] }>([
+    { name: 'no fee breakdown', fees: undefined, expected: [] },
+    {
+      name: 'relayer and app fees, in that order',
+      fees: { app: fee('2'), relayer: fee('3') },
+      expected: [3n, 2n],
+    },
+    {
+      // Relay's relayerGas and relayerService itemize relayer again; gas is the source's own.
+      name: 'the parts of the relayer fee and source gas ignored',
+      fees: {
+        gas: fee('9', { address: '0x0000000000000000000000000000000000000000', chainId: 4217 }),
+        relayer: fee('3'),
+        relayerGas: fee('1'),
+        relayerService: fee('2'),
+        subsidized: fee('1'),
+      },
+      expected: [3n],
+    },
+    {
+      name: 'zero fees dropped, whatever their currency',
+      fees: { relayer: fee('0'), app: fee('0', destinationCurrency) },
+      expected: [],
+    },
+    {
+      name: 'fees taking the whole input, in a differently cased address',
+      fees: {
+        relayer: fee('105', { ...sourceCurrency, address: ousd.toUpperCase().replace('0X', '0x') }),
+      },
+      expected: [105n],
+    },
+  ])('declares $name inside the input', async ({ fees, expected }) => {
+    const { relay, guarantees } = route(quoteWith(['fees'], fees))
+    guarantees.mockReturnValue({ ...limits, fees: [gas] })
+    const quoted = (await relay.quote(request)) as BoundedCrossChainQuote
+    expect(quoted.fees).toStrictEqual([gas, ...expected.map(provider)])
+  })
+
+  test.each<{ name: string; fees: unknown; message: string }>([
+    ...[null, [], 'fees', 5].map((fees) => ({
+      name: `fees ${JSON.stringify(fees)}`,
+      fees,
+      message: 'Relay Protocol quote fees are malformed',
+    })),
+    ...[
+      null,
+      '5',
+      { amount: '5' },
+      { amount: '5', currency: 'ousd' },
+      fee('05'),
+      fee('-1'),
+      fee('1.5'),
+      fee(''),
+      { amount: 5, currency: sourceCurrency },
+    ].map((relayer) => ({
+      name: `relayer ${JSON.stringify(relayer)}`,
+      fees: { relayer },
+      message: 'Relay Protocol relayer fee is malformed',
+    })),
+    {
+      name: 'an app fee on another chain',
+      fees: { app: fee('1', { ...sourceCurrency, chainId: 8453 }) },
+      message: 'Relay Protocol app fee is not in the source asset',
+    },
+    {
+      name: 'a relayer fee in another asset',
+      fees: { relayer: fee('1', destinationCurrency) },
+      message: 'Relay Protocol relayer fee is not in the source asset',
+    },
+    {
+      name: 'a relayer fee without an address',
+      fees: { relayer: fee('1', { chainId: source.chainId }) },
+      message: 'Relay Protocol relayer fee is not in the source asset',
+    },
+    {
+      name: 'fees above the input',
+      fees: { relayer: fee('100'), app: fee('6') },
+      message: 'Relay Protocol fees exceed the quoted input',
+    },
+  ])('rejects $name', async ({ fees, message }) => {
+    const { relay, guarantees } = route(quoteWith(['fees'], fees))
+    await expect(relay.quote(request)).rejects.toStrictEqual(error(message))
+    expect(guarantees).not.toHaveBeenCalled()
+  })
+
+  test('revalidates the saved fees before submitting', async () => {
+    const { relay, submit } = route()
+    const data = quoteWith(['fees'], { relayer: fee('106') })
+    await expect(relay.submit({ quote: savedQuote({ data }), request })).rejects.toStrictEqual(
+      error('Relay Protocol fees exceed the quoted input'),
+    )
+    expect(submit).not.toHaveBeenCalled()
   })
 })

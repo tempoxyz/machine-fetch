@@ -1,4 +1,4 @@
-import type { Challenge } from 'mppx'
+import { type Challenge, Credential } from 'mppx'
 import { Mppx, type Transport } from 'mppx/client'
 import { Types as X402 } from 'mppx/x402'
 import { InvalidConfigurationError } from '../core/errors.js'
@@ -123,6 +123,7 @@ export function mppxFetch<
 >(options: MppxFetchOptions<methods, transport>): MachineFetch {
   assertFlatPolicy(options)
   const {
+    allowRepay,
     deadlineSeconds,
     funders,
     maxFundingSpend,
@@ -137,6 +138,7 @@ export function mppxFetch<
     ...mppx
   } = options
   return machineFetch({
+    allowRepay,
     client: createMppxPayment(mppx),
     deadlineSeconds,
     funders,
@@ -166,12 +168,36 @@ export function fromMppx<
   client: MppxClient<methods, transport>,
   options: FromMppxOptions<methods, transport> = {},
 ): PaymentClient<unknown> {
+  assertNotPolyfilled(client.rawFetch)
   return createMppxPayment({
     methods: client.methods,
     transport: client.transport,
     fetch: client.rawFetch,
     ...options,
+    rejectPolyfill: true,
   })
+}
+
+/** Mppx tags every payment-aware Fetch wrapper with this global symbol, across bundles. */
+const mppxFetchWrapper = Symbol.for('mppx.fetch.wrapper')
+
+/** Whether a Fetch function is an Mppx payment wrapper, which pays without machine-fetch policy. */
+function isMppxWrapper(fetch: unknown): boolean {
+  return typeof fetch === 'function' && Boolean((fetch as never)[mppxFetchWrapper])
+}
+
+/**
+ * Rejects an adapted client while any Mppx wrapper, such as the polyfill `Mppx.create` installs by
+ * default, replaces `globalThis.fetch` or is the client's raw transport: it would pay without
+ * machine-fetch's limits.
+ */
+function assertNotPolyfilled(rawFetch: unknown): void {
+  if (isMppxWrapper(globalThis.fetch))
+    throw new InvalidConfigurationError(
+      'globalThis.fetch is an Mppx payment wrapper that bypasses machine-fetch policy; create the Mppx client with polyfill: false or call Mppx.restore()',
+    )
+  if (isMppxWrapper(rawFetch))
+    throw new InvalidConfigurationError('The Mppx client raw fetch must not be a payment wrapper')
 }
 
 /**
@@ -232,14 +258,82 @@ export function mppxExtension(options: MppxExtensionOptions = {}): MppxExtension
   })
 }
 
+/**
+ * The part of an Mppx client {@link mppxCreateCredential} drives: Mppx's own challenge selection
+ * and signing. Any `Mppx.create` client fits.
+ */
+export type MppxCredentialClient<transport extends Transport.AnyTransport = Transport.Transport> =
+  Readonly<{
+    preparePayment(response: Transport.ResponseOf<transport>): Promise<
+      Readonly<{
+        challenge: Challenge.Challenge
+        createCredential(context?: never): Promise<string>
+      }>
+    >
+  }>
+
+/** Options for {@link mppxCreateCredential}. */
+export type MppxCreateCredentialOptions = Readonly<{
+  /** Extension from {@link mppxExtension} whose policy and funders gate signing. */
+  extension: MppxExtension
+  /** Method-specific credential context the host would pass to Mppx. */
+  credentialContext?: unknown
+  /**
+   * Caller-chosen operation ID. Persist it before calling so funding interrupted by a crash can be
+   * recovered; use one ID per payment.
+   * @default crypto.randomUUID()
+   */
+  operationId?: string | undefined
+  /** Cancels preparation; checked again just before signing. */
+  signal?: AbortSignal | undefined
+  /** Account that will sign the credential; see {@link MppxExtension}. */
+  payer?: string | undefined
+}>
+
+/**
+ * Creates the credential for a 402 response through machine-fetch: Mppx selects the challenge, the
+ * extension resolves, checks policy, and funds it, and only then does Mppx sign. Any rejection
+ * stops signing. The signed credential must answer the prepared challenge.
+ */
+export async function mppxCreateCredential<const transport extends Transport.AnyTransport>(
+  mppx: MppxCredentialClient<transport>,
+  response: Transport.ResponseOf<transport>,
+  options: MppxCreateCredentialOptions,
+): Promise<string> {
+  const { credentialContext, extension, operationId, payer, signal } = options
+  const payment = await mppx.preparePayment(response)
+  const { challenge } = payment
+  const prepared = await extension.preparePayment({
+    challenge,
+    credentialContext,
+    operationId,
+    payer,
+    signal,
+  })
+  signal?.throwIfAborted()
+  const context =
+    prepared?.credentialContext === undefined ? credentialContext : prepared.credentialContext
+  const credential = await payment.createCredential(context as never)
+  // A challenge.received listener may substitute its own credential; never return one for a
+  // challenge policy did not check.
+  if (Credential.deserialize(credential).challenge.id !== challenge.id)
+    throw new InvalidConfigurationError('The signed credential answers a different challenge')
+  return credential
+}
+
 function createMppxPayment<
   const methods extends Mppx.Methods,
   const transport extends Transport.AnyTransport,
 >({
   autoSwap,
-  ...config
+  maxPaymentRetries,
+  rejectPolyfill,
+  ...settings
 }: Omit<Mppx.create.Config<methods, transport>, 'onChallenge' | 'polyfill'> &
-  MppxAutoSwapOptions): PaymentClient<unknown> {
+  MppxAutoSwapOptions & { rejectPolyfill?: boolean | undefined }): PaymentClient<unknown> {
+  // Mppx retries a 402 by signing again, three times by default; one paid attempt keeps a request
+  // to one payment unless the caller asks for more (and sets allowRepay).
+  const config = { ...settings, maxPaymentRetries: maxPaymentRetries ?? 1 }
   return Object.freeze({
     funders: Object.freeze([tempoFunder(autoSwap)]),
     bind({ beforePayment }) {
@@ -250,6 +344,7 @@ function createMppxPayment<
         // and hands the hook this request's payment context.
         async fetch(input, init, context) {
           context.signal.throwIfAborted()
+          if (rejectPolyfill) assertNotPolyfilled(raw)
           return Mppx.create({
             ...config,
             fetch: raw,

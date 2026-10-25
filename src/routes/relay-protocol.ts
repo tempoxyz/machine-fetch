@@ -4,6 +4,7 @@ import { immutableSnapshot } from '../core/immutable.js'
 import { assetKey, isRecord } from '../core/validate.js'
 import type {
   BoundedCrossChainQuote,
+  CrossChainFee,
   CrossChainRequest,
   CrossChainRoute,
   EvmTokenAccount,
@@ -64,7 +65,8 @@ export type RelayProtocolCurrencyAmount = Readonly<Record<string, unknown>> &
 
 /**
  * A parsed Relay Protocol quote response. Typed fields are validated, and `details` matches the
- * request; other provider-specific fields are untrusted.
+ * request; other provider-specific fields are untrusted. The `relayer` and `app` entries of
+ * `fees` are validated too, and `quote` declares them as provider fees inside the input.
  */
 export type RelayApiQuote = Readonly<Record<string, unknown>> &
   Readonly<{
@@ -121,7 +123,9 @@ export type RelayProtocolRouteOptions = Readonly<{
    */
   balance?: boolean | ((account: EvmTokenAccount) => bigint | Promise<bigint>) | undefined
   /**
-   * Validate executable source debits, gas maxima, and quote validity before submission.
+   * Validate executable source debits, gas maxima, and quote validity before submission. Return
+   * gas and other fees outside Relay's itemization: `quote` adds the relayer and app fees Relay
+   * itemizes in the source asset as provider fees inside the input.
    * @default verifies the steps against a recomputed Relay order and bounds gas with the source client
    */
   guarantees?:
@@ -156,7 +160,20 @@ type RelayQuoteOptions = Readonly<{
   useDepositAddress?: boolean | undefined
 }>
 
-type Parsed = Readonly<{ quote: RelayApiQuote; amountIn: bigint; reference: string }>
+type Parsed = Readonly<{
+  quote: RelayApiQuote
+  amountIn: bigint
+  reference: string
+  /** Relay's itemized fees inside `amountIn`, validated against the source asset. */
+  fees: readonly CrossChainFee[]
+}>
+
+/**
+ * Relay's fee entries charged inside the input: `relayer`, its gas and service fees together
+ * (`relayerGas` and `relayerService` itemize it again), and `app`. Its `gas` entry is the
+ * source transaction's own gas, which `guarantees` bounds.
+ */
+const includedFees = ['relayer', 'app'] as const
 
 /** Field types of Relay steps; nested objects describe records and one-element arrays lists. */
 type Shape = Readonly<{ [field: string]: 'string' | 'number' | Shape | readonly [Shape] }>
@@ -229,7 +246,7 @@ export function relayProtocolRoute(
     name: options.name ?? 'relay-protocol',
     executionMode: 'bounded',
     async quote(request) {
-      const { quote, amountIn, reference } = await fetchRelayQuote(quoteOptions, request)
+      const { quote, amountIn, reference, fees } = await fetchRelayQuote(quoteOptions, request)
       // Pins hold whatever signs: a registry that disagrees refuses the quote before any callback.
       if (!viem.useDepositAddress)
         await Promise.all(
@@ -256,14 +273,19 @@ export function relayProtocolRoute(
         amountOut: request.amountOut,
         minAmountOut: request.amountOut,
         ...limits,
+        // Declared inside the input, so the funder's same-currency cap admits exactly these.
+        fees: [...limits.fees, ...fees],
       })
     },
-    async submit({ quote, request }) {
+    async submit({ quote, request, saveReference }) {
       request.signal.throwIfAborted()
       const limits = limitsOf(quote)
       const parsed = parseQuote(immutableSnapshot(quote.data), request)
       if (parsed.amountIn > limits.maxAmountIn)
         throw new FundingError('Relay Protocol quote exceeds its maximum input')
+      // Relay's request ID names the submission before anything is signed, so it is saved first: a
+      // crash after broadcasting stays reconcilable, and one before it resolves as `refunded`.
+      await saveReference?.(parsed.reference)
       return submit({ quote: parsed.quote, limits, request })
     },
     status: options.status?.bind(options) ?? viemStatus.bind(undefined, viem),
@@ -399,11 +421,55 @@ function parseQuote(value: unknown, request: CrossChainRequest): Parsed {
     (value.requestId !== undefined && value.requestId !== reference)
   )
     throw new FundingError('Relay Protocol quote steps belong to different requests')
+  const amountIn = BigInt(input.amount)
   return Object.freeze({
     quote: value as RelayApiQuote,
-    amountIn: BigInt(input.amount),
+    amountIn,
     reference,
+    fees: providerFees(value.fees, request, amountIn),
   })
+}
+
+/**
+ * Relay's relayer and app fees as provider fees inside the input. Each must be a canonical
+ * amount in the source asset, and together they cannot exceed the input; a zero fee is dropped.
+ */
+function providerFees(
+  value: unknown,
+  request: CrossChainRequest,
+  amountIn: bigint,
+): readonly CrossChainFee[] {
+  if (value === undefined) return []
+  if (!isRecord(value)) throw new FundingError('Relay Protocol quote fees are malformed')
+  const fees: CrossChainFee[] = []
+  for (const name of includedFees) {
+    const fee = value[name]
+    if (fee === undefined) continue
+    if (
+      !isRecord(fee) ||
+      !isRecord(fee.currency) ||
+      typeof fee.amount !== 'string' ||
+      !/^(0|[1-9]\d*)$/.test(fee.amount)
+    )
+      throw new FundingError(`Relay Protocol ${name} fee is malformed`)
+    const amount = BigInt(fee.amount)
+    if (amount === 0n) continue
+    if (
+      fee.currency.chainId !== request.from.chainId ||
+      !sameAddress(fee.currency.address, request.from.asset)
+    )
+      throw new FundingError(`Relay Protocol ${name} fee is not in the source asset`)
+    fees.push({
+      kind: 'provider',
+      network: request.from.network,
+      asset: request.from.asset,
+      amount,
+      includedInAmountIn: true,
+    })
+  }
+  if (fees.reduce((total, fee) => total + fee.amount, 0n) > amountIn)
+    throw new FundingError('Relay Protocol fees exceed the quoted input')
+  return fees
 }
 
 /** Spending bounds with the types execution relies on; fee details are validated by the funder. */

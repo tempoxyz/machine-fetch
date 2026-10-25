@@ -66,7 +66,12 @@ export type FakeChainState = {
   failReceipts: boolean
   /** ERC-20 transfers each receipt logs, by hash; none by default. */
   receiptTransfers: Map<string, readonly Transfer[]>
+  /** L1 data fee, in wei, the OP-stack gas price oracle reports for any transaction. */
+  l1Fee: bigint
 }
+
+/** The OP-stack gas price oracle predeploy, which an L1 data fee estimate calls. */
+export const gasPriceOracle = '0x420000000000000000000000000000000000000f'
 
 /** One ERC-20 `Transfer` a fake receipt logs. */
 export type Transfer = Readonly<{
@@ -117,6 +122,7 @@ export function fakeChain(
     receiptBlocks: new Map(),
     failReceipts: false,
     receiptTransfers: new Map(),
+    l1Fee: 0n,
   }
   const calls: RpcCall[] = []
   const sent: Hex[] = []
@@ -171,7 +177,14 @@ export function fakeChain(
           case 'eth_getBalance':
             return hex(state.nativeBalance)
           case 'eth_call':
-            return encodeAbiParameters([{ type: 'uint256' }], [state.balance])
+            return encodeAbiParameters(
+              [{ type: 'uint256' }],
+              [
+                String((first as { to?: unknown }).to).toLowerCase() === gasPriceOracle
+                  ? state.l1Fee
+                  : state.balance,
+              ],
+            )
         }
         throw new Error(`Unsupported fake RPC method ${method}`)
       },
@@ -207,6 +220,8 @@ export function relayQuote(
     gas?: readonly (string | undefined)[]
     /** Order output deadline. @default the request deadline plus ten minutes */
     orderDeadline?: number
+    /** Relay's fee breakdown, such as {@link relayFees}. @default none */
+    fees?: unknown
   }> = {},
 ): RelayApiQuote {
   const { from, to } = request
@@ -223,9 +238,10 @@ export function relayQuote(
           amount: amountIn.toString(),
           weight: '1',
         },
+        // Relay refunds to the quote's refundTo, the sender, on either chain.
         refunds: [from, to].map((account) => ({
           chainId: relayChainNames[account.chainId as 1 | 4217 | 8453],
-          recipient: account.owner,
+          recipient: from.owner,
           currency: account.asset,
           minimumAmount: '0',
           deadline: request.deadline + 600,
@@ -265,6 +281,7 @@ export function relayQuote(
   })
   return {
     requestId,
+    ...(options.fees === undefined ? {} : { fees: options.fees }),
     steps: [
       {
         id: 'approve',
@@ -333,6 +350,34 @@ export function relayQuote(
     },
   }
 }
+
+/**
+ * Relay's fee breakdown, shaped like the captured quote in relay-quote.json: `relayer` is
+ * `relayerGas` plus `relayerService` in the source asset, and `gas` is the source
+ * transaction's own gas in Tempo's 18-decimal native unit.
+ */
+export function relayFees(
+  request: Pick<CrossChainRequest, 'from'>,
+  relayerGas: bigint,
+  relayerService: bigint,
+  app = 0n,
+) {
+  const source = { chainId: request.from.chainId, address: request.from.asset, decimals: 6 }
+  const amount = (value: bigint) => ({ currency: source, amount: value.toString() })
+  return {
+    gas: {
+      currency: { chainId: request.from.chainId, address: zero, decimals: 18 },
+      amount: '684555780000000',
+    },
+    relayer: amount(relayerGas + relayerService),
+    relayerGas: amount(relayerGas),
+    relayerService: amount(relayerService),
+    app: amount(app),
+    subsidized: amount(0n),
+  }
+}
+
+const zero = '0x0000000000000000000000000000000000000000'
 
 /** A deposit-address quote: one exact transfer to a single-use address. */
 export function depositAddressQuote(

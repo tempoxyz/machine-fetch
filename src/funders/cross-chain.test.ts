@@ -9,7 +9,7 @@ import {
   InvalidConfigurationError,
   NoRouteError,
 } from '../core/errors.js'
-import { resolvePolicy } from '../core/policy.js'
+import { addSlippage, resolvePolicy } from '../core/policy.js'
 import { acquiredReceipt, availableReceipt } from '../core/receipt.js'
 import { cheapestRefusal } from '../core/refusals.js'
 import type {
@@ -89,9 +89,10 @@ function quote(
   request: CrossChainRequest,
   overrides: Readonly<Record<string, unknown>> = {},
 ): BoundedCrossChainQuote {
+  // Same-currency quotes cost the output at parity, plus slippage at most.
   return {
-    amountIn: 100n,
-    maxAmountIn: 101n,
+    amountIn: request.amountOut,
+    maxAmountIn: addSlippage(request.amountOut, 50),
     amountOut: request.amountOut,
     minAmountOut: request.amountOut,
     reference: 'quote-id',
@@ -403,12 +404,11 @@ describe('payment resolution', () => {
     for (const asset of [to.asset, to.asset.toLowerCase()]) {
       const resolved = funder.resolve?.({ ...requirement, asset })
       expect(resolved).toStrictEqual({
-        ...requirement,
-        asset: to.asset,
-        currency: 'USD',
-        decimals: 6,
+        requirement: { ...requirement, asset: to.asset, currency: 'USD', decimals: 6 },
+        trusted: ['currency', 'decimals'],
       })
       expect(Object.isFrozen(resolved)).toBe(true)
+      expect(Object.isFrozen((resolved as { requirement: object }).requirement)).toBe(true)
     }
     expect(funder.resolve?.({ ...requirement, network: 'eip155:1' })).toBeUndefined()
     expect(funder.resolve?.({ ...requirement, asset: ousd })).toBeUndefined()
@@ -507,8 +507,8 @@ describe('receipts and operation identity', () => {
     { name: 'without a reported spend', status: { status: 'completed' as const }, amount: {} },
     {
       name: 'with a reported spend',
-      status: { status: 'completed' as const, amountIn: 99n },
-      amount: { amount: 99n },
+      status: { status: 'completed' as const, amountIn: 59n },
+      amount: { amount: 59n },
     },
   ])('acquires the shortfall $name under the operation ID', async ({ status, amount }) => {
     const f = setup()
@@ -521,7 +521,7 @@ describe('receipts and operation identity', () => {
     expect(prepared).toStrictEqual({
       funding: acquiredReceipt({
         route: 'relay',
-        input: { network: from.network, asset: from.asset, quotedAmount: 100n, ...amount },
+        input: { network: from.network, asset: from.asset, quotedAmount: 60n, ...amount },
         output: { network: to.network, asset: to.asset, amount: 60n },
         reference: 'transfer-id',
       }),
@@ -1057,6 +1057,93 @@ describe('quote guarantees and funding limits', () => {
     },
   )
 
+  // The shortfall is 100 destination units; at 50 basis points the parity bound is 101 of them.
+  test.each<{
+    name: string
+    source?: Partial<typeof from>
+    fees?: readonly CrossChainFee[]
+    maxAmountIn: bigint
+    accepted: boolean
+  }>([
+    {
+      name: 'more source decimals at the bound',
+      source: { decimals: 18 },
+      maxAmountIn: 101n * 10n ** 12n,
+      accepted: true,
+    },
+    {
+      name: 'more source decimals above the bound',
+      source: { decimals: 18 },
+      maxAmountIn: 101n * 10n ** 12n + 1n,
+      accepted: false,
+    },
+    {
+      name: 'fewer source decimals at the rounded-up bound',
+      source: { decimals: 2 },
+      maxAmountIn: 1n,
+      accepted: true,
+    },
+    {
+      name: 'fewer source decimals above the bound',
+      source: { decimals: 2 },
+      maxAmountIn: 2n,
+      accepted: false,
+    },
+    {
+      name: 'another currency, which has no parity bound',
+      source: { currency: 'EUR' },
+      maxAmountIn: 1_000n,
+      accepted: true,
+    },
+    {
+      name: 'provider fees declared in the input',
+      fees: [inputFee(9n)],
+      maxAmountIn: 110n,
+      accepted: true,
+    },
+    {
+      name: 'provider fees declared in the input above the bound',
+      fees: [inputFee(8n)],
+      maxAmountIn: 110n,
+      accepted: false,
+    },
+    {
+      name: 'an included gas fee, which is not a provider fee',
+      fees: [{ ...inputFee(9n), kind: 'gas' }],
+      maxAmountIn: 110n,
+      accepted: false,
+    },
+  ])(
+    'bounds a same-currency input by the output plus slippage: $name',
+    async ({ source = {}, fees = [], maxAmountIn, accepted }) => {
+      const f = setup(
+        { quote: (request) => quote(request, { amountIn: maxAmountIn, maxAmountIn, fees }) },
+        { from: { ...from, ...source } },
+      )
+      const work = f.funder.prepare(
+        requirement,
+        context({ policy: resolvePolicy({ maxSlippageBps: 50, sameCurrencyOnly: false }) }),
+      )
+      if (accepted) await expect(work).resolves.toMatchObject({ funding: { status: 'acquired' } })
+      else await rejectsExactly(work, noRoute)
+    },
+  )
+
+  test.each<{ name: string; fees?: readonly CrossChainFee[] }>([
+    { name: 'no fees' },
+    {
+      name: 'a provider fee outside its input',
+      fees: [{ ...inputFee(9n), includedInAmountIn: false }],
+    },
+    { name: 'a provider fee in another asset', fees: [{ ...inputFee(9n), asset: gas }] },
+  ])('bounds the input of a provider-managed estimate with $name', async ({ fees }) => {
+    const f = setup({
+      executionMode: 'provider-managed',
+      quote: (request) => quote(request, { maxAmountIn: 102n, fees }),
+    })
+    await rejectsExactly(f.funder.prepare(requirement, context()), noRoute)
+  })
+
   const sourceCap = (amount: bigint) => ({ network: from.network, asset: from.asset, amount })
   const gasCap = (amount: bigint) => ({ network: from.network, asset: gas, amount })
   const overSource = { network: from.network, asset: from.asset, required: 101n, limit: 100n }
@@ -1253,7 +1340,7 @@ describe('explicit balance replenishment', () => {
     await expect(f.funder.ensureBalance(topUp({ minimum, target }))).resolves.toStrictEqual(
       acquiredReceipt({
         route: 'relay',
-        input: { network: from.network, asset: from.asset, quotedAmount: 100n },
+        input: { network: from.network, asset: from.asset, quotedAmount: target - balance },
         output: { network: to.network, asset: to.asset, amount: target - balance },
         reference: 'transfer-id',
       }),
@@ -1310,15 +1397,15 @@ describe('explicit balance replenishment', () => {
     await rejectsExactly(
       f.funder.ensureBalance(
         topUp({
-          maxFundingSpend: [{ network: from.network, asset: from.asset, amount: 100n }],
+          maxFundingSpend: [{ network: from.network, asset: from.asset, amount: 90n }],
         }),
       ),
       new NoRouteError('No trusted cross-chain route can fund the payment', {
         cause: new FundingLimitError({
           network: from.network,
           asset: from.asset,
-          required: 101n,
-          limit: 100n,
+          required: 91n,
+          limit: 90n,
         }),
       }),
     )

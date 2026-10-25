@@ -5,7 +5,7 @@
 ```ts
 
 import { Address } from 'viem';
-import type { Challenge } from 'mppx';
+import { Challenge } from 'mppx';
 import { Mppx } from 'mppx/client';
 import { Token } from 'viem/tokens';
 import { Transport } from 'mppx/client';
@@ -17,6 +17,15 @@ const client: <const methods extends Mppx.Methods, const transport extends Trans
 namespace client {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
     type Options<methods extends Mppx.Methods = Mppx.Methods, transport extends Transport.AnyTransport = Transport.Transport> = FromMppxOptions<methods, transport>;
+}
+
+// @public
+const createCredential: <const transport extends Transport.AnyTransport>(mppx: MppxCredentialClient<transport>, response: Transport.ResponseOf<transport>, options: createCredential.Options) => Promise<string>;
+
+// @public (undocumented)
+namespace createCredential {
+    type ErrorType = Errors.InvalidConfigurationErrorType | Policy.InvalidPaymentErrorType | Policy.LimitExceededErrorType | Funder_2.FundingErrorType | Errors.GlobalErrorType;
+    type Options = MppxCreateCredentialOptions;
 }
 
 // @public
@@ -36,6 +45,14 @@ type MppxClient<methods extends Mppx.Methods = Mppx.Methods, transport extends T
 }>;
 
 // @public
+type MppxCredentialClient<transport extends Transport.AnyTransport = Transport.Transport> = Readonly<{
+    preparePayment(response: Transport.ResponseOf<transport>): Promise<Readonly<{
+        challenge: Challenge.Challenge;
+        createCredential(context?: never): Promise<string>;
+    }>>;
+}>;
+
+// @public
 type MppxExtension = Readonly<{
     preparePayment(context: Readonly<{
         challenge: Challenge.Challenge;
@@ -49,11 +66,13 @@ type MppxExtension = Readonly<{
 declare namespace MppxFetch {
     export {
         MppxClient as Client,
+        MppxCredentialClient as CredentialClient,
         MppxExtension as Extension,
         MppxPreparation as Preparation,
         client,
         extension,
-        requirement
+        requirement,
+        createCredential
     }
 }
 export { MppxFetch }

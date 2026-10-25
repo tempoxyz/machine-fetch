@@ -124,6 +124,14 @@ export type MachineFetchOptions<context = never> = Readonly<{
    * payment they would fund for a different one. Unset, funders cannot check the payer.
    */
   payer?: string | undefined
+  /**
+   * Lets a second payment be prepared under an operation ID that already passed preparation, such
+   * as when the server rejects a credential. Off, a protocol client's 402 retry, or a repeated call
+   * with the same `operationId`, fails with `Policy.LimitExceededError` before signing. Tracking
+   * is in memory, per wrapper, and remembers the latest 10000 operation IDs.
+   * @default false
+   */
+  allowRepay?: boolean | undefined
 }> &
   PaymentPolicy &
   PaymentObservers
@@ -131,7 +139,8 @@ export type MachineFetchOptions<context = never> = Readonly<{
 /** Fetch's `RequestInit` plus the paid request's identity, as Mppx adds `context`. */
 export type MachineFetchRequestInit = globalThis.RequestInit & {
   /**
-   * Caller-chosen operation ID for this request's payment and funding work, never sent upstream.
+   * Caller-chosen operation ID for this request's payment and funding work, never sent to the paid
+   * server.
    * Persist it before calling so funding interrupted by a crash can be recovered; use one ID per
    * paid request.
    * @default crypto.randomUUID()

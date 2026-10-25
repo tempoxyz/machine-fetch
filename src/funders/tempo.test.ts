@@ -56,6 +56,11 @@ function swap(tokenIn: readonly Address[], slippage = 1) {
   return { context: { autoSwap: { tokenIn, slippage } } }
 }
 
+/** A resolution that vouches for the configured token's currency and decimals. */
+function vouched(resolved: PaymentRequirement) {
+  return { requirement: resolved, trusted: ['currency', 'decimals'] }
+}
+
 describe('tempoFunder', () => {
   test('returns the Mppx auto-swap context type and enforces spend ceilings by not swapping', () => {
     const funder = tempoFunder()
@@ -89,12 +94,11 @@ describe('tempoFunder', () => {
     ({ network, asset, tokenIn }) => {
       const funder = tempoFunder()
       const payment = { ...requirement, network, asset }
-      expect(funder.resolve?.(payment)).toStrictEqual({
-        ...payment,
-        asset: getAddress(asset),
-        currency: 'USD',
-        decimals: 6,
-      })
+      const resolution = funder.resolve?.(payment)
+      expect(resolution).toStrictEqual(
+        vouched({ ...payment, asset: getAddress(asset), currency: 'USD', decimals: 6 }),
+      )
+      expect(Object.isFrozen(resolution)).toBe(true)
       const prepared = funder.prepare(payment, context()) as PaymentPreparation<TempoContext>
       expect(prepared).toStrictEqual(swap(tokenIn))
       expect(Object.isFrozen(prepared)).toBe(true)
@@ -133,12 +137,9 @@ describe('tempoFunder', () => {
     const funder = tempoFunder({
       tokens: [defineToken({ addresses: { 4217: eurc }, currency: 'eur', decimals: 2 })],
     })
-    expect(funder.resolve?.({ ...requirement, asset: eurc })).toStrictEqual({
-      ...requirement,
-      asset: eurc,
-      currency: 'EUR',
-      decimals: 2,
-    })
+    expect(funder.resolve?.({ ...requirement, asset: eurc })).toStrictEqual(
+      vouched({ ...requirement, asset: eurc, currency: 'EUR', decimals: 2 }),
+    )
   })
 
   test('applies a configured token on every chain in its addresses, and only there', () => {
@@ -149,7 +150,7 @@ describe('tempoFunder', () => {
     })
     expect(
       funder.resolve?.({ ...requirement, network: 'eip155:31337', asset: ousd }),
-    ).toMatchObject({ currency: 'USD' })
+    ).toMatchObject({ requirement: { currency: 'USD' } })
     expect(
       funder.resolve?.({ ...requirement, network: 'eip155:31337', asset: eurc }),
     ).toBeUndefined()
@@ -161,7 +162,7 @@ describe('tempoFunder', () => {
 
   test('lets an earlier token declaration win over a later one for the same address', () => {
     const funder = tempoFunder({ tokens: [token(pathUsd, 'EUR'), token(pathUsd)] })
-    expect(funder.resolve?.(requirement)).toMatchObject({ currency: 'EUR' })
+    expect(funder.resolve?.(requirement)).toMatchObject({ requirement: { currency: 'EUR' } })
   })
 
   test.each([
@@ -186,6 +187,47 @@ describe('tempoFunder', () => {
       ).toStrictEqual(expected)
     },
   )
+
+  /** A Tempo mainnet token with the given decimals. */
+  const scaled = (address: Address, decimals: number) =>
+    defineToken({ addresses: { 4217: address }, currency: 'USD', decimals })
+
+  test.each([
+    { name: 'more', decimals: 18 },
+    { name: 'fewer', decimals: 2 },
+  ])(
+    'never offers an input with $name decimals, which Mppx cannot bound at parity',
+    async ({ decimals }) => {
+      const tokens = [scaled(ousd, decimals)]
+      expect(tempoFunder({ tokens }).prepare(requirement, context())).toStrictEqual(
+        swap([tempoUsdc]),
+      )
+      // The payer holds plenty of every input but none of the requested token.
+      const balance = vi.fn(({ token }: { token: Address }) =>
+        token === pathUsd ? 0n : 10n ** 30n,
+      )
+      await expect(
+        tempoFunder({ tokens, balance }).prepare(requirement, context()),
+      ).resolves.toStrictEqual({
+        context: { autoSwap: { tokenIn: [tempoUsdc], slippage: 1, fallback: false } },
+      })
+      expect(balance.mock.calls.map(([input]) => input.token)).toEqual([pathUsd, tempoUsdc])
+    },
+  )
+
+  test('allowlists inputs into a token whose decimals differ from the Mppx defaults', async () => {
+    const tokens = [scaled(eurOutput, 2), scaled(ousd, 2), scaled(eurc, 6)]
+    const payment = { ...requirement, asset: eurOutput }
+    const allowlisted = { context: { autoSwap: { tokenIn: [ousd], slippage: 1, fallback: false } } }
+    expect(tempoFunder({ tokens }).prepare(payment, context())).toStrictEqual(allowlisted)
+    const defer = vi.fn(() => false)
+    await expect(tempoFunder({ tokens, defer }).prepare(payment, context())).resolves.toStrictEqual(
+      allowlisted,
+    )
+    expect(tempoFunder({ tokens: [scaled(eurOutput, 2)] }).prepare(payment, context())).toBe(
+      autoSwapDisabled,
+    )
+  })
 
   test('disables auto-swap when nothing else is eligible', () => {
     const funder = tempoFunder({ tokens: [token(ousd, 'USD', 31337)] })
@@ -229,7 +271,9 @@ describe('tempoFunder', () => {
 
   test('turned off, still resolves trusted metadata but never swaps', () => {
     const funder = tempoFunder(false)
-    expect(funder.resolve?.(requirement)).toMatchObject({ currency: 'USD', decimals: 6 })
+    expect(funder.resolve?.(requirement)).toStrictEqual(
+      vouched({ ...requirement, currency: 'USD', decimals: 6 }),
+    )
     expect(funder.prepare(requirement, context())).toBe(autoSwapDisabled)
   })
 
@@ -246,12 +290,36 @@ describe('tempoFunder', () => {
   })
 
   test.each([
+    { intent: 'session', autoSwap: true },
+    { intent: 'session', autoSwap: false },
+    { intent: 'subscription', autoSwap: true },
+    { intent: 'subscription', autoSwap: false },
+    { intent: 'Charge', autoSwap: true },
+  ])(
+    'declines a $intent in a known token, vouching for nothing, with autoSwap $autoSwap',
+    ({ intent, autoSwap }) => {
+      // Server-sent currency and decimals must not become trusted through a non-charge intent.
+      const payment = { ...requirement, intent, currency: 'USD', decimals: 0 }
+      expect(tempoFunder(autoSwap).resolve?.(payment)).toBeUndefined()
+    },
+  )
+
+  test('vouches for the configured currency and decimals, never the challenge', () => {
+    const payment = { ...requirement, currency: 'EUR', decimals: 0 }
+    expect(tempoFunder().resolve?.(payment)).toStrictEqual(
+      vouched({ ...requirement, currency: 'USD', decimals: 6 }),
+    )
+  })
+
+  test.each([
     { name: 'lowercase', asset: tempoUsdc.toLowerCase(), resolved: true },
     { name: 'uppercase hex', asset: `0x${tempoUsdc.slice(2).toUpperCase()}`, resolved: true },
     { name: 'an uppercase prefix', asset: `0X${tempoUsdc.slice(2)}`, resolved: false },
   ])('matches a requested asset with $name as an EVM address', ({ asset, resolved }) => {
     expect(tempoFunder().resolve?.({ ...requirement, asset })).toStrictEqual(
-      resolved ? { ...requirement, asset: tempoUsdc, currency: 'USD', decimals: 6 } : undefined,
+      resolved
+        ? vouched({ ...requirement, asset: tempoUsdc, currency: 'USD', decimals: 6 })
+        : undefined,
     )
   })
 
@@ -321,7 +389,7 @@ describe('tempoFunder', () => {
     })
     expect(
       funder.resolve?.({ ...requirement, network: `eip155:${chainId}`, asset: ousd }),
-    ).toMatchObject({ currency: 'USD', decimals: 6 })
+    ).toMatchObject({ requirement: { currency: 'USD', decimals: 6 } })
   })
 })
 
@@ -535,15 +603,9 @@ describe('balances, refusals, and deferral', () => {
     )
   })
 
-  test.each<[string, number, bigint, bigint]>([
-    ['more decimals', 18, 100n, 101n * 10n ** 12n],
-    ['fewer decimals, rounding up', 2, 100n, 1n],
-    // 1_000_000 at 100 bps is 1_010_000, exactly 101 in two decimals.
-    ['fewer decimals, exactly', 2, 1_000_000n, 101n],
-    ['the same decimals', 6, 100n, 101n],
-  ])('bounds an input with %s in its own units', async (_name, decimals, amount, maxIn) => {
-    const payment = { ...requirement, amount }
-    const wide = defineToken({ addresses: { 4217: ousd }, currency: 'USD', decimals })
+  test('bounds an input at parity plus slippage', async () => {
+    const [payment, maxIn] = [requirement, 101n]
+    const wide = token(ousd)
     const balance = holding({ [ousd]: maxIn })
     const spendLimit = limited({ [ousd]: 2n * maxIn, [tempoUsdc]: 0n })
     await expect(

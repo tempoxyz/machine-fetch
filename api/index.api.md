@@ -154,7 +154,9 @@ declare namespace Funder {
         AvailableReceipt,
         FundContext as Context,
         Funder_2 as Funder,
+        FunderResolution as Resolution,
         FundingReceipt as Receipt,
+        TrustedField,
         cheapestRefusal
     }
 }
@@ -165,8 +167,14 @@ type Funder_2<context = never> = Readonly<{
     name: string;
     enforcesFundingSpend?: boolean | undefined;
     defaultDeadlineSeconds?: number | undefined;
-    resolve?: ((requirement: PaymentRequirement) => PaymentRequirement | undefined | Promise<PaymentRequirement | undefined>) | undefined;
+    resolve?: ((requirement: PaymentRequirement) => PaymentRequirement | FunderResolution | undefined | Promise<PaymentRequirement | FunderResolution | undefined>) | undefined;
     prepare(requirement: PaymentRequirement, context: FundContext): PaymentPreparation<context> | undefined | Promise<PaymentPreparation<context> | undefined>;
+}>;
+
+// @public
+type FunderResolution = Readonly<{
+    requirement: PaymentRequirement;
+    trusted: readonly TrustedField[];
 }>;
 
 // @public
@@ -560,6 +568,9 @@ type TokenBalance = (input: Readonly<{
     token: Address;
     payer?: string | undefined;
 }>) => bigint | Promise<bigint>;
+
+// @public
+type TrustedField = 'currency' | 'decimals';
 
 // (No @packageDocumentation comment for this package)
 

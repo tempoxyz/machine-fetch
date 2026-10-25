@@ -322,8 +322,13 @@ type Funder<context = never> = Readonly<{
     /**
      * Return undefined to decline, or enrich missing metadata while preserving the selected payment.
      * Funders are tried in order; omitting resolve makes this funder a catch-all.
+     *
+     * A bare requirement vouches for nothing. Return a {@link Funder.Resolution} listing the fields in
+     * `trusted` whose values come from integrator configuration, such as a configured token's
+     * `decimals`; a currency `maxPayment` is enforced only when both `currency` and `decimals`
+     * are trusted. Never list a field whose value the server sent.
      */
-    resolve?: ((requirement: Payment.Requirement) => Payment.Requirement | undefined | Promise<Payment.Requirement | undefined>) | undefined;
+    resolve?: ((requirement: Payment.Requirement) => Payment.Requirement | Funder.Resolution | undefined | Promise<Payment.Requirement | Funder.Resolution | undefined>) | undefined;
     /**
      * Called only for the first matching funder, after policy validation.
      * Ensure the requested balance or return adapter context; rejection aborts credential creation.
@@ -421,6 +426,19 @@ type RefusalAmounts = Readonly<{
 }>;
 ```
 
+#### `Funder.Resolution`
+
+A funder's resolved requirement and the fields it vouches for. Policy compares a currency `maxPayment` only with `currency` and `decimals` listed in `trusted`, so a server that sends a wrong currency or understates decimals cannot shrink the payment it is checked against.
+
+```ts
+type Resolution = Readonly<{
+    /** The selected payment, with any missing metadata filled in. */
+    requirement: Payment.Requirement;
+    /** Fields whose values come from integrator configuration, not from the server. */
+    trusted: readonly Funder.TrustedField[];
+}>;
+```
+
 #### `Funder.SourceBalanceErrorType`
 
 `Funder.SourceBalanceError` narrowed by `name`.
@@ -429,6 +447,14 @@ type RefusalAmounts = Readonly<{
 type SourceBalanceErrorType = Funder.SourceBalanceError & {
     name: 'Funder.SourceBalanceError';
 };
+```
+
+#### `Funder.TrustedField`
+
+Requirement fields a funder can vouch for from integrator configuration.
+
+```ts
+type TrustedField = 'currency' | 'decimals';
 ```
 
 ### `MachineFetch`
@@ -510,7 +536,7 @@ class DisposedError extends Errors.BaseError {
 
 #### `MachineFetch.AutoSwap`
 
-Tempo auto-swap settings for Mppx payments. `false` never swaps; `true` swaps from pathUSD and USDC; `{ tokens }` also trusts and swaps from the given Viem tokens, first and in order.
+Tempo auto-swap settings for Mppx charges. `false` never swaps; `true` swaps from Mppx's default inputs (pathUSD, USDC, and OUSD); `{ tokens }` also trusts and swaps from the given Viem tokens, first and in order. Only inputs with the requested token's decimals are offered, so Mppx's parity bound on each swap's input holds in every input's units.
 
 ```ts
 type AutoSwap = boolean | Readonly<{
@@ -518,7 +544,8 @@ type AutoSwap = boolean | Readonly<{
      * Viem tokens to swap from first, in order, on each chain in their `addresses`. They are also
      * trusted payment tokens: a Tempo payment in one resolves the token's `currency` and
      * `decimals`, which a currency `maxPayment` needs. Each must declare a `currency`. Mppx
-     * appends pathUSD and USDC to every swap list, so this sets priority and is not an allowlist.
+     * appends its default inputs to every swap list, so this sets priority and is not an
+     * allowlist, unless the requested token's decimals differ from those defaults' six.
      * @default []
      */
     tokens?: readonly Token[] | undefined;
@@ -678,7 +705,8 @@ Fetch's `RequestInit` plus the paid request's identity, as Mppx adds `context`.
 ```ts
 type RequestInit = globalThis.RequestInit & {
     /**
-     * Caller-chosen operation ID for this request's payment and funding work, never sent upstream.
+     * Caller-chosen operation ID for this request's payment and funding work, never sent to the paid
+     * server.
      * Persist it before calling so funding interrupted by a crash can be recovered; use one ID per
      * paid request.
      * @default crypto.randomUUID()
@@ -1548,7 +1576,20 @@ Mppx integration beyond `MachineFetch.create`: adapt an existing Mppx client, ex
 
 #### `MppxFetch.client`
 
-Adapts an existing Mppx client into a payment client for `MachineFetch.from`, reusing its methods, transport, and raw fetch. Mppx does not expose its other create-time settings, so supply them again in `options`. The client supplies Tempo auto-swap as its own funder; see `autoSwap`.
+Adapts an existing Mppx client into a payment client for `MachineFetch.from`, reusing its methods, transport, and raw fetch. Mppx does not expose its other create-time settings, so supply them again in `options`; `maxPaymentRetries` defaults to 1, so one request signs once. The client supplies Tempo auto-swap as its own funder; see `autoSwap`.
+
+Create the Mppx client with `polyfill: false`. A polyfilled `globalThis.fetch` pays without machine-fetch's limits, so this throws, and every request rejects, while any Mppx wrapper replaces `globalThis.fetch`.
+
+```ts
+import { MachineFetch } from 'machine-fetch'
+import { MppxFetch } from 'machine-fetch/mppx'
+import { Mppx, tempo } from 'mppx/client'
+
+const mppx = Mppx.create({ methods: [tempo({ account })], polyfill: false })
+const fetchPaid = MachineFetch.from(MppxFetch.client(mppx), {
+  maxPayment: { amount: '0.25', currency: 'USD' },
+})
+```
 
 ```ts
 const client: <const methods extends Mppx.Methods, const transport extends Transport.AnyTransport>(client: MppxFetch.Client<methods, transport>, options?: client.Options<methods, transport>) => Payment.Client<unknown>
@@ -1570,9 +1611,64 @@ Mppx create-time settings the existing client does not expose.
 type Options<methods extends Mppx.Methods = Mppx.Methods, transport extends Transport.AnyTransport = Transport.Transport> = Readonly<Omit<Mppx.create.Config<methods, transport>, 'fetch' | 'methods' | 'onChallenge' | 'polyfill' | 'transport'> & MppxAutoSwapOptions>;
 ```
 
+#### `MppxFetch.createCredential`
+
+Creates the credential for a 402 response, the supported pattern for hosts that drive an Mppx client directly. Mppx selects the challenge; the extension then resolves it, checks policy, and funds it; only then does Mppx sign. Any rejection stops signing, and a credential that answers a different challenge than the one checked is rejected. Do not run the extension from Mppx's `onChallengeReceived`, where Mppx ignores its errors.
+
+```ts
+import { MppxFetch } from 'machine-fetch/mppx'
+import { Mppx, tempo } from 'mppx/client'
+
+const mppx = Mppx.create({ methods: [tempo({ account })], polyfill: false })
+const extension = MppxFetch.extension({ maxPayment: { amount: '0.25', currency: 'USD' } })
+
+const challenge = await mppx.rawFetch(url)
+if (challenge.status === 402) {
+  const credential = await MppxFetch.createCredential(mppx, challenge, { extension, operationId })
+  const response = await mppx.rawFetch(url, { headers: { Authorization: credential } })
+}
+```
+
+```ts
+const createCredential: <const transport extends Transport.AnyTransport>(mppx: MppxFetch.CredentialClient<transport>, response: Transport.ResponseOf<transport>, options: createCredential.Options) => Promise<string>
+```
+
+#### `MppxFetch.createCredential.ErrorType`
+
+Errors `createCredential` can throw before or while signing.
+
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Policy.InvalidPaymentErrorType | Policy.LimitExceededErrorType | Funder.FundingErrorType | Errors.GlobalErrorType;
+```
+
+#### `MppxFetch.createCredential.Options`
+
+Options for `createCredential`.
+
+```ts
+type Options = Readonly<{
+    /** Extension from {@link mppxExtension} whose policy and funders gate signing. */
+    extension: MppxFetch.Extension;
+    /** Method-specific credential context the host would pass to Mppx. */
+    credentialContext?: unknown;
+    /**
+     * Caller-chosen operation ID. Persist it before calling so funding interrupted by a crash can be
+     * recovered; use one ID per payment.
+     * @default crypto.randomUUID()
+     */
+    operationId?: string | undefined;
+    /** Cancels preparation; checked again just before signing. */
+    signal?: AbortSignal | undefined;
+    /** Account that will sign the credential; see {@link MppxFetch.Extension}. */
+    payer?: string | undefined;
+}>;
+```
+
 #### `MppxFetch.extension`
 
-Creates an Mppx CLI extension backed by machine-fetch policy and funders. Each payment uses the host's operation ID, or a random one, and the host's signal, when it supplies one.
+Creates an Mppx CLI extension backed by machine-fetch policy and funders. Each payment uses the host's operation ID, or a random one, and the host's signal, when it supplies one. Without `allowRepay`, one extension prepares at most one payment per operation ID.
+
+A host that drives Mppx itself must call `createCredential`. Never call `preparePayment` from Mppx's `onChallengeReceived` or another event listener: Mppx ignores listener errors, so a policy rejection there would not stop signing.
 
 ```ts
 const extension: (options?: extension.Options) => MppxFetch.Extension
@@ -1614,6 +1710,19 @@ type Client<methods extends Mppx.Methods = Mppx.Methods, transport extends Trans
     methods: methods;
     rawFetch: Mppx.Mppx<readonly [], transport>['rawFetch'];
     transport: transport;
+}>;
+```
+
+#### `MppxFetch.CredentialClient`
+
+The part of an Mppx client `mppxCreateCredential` drives: Mppx's own challenge selection and signing. Any `Mppx.create` client fits.
+
+```ts
+type CredentialClient<transport extends Transport.AnyTransport = Transport.Transport> = Readonly<{
+    preparePayment(response: Transport.ResponseOf<transport>): Promise<Readonly<{
+        challenge: Challenge.Challenge;
+        createCredential(context?: never): Promise<string>;
+    }>>;
 }>;
 ```
 
@@ -1791,7 +1900,9 @@ type Options = Readonly<{
      */
     balance?: boolean | ((account: Evm.TokenAccount) => bigint | Promise<bigint>) | undefined;
     /**
-     * Validate executable source debits, gas maxima, and quote validity before submission.
+     * Validate executable source debits, gas maxima, and quote validity before submission. Return
+     * gas and other fees outside Relay's itemization: `quote` adds the relayer and app fees Relay
+     * itemizes in the source asset as provider fees inside the input.
      * @default verifies the steps against a recomputed Relay order and bounds gas with the source client
      */
     guarantees?: ((input: Readonly<{
@@ -1821,7 +1932,7 @@ type Options = Readonly<{
 
 #### `RelayProtocolRoute.ApiQuote`
 
-A parsed Relay Protocol quote response. Typed fields are validated, and `details` matches the request; other provider-specific fields are untrusted.
+A parsed Relay Protocol quote response. Typed fields are validated, and `details` matches the request; other provider-specific fields are untrusted. The `relayer` and `app` entries of `fees` are validated too, and `quote` declares them as provider fees inside the input.
 
 ```ts
 type ApiQuote = Readonly<Record<string, unknown>> & Readonly<{

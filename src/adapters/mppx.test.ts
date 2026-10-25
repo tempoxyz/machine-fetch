@@ -447,10 +447,12 @@ describe('mppxExtension', () => {
     })
 
     await cliExtension.preparePayment({ challenge: paymentChallenge, operationId: 'attempt-1' })
-    await cliExtension.preparePayment({ challenge: paymentChallenge, operationId: 'attempt-1' })
+    // The extension prepares one payment per operation ID.
+    await expect(
+      cliExtension.preparePayment({ challenge: paymentChallenge, operationId: 'attempt-1' }),
+    ).rejects.toBeInstanceOf(LimitExceededError)
 
     expect(prepare.mock.calls.map((call) => (call[1] as PaymentContext).operationId)).toEqual([
-      'attempt-1',
       'attempt-1',
     ])
     await vi.waitFor(() => expect(events).toHaveLength(4))

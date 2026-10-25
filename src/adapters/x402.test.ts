@@ -127,6 +127,11 @@ describe('x402Requirement', () => {
   test.each([
     { name: 'zero amount', overrides: { amount: '0' }, field: { amount: 0n } },
     {
+      name: 'missing extra',
+      overrides: { extra: undefined },
+      field: { metadata: { extra: undefined, x402Version: 2 } },
+    },
+    {
       name: 'non-EVM network',
       overrides: { network: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp' },
       field: { network: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp' },
@@ -160,9 +165,29 @@ describe('x402Requirement', () => {
       error: nonCanonicalNetwork,
     },
     { name: 'zero chain ID', overrides: { network: 'eip155:0' }, error: nonCanonicalNetwork },
+    ...(['scheme', 'network', 'asset', 'payTo'] as const).flatMap((field) =>
+      [undefined, '', 1].map((value) => ({
+        name: `${typeof value === 'string' ? 'empty' : String(value)} ${field}`,
+        overrides: { [field]: value },
+        error: new InvalidPaymentError(
+          `x402 payment requirement ${field} must be a non-empty string`,
+        ),
+      })),
+    ),
+    ...[null, 'USDC', ['USDC']].map((extra) => ({
+      name: `${JSON.stringify(extra)} extra`,
+      overrides: { extra },
+      error: new InvalidPaymentError('x402 payment requirement extra must be an object'),
+    })),
   ])('rejects a $name', ({ overrides, error }) => {
     const selectedRequirements = { ...selected, ...overrides } as unknown as PaymentRequirements
     expect(() => x402Requirement({ ...creation, selectedRequirements })).toThrow(error)
+  })
+
+  test.each([null, 'exact'])('rejects a %j selection', (selectedRequirements) => {
+    expect(() =>
+      x402Requirement({ ...creation, selectedRequirements: selectedRequirements as never }),
+    ).toThrow(new InvalidPaymentError('x402 payment requirement must be an object'))
   })
 })
 
@@ -318,36 +343,94 @@ describe('fromX402', () => {
     bound.dispose?.()
   })
 
-  test('does not prepare or sign a queued payment cancelled while another is prepared', async () => {
-    const { client, create, sign } = signingClient()
-    const transport = paywall()
-    const controller = new AbortController()
+  test('funds concurrent requests in parallel', async () => {
+    const { client, sign } = signingClient()
     const gate = deferred()
     const entered = vi.fn()
-    const bound = fromX402(client, { fetch: transport }).bind({
+    const bound = fromX402(client, { fetch: paywall() }).bind({
       async beforePayment() {
         entered()
         await gate.promise
         return undefined
       },
     })
+    const responses = [
+      bound.fetch('https://api.example.com/first', undefined, context('first')),
+      bound.fetch('https://api.example.com/second', undefined, context('second')),
+    ]
+    await vi.waitFor(() => expect(entered).toHaveBeenCalledTimes(2))
+    expect(sign).not.toHaveBeenCalled()
+    gate.resolve()
+
+    for (const response of await Promise.all(responses)) expect(await response.text()).toBe('paid')
+    expect(sign).toHaveBeenCalledTimes(2)
+    bound.dispose?.()
+  })
+
+  test.each([
+    { name: 'cancelled', dispose: false },
+    { name: 'disposed', dispose: true },
+  ])('does not sign a funded payment $name while queued for signing', async ({ dispose }) => {
+    const gate = deferred()
+    const signing = vi.fn()
+    const { client, sign } = signingClient(
+      exactScheme(
+        vi.fn(async (x402Version) => {
+          signing()
+          await gate.promise
+          return { x402Version, payload: {} }
+        }),
+      ),
+    )
+    const transport = paywall()
+    const funded = vi.fn()
+    const controller = new AbortController()
+    const reason = new Error('cancelled')
+    const bound = fromX402(client, { fetch: transport }).bind({
+      async beforePayment(_, context) {
+        funded(context.operationId)
+        return undefined
+      },
+    })
     const first = bound.fetch('https://api.example.com/first', undefined, context('first'))
-    await vi.waitFor(() => expect(entered).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(signing).toHaveBeenCalledOnce())
     const second = bound.fetch(
       'https://api.example.com/second',
       undefined,
       context('second', controller.signal),
     )
-    await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2))
-    const reason = new Error('cancelled')
-    controller.abort(reason)
+    await vi.waitFor(() => expect(funded).toHaveBeenCalledWith('second'))
+    if (dispose) bound.dispose?.()
+    else controller.abort(reason)
     gate.resolve()
 
-    await expect(first).resolves.toBeInstanceOf(Response)
-    await expect(second).rejects.toBe(reason)
-    expect(entered).toHaveBeenCalledOnce()
-    expect(create).toHaveBeenCalledOnce()
+    if (dispose) {
+      await expect(first).rejects.toStrictEqual(disposed)
+      await expect(second).rejects.toStrictEqual(disposed)
+    } else {
+      expect(await (await first).text()).toBe('paid')
+      await expect(second).rejects.toBe(reason)
+    }
     expect(sign).toHaveBeenCalledOnce()
+    expect(paidRetries(transport)).toBe(dispose ? 0 : 1)
+    bound.dispose?.()
+  })
+
+  test('releases the signing lock after a failed signature', async () => {
+    const failure = new Error('signer unavailable')
+    const sign = vi
+      .fn<SchemeNetworkClient['createPaymentPayload']>()
+      .mockRejectedValueOnce(failure)
+      .mockImplementation(async (x402Version) => ({ x402Version, payload: {} }))
+    const { client } = signingClient(exactScheme(sign))
+    const bound = fromX402(client, { fetch: paywall() }).bind({ beforePayment: free })
+
+    await expect(
+      bound.fetch('https://api.example.com/1', undefined, context('failed')),
+    ).rejects.toBe(failure)
+    const response = await bound.fetch('https://api.example.com/2', undefined, context('next'))
+
+    expect(await response.text()).toBe('paid')
     bound.dispose?.()
   })
 
@@ -582,7 +665,7 @@ describe('x402 binding lifecycle', () => {
     const preparing = bound.fetch('https://api.example.com/1', undefined, context('preparing'))
     await vi.waitFor(() => expect(first).toHaveBeenCalledOnce())
     const queued = bound.fetch('https://api.example.com/2', undefined, context('queued'))
-    await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(first).toHaveBeenCalledTimes(2))
     bound.dispose?.()
     const rebound = rebind
       ? fromX402(client, { fetch: transport }).bind({ beforePayment: second })
@@ -592,12 +675,28 @@ describe('x402 binding lifecycle', () => {
     await expect(preparing).rejects.toStrictEqual(disposed)
     await expect(queued).rejects.toStrictEqual(disposed)
 
-    expect(first).toHaveBeenCalledOnce()
+    expect(first).toHaveBeenCalledTimes(2)
     expect(second).not.toHaveBeenCalled()
-    expect(create).toHaveBeenCalledOnce()
+    expect(create).toHaveBeenCalledTimes(2)
     expect(sign).not.toHaveBeenCalled()
     expect(paidRetries(transport)).toBe(0)
     rebound?.dispose?.()
+  })
+
+  test('a binding disposed during the unpaid request never creates a credential', async () => {
+    const { client, create } = signingClient()
+    const transport = paywall()
+    const bound = fromX402(client, {
+      fetch: async (input, init) => {
+        bound.dispose?.()
+        return transport(input, init)
+      },
+    }).bind({ beforePayment: free })
+
+    await expect(
+      bound.fetch('https://api.example.com', undefined, context('unpaid')),
+    ).rejects.toStrictEqual(disposed)
+    expect(create).not.toHaveBeenCalled()
   })
 
   test('a payment whose binding is disposed during signing is not sent', async () => {

@@ -4,6 +4,7 @@ import { defineToken, type Token } from 'viem/tokens'
 import { failureCause, settleConcurrent } from '../core/concurrent.js'
 import {
   FundingError,
+  FundingLimitError,
   FundingRecoveryError,
   InsufficientFundsError,
   InvalidConfigurationError,
@@ -29,7 +30,12 @@ import type {
   EvmRoute,
   EvmToken,
 } from '../interfaces/evm.js'
-import type { FundContext, Funder, PaymentPreparation } from '../interfaces/funder.js'
+import type {
+  FundContext,
+  Funder,
+  FunderResolution,
+  PaymentPreparation,
+} from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
 
 const defaultConcurrency = 4
@@ -49,6 +55,10 @@ type Acquisition = Readonly<{
   account: Address
   requirement: PaymentRequirement
   resolved: Resolved
+  /** Unix seconds by which route execution must land, fixed before waiting for the account lock. */
+  deadline: number
+  /** Marks the moment a route may move funds, so a later timeout reports recovery. */
+  onExecute(): void
 }>
 
 type Candidate = Readonly<{
@@ -78,8 +88,13 @@ export function evmRoute(route: EvmRoute): EvmRoute {
 }
 
 /**
- * Creates a funder that acquires exact EVM payment assets through caller-trusted routes. It does
- * not enforce `maxFundingSpend`, so payment funding rejects that policy before calling it.
+ * Creates a funder that acquires exact EVM payment assets through caller-trusted routes. It enforces
+ * `maxFundingSpend` on each bounded route's `maxAmountIn` in the source asset; provider-managed
+ * routes are ineligible under it, and route gas, paid in the chain's native asset, is not counted.
+ *
+ * Acquisitions are serialized per chain and account, but nothing reserves a balance between a
+ * finished preparation and the payment it funds: two payments prepared back to back can both count
+ * the same balance, and the second then fails at signing or settlement.
  */
 export function evmFunder(options: EvmFunderOptions): Funder {
   validateOptions(options)
@@ -88,14 +103,24 @@ export function evmFunder(options: EvmFunderOptions): Funder {
   const locks = new Map<string, Promise<void>>()
   return Object.freeze({
     name: 'evm',
-    resolve(requirement) {
+    // Every bounded route's maxAmountIn is checked against the policy before execution.
+    enforcesFundingSpend: true,
+    resolve(requirement): FunderResolution | undefined {
       const resolved = resolveRequirement(requirement, configured.outputs)
       if (!resolved) return undefined
+      const { currency, decimals } = resolved.token
+      // Vouch only for configured metadata: a currency the server sent for a token configured
+      // without one passes through untrusted, so a currency maxPayment rejects the payment.
       return Object.freeze({
-        ...requirement,
-        asset: resolved.token.address,
-        decimals: resolved.token.decimals,
-        ...(resolved.token.currency ? { currency: resolved.token.currency } : {}),
+        requirement: Object.freeze({
+          ...requirement,
+          asset: resolved.token.address,
+          decimals,
+          ...(currency ? { currency } : {}),
+        }),
+        trusted: Object.freeze(
+          currency ? (['currency', 'decimals'] as const) : (['decimals'] as const),
+        ),
       })
     },
     async prepare(requirement, context) {
@@ -114,8 +139,38 @@ export function evmFunder(options: EvmFunderOptions): Funder {
         throw new InvalidConfigurationError('EVM funding account is not the payer')
       // Stryker disable next-line MethodExpression: any consistent case fold yields equal lock keys
       const key = `${resolved.chainId}:${account.toLowerCase()}`
-      return withLock(locks, key, () =>
-        acquire({ options: configured, context, client, account, requirement, resolved }),
+      const { deadlineSeconds } = context.policy
+      const deadline = nowSeconds() + deadlineSeconds
+      let executing = false
+      // The whole acquisition, including the wait for the account lock, settles by the funding
+      // deadline plus one route timeout for confirmation and verification. The timeout aborts the
+      // linked signal, which releases the lock even when a route never settles.
+      return withTimeout(
+        (signal) =>
+          withLock(locks, key, signal, () =>
+            acquire({
+              options: configured,
+              context: Object.freeze({ ...context, signal }),
+              client,
+              account,
+              requirement,
+              resolved,
+              deadline,
+              onExecute: () => {
+                executing = true
+              },
+            }),
+          ),
+        {
+          milliseconds: deadlineSeconds * 1_000 + (configured.timeoutMs ?? defaultTimeoutMs),
+          signal: context.signal,
+          timeoutError: () =>
+            executing
+              ? new FundingRecoveryError(context.operationId, {
+                  message: `EVM funding timed out after route execution started; reconcile operation ${context.operationId} before retrying`,
+                })
+              : new FundingError('EVM funding timed out before route execution'),
+        },
       )
     },
   })
@@ -123,16 +178,16 @@ export function evmFunder(options: EvmFunderOptions): Funder {
 
 /** Checks the target balance, then acquires only the shortfall through the cheapest live route. */
 async function acquire(acquisition: Acquisition): Promise<PaymentPreparation> {
-  const { options, context, client, account, requirement, resolved } = acquisition
+  const { options, context, client, account, requirement, resolved, deadline } = acquisition
   context.signal.throwIfAborted()
-  const deadline = nowSeconds() + context.policy.deadlineSeconds
   const targetBalance = await balanceOf(options, client, account, resolved.token)
   if (targetBalance >= requirement.amount)
     return Object.freeze({
       funding: availableReceipt(requirement.network, resolved.token.address, requirement.amount),
     })
   const amountOut = requirement.amount - targetBalance
-  const selected = await selectCandidate(acquisition, amountOut, deadline)
+  const selected = await selectCandidate(acquisition, amountOut)
+  acquisition.onExecute()
   const result = await selected.route.execute(
     Object.freeze({
       account,
@@ -155,6 +210,17 @@ async function acquire(acquisition: Acquisition): Promise<PaymentPreparation> {
       ...detail,
       ...(result?.reference ? { reference: result.reference } : {}),
     })
+  const amountIn = result?.amountIn
+  // A bounded route that spent more than its bound broke its contract after funds moved. A
+  // provider-managed route's maxAmountIn comes from an estimate, so its actual spend may differ.
+  if (
+    selected.route.executionMode === 'bounded' &&
+    amountIn !== undefined &&
+    !(typeof amountIn === 'bigint' && amountIn <= selected.maxAmountIn)
+  )
+    throw recovery({
+      message: `Route ${selected.route.name} reported spending more than maxAmountIn; reconcile operation ${context.operationId} before retrying`,
+    })
   const fundedBalance = await balanceOf(options, client, account, resolved.token).catch(
     (cause: unknown) => {
       throw recovery({ cause })
@@ -171,7 +237,7 @@ async function acquire(acquisition: Acquisition): Promise<PaymentPreparation> {
         network: requirement.network,
         asset: selected.tokenIn.address,
         quotedAmount: selected.quote.amountIn,
-        amount: result?.amountIn,
+        amount: amountIn,
       },
       output: { network: requirement.network, asset: resolved.token.address, amount: amountOut },
       reference: result?.reference,
@@ -180,13 +246,10 @@ async function acquire(acquisition: Acquisition): Promise<PaymentPreparation> {
 }
 
 /** Quotes every funded input against every route and returns the cheapest live candidate. */
-async function selectCandidate(
-  acquisition: Acquisition,
-  amountOut: bigint,
-  deadline: number,
-): Promise<Candidate> {
-  const { options, context, client, account, resolved } = acquisition
+async function selectCandidate(acquisition: Acquisition, amountOut: bigint): Promise<Candidate> {
+  const { options, context, client, account, requirement, resolved, deadline } = acquisition
   const slippageBps = context.policy.maxSlippageBps
+  const limits = context.policy.maxFundingSpend
   const jobs = (await fundedInputs(acquisition)).flatMap(({ balance, tokenIn }) =>
     options.routes.map((route) => ({ balance, route, tokenIn })),
   )
@@ -194,6 +257,11 @@ async function selectCandidate(
     jobs,
     options.concurrency ?? defaultConcurrency,
     async ({ balance, route, tokenIn }): Promise<Candidate | undefined> => {
+      // A provider-managed quote is an estimate, so it cannot meet a hard spending ceiling.
+      if (limits && route.executionMode === 'provider-managed')
+        throw new FundingError(
+          `EVM route ${route.name} is provider-managed and cannot enforce maxFundingSpend`,
+        )
       const quoted = await quoteRoute(
         route,
         {
@@ -214,6 +282,20 @@ async function selectCandidate(
       const quote = Object.freeze(quoted)
       if (quote.amountIn <= 0n || !isLive(quote)) return undefined
       const maxAmountIn = addSlippage(quote.amountIn, slippageBps)
+      // Within one currency, a route's own quote cannot raise the price above par plus slippage.
+      if (
+        isSameCurrency(tokenIn, resolved.token) &&
+        maxAmountIn > addSlippage(atDecimals(amountOut, resolved.token, tokenIn), slippageBps)
+      )
+        throw new FundingError(
+          `EVM route ${route.name} quote exceeds the same-currency price bound`,
+        )
+      if (limits) {
+        const debit = { network: requirement.network, asset: tokenIn.address }
+        const limit = limits.find((entry) => assetKey(entry) === assetKey(debit))?.amount ?? 0n
+        if (maxAmountIn > limit)
+          throw new FundingLimitError({ ...debit, required: maxAmountIn, limit })
+      }
       return maxAmountIn <= balance ? { route, tokenIn, quote, maxAmountIn } : undefined
     },
   )
@@ -356,9 +438,28 @@ function currencyOf(token: EvmToken): string {
   return token.currency?.toUpperCase() ?? ''
 }
 
+/** Whether both tokens carry the same configured reference currency. */
+function isSameCurrency(left: EvmToken, right: EvmToken): boolean {
+  const currency = currencyOf(left)
+  return currency !== '' && currency === currencyOf(right)
+}
+
+/** Converts an atomic amount of `from` to atomic units of `to` at par, rounding up. */
+function atDecimals(amount: bigint, from: EvmToken, to: EvmToken): bigint {
+  const scaled = amount * 10n ** BigInt(to.decimals)
+  const unit = 10n ** BigInt(from.decimals)
+  return (scaled + unit - 1n) / unit
+}
+
+/**
+ * Runs work after every earlier holder of `key` releases it. Aborting `signal` releases this
+ * holder's turn at once, so a timed-out acquisition whose route never settles cannot block the
+ * account; work that has not started yet then sees the aborted signal and stops.
+ */
 async function withLock<value>(
   locks: Map<string, Promise<void>>,
   key: string,
+  signal: AbortSignal,
   run: () => Promise<value>,
 ): Promise<value> {
   const previous = locks.get(key) ?? Promise.resolve()
@@ -368,10 +469,12 @@ async function withLock<value>(
   })
   const tail = previous.then(() => current)
   locks.set(key, tail)
-  await previous
+  signal.addEventListener('abort', release, { once: true })
   try {
+    await previous
     return await run()
   } finally {
+    signal.removeEventListener('abort', release)
     release()
   }
 }

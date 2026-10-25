@@ -55,6 +55,21 @@ export type FundContext = PaymentContext &
       Readonly<{ sameCurrencyOnly: boolean; maxSlippageBps: number; deadlineSeconds: number }>
   }>
 
+/** Requirement fields a funder can vouch for from integrator configuration. */
+export type TrustedField = 'currency' | 'decimals'
+
+/**
+ * A funder's resolved requirement and the fields it vouches for. Policy compares a currency
+ * `maxPayment` only with `currency` and `decimals` listed in `trusted`, so a server that sends a
+ * wrong currency or understates decimals cannot shrink the payment it is checked against.
+ */
+export type FunderResolution = Readonly<{
+  /** The selected payment, with any missing metadata filled in. */
+  requirement: PaymentRequirement
+  /** Fields whose values come from integrator configuration, not from the server. */
+  trusted: readonly TrustedField[]
+}>
+
 /**
  * Resolves payment metadata and makes the requested asset available. `context` is the credential
  * context type it may return; the default `never` fits every payment client.
@@ -75,11 +90,20 @@ export type Funder<context = never> = Readonly<{
   /**
    * Return undefined to decline, or enrich missing metadata while preserving the selected payment.
    * Funders are tried in order; omitting resolve makes this funder a catch-all.
+   *
+   * A bare requirement vouches for nothing. Return a {@link FunderResolution} listing the fields in
+   * `trusted` whose values come from integrator configuration, such as a configured token's
+   * `decimals`; a currency `maxPayment` is enforced only when both `currency` and `decimals`
+   * are trusted. Never list a field whose value the server sent.
    */
   resolve?:
     | ((
         requirement: PaymentRequirement,
-      ) => PaymentRequirement | undefined | Promise<PaymentRequirement | undefined>)
+      ) =>
+        | PaymentRequirement
+        | FunderResolution
+        | undefined
+        | Promise<PaymentRequirement | FunderResolution | undefined>)
     | undefined
   /**
    * Called only for the first matching funder, after policy validation.

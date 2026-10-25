@@ -23,12 +23,20 @@ import type { PaymentRequirement } from '../interfaces/payment.js'
 /** Tokens trusted and swapped from on every Tempo chain Viem lists them for. */
 const defaultTokens: readonly Token[] = [pathusd, usdce]
 
-/** Currency of the inputs Mppx appends to every auto-swap list (pathUSD and USDC). */
+/** Currency of the inputs Mppx appends to every auto-swap list (pathUSD, USDC, and OUSD). */
 const mppxDefaultInputCurrency = 'USD'
 
+/** Decimals of the inputs Mppx appends to every auto-swap list; every TIP-20 token has six. */
+const mppxDefaultInputDecimals = 6
+
+/** Fields the funder vouches for: both come from its configured token list, never the server. */
+const trusted = Object.freeze(['currency', 'decimals'] as const)
+
 /**
- * Tempo auto-swap settings for Mppx payments. `false` never swaps; `true` swaps from pathUSD and
- * USDC; `{ tokens }` also trusts and swaps from the given Viem tokens, first and in order.
+ * Tempo auto-swap settings for Mppx charges. `false` never swaps; `true` swaps from Mppx's default
+ * inputs (pathUSD, USDC, and OUSD); `{ tokens }` also trusts and swaps from the given Viem tokens,
+ * first and in order. Only inputs with the requested token's decimals are offered, so Mppx's
+ * parity bound on each swap's input holds in every input's units.
  */
 export type TempoAutoSwap =
   | boolean
@@ -37,7 +45,8 @@ export type TempoAutoSwap =
        * Viem tokens to swap from first, in order, on each chain in their `addresses`. They are also
        * trusted payment tokens: a Tempo payment in one resolves the token's `currency` and
        * `decimals`, which a currency `maxPayment` needs. Each must declare a `currency`. Mppx
-       * appends pathUSD and USDC to every swap list, so this sets priority and is not an allowlist.
+       * appends its default inputs to every swap list, so this sets priority and is not an
+       * allowlist, unless the requested token's decimals differ from those defaults' six.
        * @default []
        */
       tokens?: readonly Token[] | undefined
@@ -102,14 +111,19 @@ export type SpendLimit = (
 export type TempoContext = Readonly<{
   /**
    * `false` disables auto-swap for the payment. Otherwise Mppx tries `tokenIn` in order, then its
-   * own pathUSD and USDC defaults, with `slippage` in percent.
+   * own default inputs, with `slippage` in percent. Mppx 0.13.6 and later cap each swap's input at
+   * the missing amount plus `slippage`, in the requested token's atomic units, whatever the DEX
+   * quotes: every input offered here has the requested token's decimals, so that cap is parity.
    */
   autoSwap:
     | false
     | Readonly<{
         tokenIn: readonly Address[]
         slippage: number
-        /** `false` makes `tokenIn` an allowlist; set only when a `spendLimit` filtered it. */
+        /**
+         * `false` makes `tokenIn` an allowlist; set when a `balance` or `spendLimit` filtered it,
+         * or when Mppx's six-decimal defaults would not be bounded at parity.
+         */
         fallback?: false | undefined
       }>
 }>
@@ -140,9 +154,11 @@ function tempoContext(autoSwap: TempoContext['autoSwap']): PaymentPreparation<Te
 export const autoSwapDisabled: PaymentPreparation<TempoContext> = tempoContext(false)
 
 /**
- * The funder every Mppx entry point adds after the configured ones. It trusts metadata only for
- * known tokens, and supplies auto-swap context from machine-fetch policy immediately before
- * signing, so policy overrides the method's own auto-swap setting.
+ * The funder every Mppx entry point adds after the configured ones. It matches only Tempo charges
+ * in known tokens, vouches for their `currency` and `decimals` from its configured token list, and
+ * supplies auto-swap context from machine-fetch policy immediately before signing, so policy
+ * overrides the method's own auto-swap setting. Sessions, subscriptions, and other intents are
+ * declined: no Tempo funding and no trusted metadata.
  */
 export function tempoFunder(autoSwap: TempoAutoSwap = true): Funder<TempoContext> {
   if (typeof autoSwap !== 'boolean' && !isRecord(autoSwap))
@@ -169,21 +185,33 @@ export function tempoFunder(autoSwap: TempoAutoSwap = true): Funder<TempoContext
     // `unboundedFunding`, which planning rejects under any ceiling.
     enforcesFundingSpend: true,
     resolve(requirement) {
-      const token = find(requirement.network, requirement.asset)
-      if (requirement.protocol !== 'mpp' || requirement.method !== 'tempo' || !token)
+      // Only a charge spends just its amount, and Mppx reads auto-swap context only for charges:
+      // a session's deposit or a subscription's renewals are not bounded by the selected amount,
+      // so they get neither Tempo funding nor trusted metadata.
+      if (
+        requirement.protocol !== 'mpp' ||
+        requirement.method !== 'tempo' ||
+        requirement.intent !== 'charge'
+      )
         return undefined
+      const token = find(requirement.network, requirement.asset)
+      if (!token) return undefined
+      // Currency and decimals come from the configured token, never from the challenge.
       return Object.freeze({
-        ...requirement,
-        asset: token.address,
-        currency: token.currency,
-        decimals: token.decimals,
+        requirement: Object.freeze({
+          ...requirement,
+          asset: token.address,
+          currency: token.currency,
+          decimals: token.decimals,
+        }),
+        trusted,
       })
     },
     prepare(requirement, { policy, signal, payer }) {
       signal.throwIfAborted()
       if (policy.maxFundingSpend !== undefined) {
-        // Mppx cannot cap an auto-swap's input, so a ceiling cannot bound it. Fail loudly rather
-        // than silently turning swaps off.
+        // The context carries no per-asset ceiling for Mppx's swap, so a ceiling cannot bound it.
+        // Fail loudly rather than silently turning swaps off.
         if (autoSwap !== false)
           throw new InvalidConfigurationError(
             'Tempo auto-swap cannot enforce maxFundingSpend; set autoSwap: false or remove maxFundingSpend',
@@ -191,10 +219,14 @@ export function tempoFunder(autoSwap: TempoAutoSwap = true): Funder<TempoContext
       }
       if (autoSwap === false) return autoSwapDisabled
       const requested = find(requirement.network, requirement.asset) as TempoToken
+      // Mppx caps a swap's input at the missing amount plus slippage in the requested token's
+      // atomic units, independent of the DEX quote. That cap is parity only for an input with the
+      // same decimals; with fewer, a skewed book could take more than parity allows.
       const inputs = [...known.values()].filter(
         (token) =>
           token.network === requested.network &&
           token.address !== requested.address &&
+          token.decimals === requested.decimals &&
           (!policy.sameCurrencyOnly || token.currency === requested.currency),
       )
       const tokenIn = inputs.map((token) => token.address)
@@ -207,13 +239,22 @@ export function tempoFunder(autoSwap: TempoAutoSwap = true): Funder<TempoContext
       )
         return autoSwapDisabled
       const slippage = policy.maxSlippageBps / 100
+      // Mppx's own six-decimal inputs are bounded at parity only into a six-decimal token.
+      const allowlist = requested.decimals !== mppxDefaultInputDecimals
       if (!spendLimit && !balance && !defer)
-        return tempoContext(Object.freeze({ tokenIn: Object.freeze(tokenIn), slippage }))
+        return tempoContext(
+          Object.freeze({
+            tokenIn: Object.freeze(tokenIn),
+            slippage,
+            ...(allowlist ? { fallback: false as const } : {}),
+          }),
+        )
       return guardedSwap(readers, {
         requirement,
         requested,
         inputs,
         maxSlippageBps: policy.maxSlippageBps,
+        allowlist,
         signal,
         payer,
       })
@@ -238,6 +279,8 @@ async function guardedSwap(
     requested: TempoToken
     inputs: readonly TempoToken[]
     maxSlippageBps: number
+    /** Whether `tokenIn` must be an allowlist even when no reader filtered it. */
+    allowlist: boolean
     signal: AbortSignal
     payer: string | undefined
   }>,
@@ -262,9 +305,9 @@ async function guardedSwap(
       funding: availableReceipt(network, requested.address, requirement.amount),
     })
   }
-  // Mppx buys the whole payment amount, not the shortfall, so the swap spends at most this of its
-  // input, at parity in the requested token's units.
-  const maxAmountOut = addSlippage(requirement.amount, swap.maxSlippageBps)
+  // Mppx buys at most the whole payment amount, so the swap spends at most this of its input, at
+  // parity: every input has the requested token's decimals.
+  const maxAmountIn = addSlippage(requirement.amount, swap.maxSlippageBps)
   // An input in another currency has no exchange rate to bound it by, so it is offered unchecked:
   // a swap it cannot fund fails in Mppx's simulation, before anything is signed.
   const checked = swap.inputs.map((input) => input.currency === requested.currency)
@@ -287,9 +330,7 @@ async function guardedSwap(
   const refusals: FundingError[] = []
   for (const [index, input] of swap.inputs.entries()) {
     const token = input.address
-    // At parity, in the input's own units; its approve and the DEX's pull each count against a
-    // spending limit.
-    const maxAmountIn = inUnits(maxAmountOut, requested.decimals, input.decimals)
+    // The input's approve and the DEX's pull each count against a spending limit.
     const budget = 2n * maxAmountIn
     const owned = balances[index]
     const limit = limits[index]
@@ -327,7 +368,7 @@ async function guardedSwap(
         tokenIn: Object.freeze(eligible),
         slippage: swap.maxSlippageBps / 100,
         // Filtered inputs are an allowlist; Mppx would otherwise append its own defaults.
-        ...(spendLimit || balance ? { fallback: false as const } : {}),
+        ...(spendLimit || balance || swap.allowlist ? { fallback: false as const } : {}),
       }),
     )
   // Without a balance reader the payer may already hold the requested token: pay from it.
@@ -336,14 +377,6 @@ async function guardedSwap(
     `No Tempo auto-swap input can fund ${requirement.amount} atomic units of ${requested.address}`,
     { cause: failureCause(refusals, 'Tempo auto-swap input refusals') },
   )
-}
-
-/** `amount` in `from` decimals converted to `to` decimals, rounded up so a bound never shrinks. */
-function inUnits(amount: bigint, from: number, to: number): bigint {
-  // Stryker disable next-line EqualityOperator: equal decimals scale by one either way
-  if (to >= from) return amount * 10n ** BigInt(to - from)
-  const scale = 10n ** BigInt(from - to)
-  return (amount + scale - 1n) / scale
 }
 
 async function readBalance(
