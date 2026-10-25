@@ -1,7 +1,9 @@
 import { type PaymentCreationContext, x402Client } from '@x402/core/client'
 import { encodePaymentRequiredHeader } from '@x402/core/http'
 import type { PaymentRequired, PaymentRequirements, SchemeNetworkClient } from '@x402/core/types'
+import { usdc as viemUsdc } from 'viem/tokens'
 import { describe, expect, test, vi } from 'vitest'
+import { x402PaidFetch } from '../../test/fixtures/paid-fetch.js'
 import {
   DisposedError,
   FundingRecoveryError,
@@ -12,7 +14,7 @@ import {
 import { neverAborted } from '../core/time.js'
 import type { Funder } from '../interfaces/funder.js'
 import type { BeforePayment, PaymentContext } from '../interfaces/payment.js'
-import { fromX402, x402Fetch, x402Requirement } from './x402.js'
+import { fromX402, x402Requirement } from './x402.js'
 
 const usdc = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913'
 
@@ -208,7 +210,7 @@ describe('fromX402', () => {
   test('passes an injected transport through the convenience wrapper', async () => {
     const fake = fakeClient()
     const transport = vi.fn(async () => new Response('free'))
-    const fetch = x402Fetch(fake.client, { fetch: transport })
+    const fetch = x402PaidFetch(fake.client, { fetch: transport })
     expect(fetch.raw).toBe(transport)
     expect(await (await fetch('https://api.example.com')).text()).toBe('free')
     expect(transport).toHaveBeenCalledOnce()
@@ -216,7 +218,7 @@ describe('fromX402', () => {
   })
 
   test('defaults the transport to the global Fetch function', () => {
-    const fetch = x402Fetch(fakeClient().client)
+    const fetch = x402PaidFetch(fakeClient().client)
     expect(fetch.raw).toBe(globalThis.fetch)
     fetch.dispose()
   })
@@ -273,10 +275,31 @@ describe('fromX402', () => {
     bound.dispose?.()
   })
 
+  test.each<{ name: string; amount: string; paid: boolean }>([
+    { name: 'pays a USDC charge within a USD maxPayment', amount: '1000000', paid: true },
+    { name: 'rejects a USDC charge over a USD maxPayment', amount: '1000001', paid: false },
+  ])('$name with configured tokens and no funder', async ({ amount, paid }) => {
+    const { client, sign } = signingClient()
+    const fetch = x402PaidFetch(client, {
+      fetch: paywall(),
+      maxPayment: { value: '1', currency: 'USD' },
+      tokens: [viemUsdc],
+    })
+
+    const result = fetch(`https://api.example.com/?amount=${amount}`)
+    if (paid) expect(await (await result).text()).toBe('paid')
+    else
+      await expect(result).rejects.toStrictEqual(
+        new LimitExceededError('Payment exceeds maxPayment'),
+      )
+    expect(sign).toHaveBeenCalledTimes(paid ? 1 : 0)
+    fetch.dispose()
+  })
+
   test('passes the configured payer to funders', async () => {
     const payer = '0x0000000000000000000000000000000000000003'
     const prepare = vi.fn<Funder['prepare']>(() => undefined)
-    const fetch = x402Fetch(signingClient().client, {
+    const fetch = x402PaidFetch(signingClient().client, {
       fetch: paywall(),
       funders: [{ name: 'test', prepare }],
       payer,
@@ -292,7 +315,7 @@ describe('fromX402', () => {
     const controller = new AbortController()
     const { client, sign } = signingClient()
     const seen: [bigint, string, AbortSignal][] = []
-    const fetch = x402Fetch(client, {
+    const fetch = x402PaidFetch(client, {
       fetch: paywall(),
       funders: [
         {
@@ -533,7 +556,7 @@ describe('fromX402', () => {
       ),
     )
     const transport = paywall()
-    const fetch = x402Fetch(client, { fetch: transport })
+    const fetch = x402PaidFetch(client, { fetch: transport })
     const controller = new AbortController()
     const first = fetch('https://api.example.com', {
       operationId: 'retried',
@@ -890,7 +913,7 @@ describe('x402 structured preparation failures', () => {
     const { client } = signingClient(exactScheme(sign))
     client.onPaymentCreationFailure(recover)
     const transport = paywall()
-    const fetch = x402Fetch(client, {
+    const fetch = x402PaidFetch(client, {
       fetch: transport,
       funders: [
         {
@@ -923,7 +946,7 @@ describe('x402 structured preparation failures', () => {
 
 test('preserves transport failures before credential creation', async () => {
   const failure = new Error('transport unavailable')
-  const fetch = x402Fetch(fakeClient().client, {
+  const fetch = x402PaidFetch(fakeClient().client, {
     fetch: async () => {
       throw failure
     },

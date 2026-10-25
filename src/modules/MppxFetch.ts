@@ -1,6 +1,6 @@
 /**
- * mppx integration: create a paid Fetch function from mppx methods, adapt an existing mppx client,
- * extend the mppx CLI, or normalize an mppx challenge.
+ * mppx integration: adapt an mppx client for `MachineFetch.create`, extend the mppx CLI, create
+ * credentials for hosts that drive mppx, or normalize an mppx challenge.
  * @module
  */
 import type { Challenge } from 'mppx'
@@ -13,14 +13,11 @@ import {
   type MppxCredentialClient,
   type MppxExtension,
   type MppxExtensionOptions,
-  type MppxFetchOptions,
   mppxCreateCredential,
   mppxExtension,
-  mppxFetch,
   mppxRequirement,
 } from '../adapters/mppx.js'
 import type {
-  MachineFetch,
   PaymentClient as PaymentClientBase,
   PaymentRequirement,
 } from '../interfaces/payment.js'
@@ -41,52 +38,17 @@ export type {
   TempoAutoSwap as AutoSwap,
   TokenBalance as AutoSwapBalance,
 } from '../funders/tempo.js'
-export type { MachineFetch } from '../interfaces/payment.js'
 
 /** The payment client {@link client} returns: a `Payment.Client` that pays through Mppx. */
 export interface PaymentClient extends PaymentClientBase<unknown> {}
 
 /**
- * Creates a paid Fetch function from mppx methods plus machine-fetch funders and policy. mppx pays
- * both MPP and x402 challenges: add the `evm` method for x402 offers on EVM chains. Tempo payments
- * in pathUSD, USDC.e, or OUSD swap from the others atomically when the wallet lacks the requested
- * token; see `autoSwap`.
- *
- * @example
- * ```ts
- * import { MppxFetch } from 'machine-fetch/mppx'
- * import { evm, tempo } from 'mppx/client'
- *
- * const fetchPaid = MppxFetch.create({
- *   methods: [tempo.charge({ account }), evm({ account })],
- *   maxPayment: { value: '0.25', currency: 'USD' },
- * })
- * const response = await fetchPaid('https://api.example.com/data')
- * ```
- */
-export const create: <
-  const methods extends Mppx.Methods,
-  const transport extends Transport.AnyTransport = Transport.Transport,
->(
-  options: create.Options<methods, transport>,
-) => MachineFetch = mppxFetch
-
-/** Types attached to {@link create}. */
-export declare namespace create {
-  /** Options for {@link create}: mppx's own options, minus `onChallenge` and `polyfill`, plus machine-fetch's. */
-  type Options<
-    methods extends Mppx.Methods = Mppx.Methods,
-    transport extends Transport.AnyTransport = Transport.Transport,
-  > = MppxFetchOptions<methods, transport>
-  /** Errors {@link create} can throw while validating options. */
-  type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType
-}
-
-/**
- * Adapts an existing mppx client into a payment client for `MachineFetch.from`, reusing its
- * methods, transport, and raw fetch. mppx does not expose its other create-time settings, so supply
- * them again in `options`; `maxPaymentRetries` defaults to 1, so one request signs once. The
- * client supplies Tempo auto-swap as its own funder; see `autoSwap`.
+ * Adapts an mppx client into a payment client for `MachineFetch.create`, reusing its methods,
+ * transport, and raw fetch. mppx pays both MPP and x402 challenges: add the `evm` method for x402
+ * offers on EVM chains. mppx does not expose its other create-time settings, so supply them again
+ * in `options`; `maxPaymentRetries` defaults to 1, so one request signs once. The client supplies
+ * Tempo auto-swap as its own funder: Tempo payments in pathUSD, USDC.e, or OUSD swap from the
+ * others atomically when the wallet lacks the requested token; see `autoSwap`.
  *
  * Create the mppx client with `polyfill: false`. A polyfilled `globalThis.fetch` pays without
  * machine-fetch's limits, so this throws, and every request rejects, while any mppx wrapper
@@ -99,7 +61,8 @@ export declare namespace create {
  * import { Mppx, tempo } from 'mppx/client'
  *
  * const mppx = Mppx.create({ methods: [tempo.charge({ account })], polyfill: false })
- * const fetchPaid = MachineFetch.from(MppxFetch.client(mppx), {
+ * const fetchPaid = MachineFetch.create({
+ *   client: MppxFetch.client(mppx),
  *   maxPayment: { value: '0.25', currency: 'USD' },
  * })
  * ```

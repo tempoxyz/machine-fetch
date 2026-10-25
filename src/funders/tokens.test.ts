@@ -3,7 +3,8 @@ import { base, tempo } from 'viem/chains'
 import { defineToken, ousd, type Token, usdc } from 'viem/tokens'
 import { describe, expect, test } from 'vitest'
 import { InvalidConfigurationError } from '../core/errors.js'
-import { evmAmount, evmTokenAccount } from './tokens.js'
+import { assetKey } from '../core/validate.js'
+import { evmAmount, evmTokenAccount, tokenMetadata } from './tokens.js'
 
 const owner = '0x1111111111111111111111111111111111111111'
 const baseUsdc = getAddress(usdc.addresses[base.id])
@@ -165,5 +166,104 @@ describe('evmTokenAccount', () => {
     },
   ])('rejects $name', ({ parameters, message }) => {
     expect(() => evmTokenAccount(parameters)).toThrow(new InvalidConfigurationError(message))
+  })
+})
+
+describe('tokenMetadata', () => {
+  const key = assetKey({ network: 'eip155:8453', asset: baseUsdc })
+  const invalid = (message: string) => new InvalidConfigurationError(message)
+
+  test.each<{ name: string; tokens: readonly Token[] | undefined; size: number }>([
+    { name: 'no tokens', tokens: undefined, size: 0 },
+    { name: 'an empty list', tokens: [], size: 0 },
+    {
+      name: 'a Viem token on every chain it lists',
+      tokens: [usdc],
+      size: Object.keys(usdc.addresses).length,
+    },
+    { name: 'a plain token object', tokens: [{ ...token() } as Token], size: 1 },
+    {
+      name: 'tokens agreeing on one address, in any currency case',
+      tokens: [
+        token(),
+        token({
+          currency: 'usd',
+          addresses: { [base.id]: baseUsdc.toLowerCase() as `0x${string}` },
+        }),
+      ],
+      size: 1,
+    },
+  ])('accepts $name', ({ tokens, size }) => {
+    const metadata = tokenMetadata(tokens)
+    expect(metadata.size).toBe(size)
+    if (size > 0) expect(metadata.get(key)).toMatchObject({ decimals: 6 })
+  })
+
+  test.each<{ name: string; tokens: unknown; error: string }>([
+    { name: 'a non-array', tokens: usdc, error: 'tokens must be an array' },
+    { name: 'a null token', tokens: [null], error: 'Each token must be a Viem token' },
+    { name: 'a string token', tokens: ['usdc'], error: 'Each token must be a Viem token' },
+    {
+      name: 'no currency',
+      tokens: [token({ currency: undefined })],
+      error: 'Token currency is required',
+    },
+    {
+      name: 'a blank currency',
+      tokens: [token({ currency: ' ' })],
+      error: 'Token currency is required',
+    },
+    {
+      name: 'fractional decimals',
+      tokens: [token({ decimals: 6.5 })],
+      error: 'Token decimals must be an integer from 0 to 255',
+    },
+    {
+      name: 'decimals past 255',
+      tokens: [token({ decimals: 256 })],
+      error: 'Token decimals must be an integer from 0 to 255',
+    },
+    {
+      name: 'string decimals',
+      tokens: [{ ...token(), decimals: '6' }],
+      error: 'Token decimals must be an integer from 0 to 255',
+    },
+    {
+      name: 'no addresses',
+      tokens: [{ ...token(), addresses: null }],
+      error: 'Token addresses must be an object',
+    },
+    {
+      name: 'chain ID 0',
+      tokens: [token({ addresses: { 0: baseUsdc } })],
+      error: 'Token chain IDs must be positive safe integers',
+    },
+    {
+      name: 'an unsafe chain ID',
+      tokens: [token({ addresses: { '9007199254740993': baseUsdc } as never })],
+      error: 'Token chain IDs must be positive safe integers',
+    },
+    {
+      name: 'a malformed address',
+      tokens: [token({ addresses: { [base.id]: '0x1234' } })],
+      error: 'Token address on chain 8453 must be an EVM address',
+    },
+    {
+      name: 'an address-like object',
+      tokens: [token({ addresses: { [base.id]: addressLike } })],
+      error: 'Token address on chain 8453 must be an EVM address',
+    },
+    {
+      name: 'conflicting currencies for one address',
+      tokens: [token(), token({ currency: 'EUR' })],
+      error: `Tokens configure conflicting metadata for ${baseUsdc} on chain 8453`,
+    },
+    {
+      name: 'conflicting decimals for one address',
+      tokens: [token(), token({ decimals: 18 })],
+      error: `Tokens configure conflicting metadata for ${baseUsdc} on chain 8453`,
+    },
+  ])('rejects $name', ({ tokens, error }) => {
+    expect(() => tokenMetadata(tokens as never)).toThrow(invalid(error))
   })
 })

@@ -1,5 +1,6 @@
 import { x402Client } from '@x402/core/client'
 import { ExactEvmScheme } from '@x402/evm/exact/client'
+import { MachineFetch } from 'machine-fetch'
 import { EvmFunder } from 'machine-fetch/evm'
 import { X402Fetch } from 'machine-fetch/x402'
 import type { Chain, Client, PrivateKeyAccount, Transport } from 'viem'
@@ -24,7 +25,8 @@ export async function run(
       currency: 'USD',
       decimals: 6,
     })
-  const fetchPaid = X402Fetch.from(client, {
+  const fetchPaid = MachineFetch.create({
+    client: X402Fetch.client(client),
     funders: [
       EvmFunder.create({
         inputs: [token(deployment.tokenIn)],

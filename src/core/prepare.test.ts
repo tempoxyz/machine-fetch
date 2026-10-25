@@ -1,3 +1,4 @@
+import { defineToken } from 'viem/tokens'
 import { describe, expect, test, vi } from 'vitest'
 import { type ObservedEvent as MachineFetchEvent, observe } from '../../test/observe.js'
 import type { Funder, PaymentPlan, PaymentPreparation, TrustedField } from '../interfaces/funder.js'
@@ -104,7 +105,7 @@ describe('planPayment', () => {
   // The challenge claims 18 decimals, which would let 10^12 units pass a $0.25 cap.
   const claimed = { ...requirement, amount: 10n ** 12n, currency: 'USD', decimals: 18 }
   const untrusted = new InvalidPaymentError(
-    'A currency maxPayment requires currency and decimals vouched for by a matching funder',
+    'A currency maxPayment requires currency and decimals vouched for by a matching funder or configured token',
     {},
   )
   const vouching = (trusted: readonly TrustedField[]): Funder => ({
@@ -531,6 +532,126 @@ describe('planPayment', () => {
       expect(resolve).not.toHaveBeenCalled()
     },
   )
+})
+
+describe('configured tokens', () => {
+  const usd = defineToken({
+    addresses: { 8453: checksum(asset) as `0x${string}` },
+    currency: 'USD',
+    decimals: 6,
+  })
+  const eur = defineToken({
+    addresses: { 8453: asset as `0x${string}` },
+    currency: 'EUR',
+    decimals: 6,
+  })
+  const cap = { maxPayment: { value: '0.1', currency: 'USD' } }
+  const conflict = new InvalidPaymentError(
+    'Payment currency or decimals conflict with token configuration',
+    {},
+  )
+  const untrusted = new InvalidPaymentError(
+    'A currency maxPayment requires currency and decimals vouched for by a matching funder or configured token',
+    {},
+  )
+  const vouching = (
+    trusted: readonly TrustedField[],
+    metadata: Partial<PaymentRequirement> = {},
+  ): Funder => ({
+    name: 'metadata',
+    resolve: (selected) => ({ requirement: { ...selected, ...metadata }, trusted }),
+    prepare: vi.fn(),
+  })
+
+  test.each<{ name: string; selected: PaymentRequirement; funders?: readonly Funder[] }>([
+    { name: 'a payment without metadata', selected: requirement },
+    {
+      name: 'server metadata that agrees, in any case',
+      selected: { ...requirement, currency: 'usd', decimals: 6 },
+    },
+    {
+      name: 'a catch-all funder',
+      selected: requirement,
+      funders: [{ name: 'any', prepare: vi.fn() }],
+    },
+    { name: 'a funder vouching for nothing', selected: requirement, funders: [vouching([])] },
+    {
+      name: 'a funder vouching only for currency',
+      selected: requirement,
+      funders: [vouching(['currency'], { currency: 'USD' })],
+    },
+    {
+      name: 'a funder vouching only for decimals',
+      selected: requirement,
+      funders: [vouching(['decimals'], { decimals: 6 })],
+    },
+  ])('trusts the token currency and decimals for $name', async ({ selected, funders }) => {
+    const paymentPlan = await planPayment(selected, { ...cap, funders, tokens: [usd] })
+
+    expect(paymentPlan.requirement).toMatchObject({ currency: 'USD', decimals: 6 })
+    expect(paymentPlan.trusted).toStrictEqual(['currency', 'decimals'])
+    expect(Object.isFrozen(paymentPlan.requirement)).toBe(true)
+    await expect(
+      planPayment({ ...selected, amount: 100_001n }, { ...cap, funders, tokens: [usd] }),
+    ).rejects.toStrictEqual(new LimitExceededError('Payment exceeds maxPayment'))
+  })
+
+  test.each<{ name: string; selected: PaymentRequirement; funders?: readonly Funder[] }>([
+    { name: 'a server currency', selected: { ...requirement, currency: 'EUR' } },
+    { name: 'server decimals', selected: { ...requirement, decimals: 18 } },
+    {
+      name: 'a currency only the funder vouches for',
+      selected: requirement,
+      funders: [vouching(['currency'], { currency: 'EUR' })],
+    },
+    {
+      name: 'decimals only the funder vouches for',
+      selected: requirement,
+      funders: [vouching(['decimals'], { decimals: 18 })],
+    },
+  ])('rejects $name that conflicts with the token', async ({ selected, funders }) => {
+    await expect(planPayment(selected, { ...cap, funders, tokens: [usd] })).rejects.toStrictEqual(
+      conflict,
+    )
+  })
+
+  test.each<{ name: string; selected: PaymentRequirement }>([
+    { name: 'another chain', selected: { ...requirement, network: 'eip155:1' } },
+    { name: 'another asset', selected: { ...requirement, asset: recipient } },
+    { name: 'a non-EVM network', selected: solana },
+  ])('leaves a payment on $name untrusted', async ({ selected }) => {
+    await expect(planPayment(selected, { ...cap, tokens: [usd] })).rejects.toStrictEqual(untrusted)
+    await expect(planPayment(selected, { tokens: [usd] })).resolves.toMatchObject({
+      requirement: selected,
+      trusted: [],
+    })
+  })
+
+  test('prefers metadata a matching funder vouches for', async () => {
+    const funders = [vouching(['currency', 'decimals'], { currency: 'USD', decimals: 6 })]
+
+    await expect(
+      planPayment(requirement, { ...cap, funders, tokens: [eur] }),
+    ).resolves.toMatchObject({
+      requirement: { currency: 'USD', decimals: 6 },
+      trusted: ['currency', 'decimals'],
+    })
+  })
+
+  test('rejects invalid tokens when the lifecycle is created', () => {
+    expect(() => createPaymentLifecycle({ tokens: [{ ...usd, currency: '' }] as never })).toThrow(
+      configuration('Token currency is required'),
+    )
+  })
+
+  test('applies tokens to each payment the lifecycle prepares', async () => {
+    const beforePayment = createBeforePayment({ ...cap, tokens: [usd] })
+
+    await expect(beforePayment(requirement, context())).resolves.toBeUndefined()
+    await expect(
+      beforePayment({ ...requirement, amount: 100_001n }, { ...context(), operationId: 'other' }),
+    ).rejects.toStrictEqual(new LimitExceededError('Payment exceeds maxPayment'))
+  })
 })
 
 describe('opaque plans', () => {

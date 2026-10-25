@@ -69,14 +69,16 @@ Install `mppx` only when you use `machine-fetch/mppx`.
 ### mppx
 
 ```ts
+import { MachineFetch } from 'machine-fetch'
 import { MppxFetch } from 'machine-fetch/mppx'
-import { tempo } from 'mppx/client'
+import { Mppx, tempo } from 'mppx/client'
 import { privateKeyToAccount } from 'viem/accounts'
 
 const account = privateKeyToAccount(process.env.TEMPO_PRIVATE_KEY as `0x${string}`)
+const mppx = Mppx.create({ methods: [tempo.charge({ account })], polyfill: false })
 
-const fetchPaid = MppxFetch.create({
-  methods: [tempo.charge({ account })],
+const fetchPaid = MachineFetch.create({
+  client: MppxFetch.client(mppx),
   maxPayment: { value: '0.25', currency: 'USD' },
   maxSlippageBps: 50,
 })
@@ -91,26 +93,27 @@ node pay.js
 # → 200 OK
 ```
 
-Tempo charges in pathUSD, USDC.e, or OUSD swap from the others, atomically with the payment, when the wallet lacks the requested token. Machine-fetch's `maxSlippageBps` and `sameCurrencyOnly` govern the swap, and a swap never spends more than the payment plus `maxSlippageBps` at parity, whatever the DEX quotes. Policy accepts only charges, so sessions and subscriptions are rejected. Pass `autoSwap: { tokens }` to spend other Viem tokens first, add `only: true` to spend only them, or pass `autoSwap: false` to never swap. Under `maxFundingSpend`, only inputs with a ceiling are swapped from.
+`MachineFetch.create` is the one way to build a paid Fetch: pass it a protocol client and your limits. Create the mppx client with `polyfill: false`; a polyfilled `globalThis.fetch` would pay without limits, so `MppxFetch.client` rejects it.
+
+Tempo charges in pathUSD, USDC.e, or OUSD swap from the others, atomically with the payment, when the wallet lacks the requested token. Machine-fetch's `maxSlippageBps` and `sameCurrencyOnly` govern the swap, and a swap never spends more than the payment plus `maxSlippageBps` at parity, whatever the DEX quotes. Policy accepts only charges, so sessions and subscriptions are rejected. Pass `MppxFetch.client(mppx, { autoSwap: { tokens } })` to spend other Viem tokens first, add `only: true` to spend only them, or pass `autoSwap: false` to never swap. Under `maxFundingSpend`, only inputs with a ceiling are swapped from.
 
 ### Paying x402 endpoints
 
-mppx pays both MPP and x402 challenges. Add the `evm` method and x402 offers are paid on EVM chains, under the same policy:
+mppx pays both MPP and x402 challenges. Add the `evm` method and x402 offers are paid on EVM chains, under the same policy. A USD limit needs trusted currency and decimals: Tempo's stablecoins are built in, and `tokens` vouches for others, such as Base USDC:
 
 ```ts
-import { Evm } from 'machine-fetch/evm'
+import { MachineFetch } from 'machine-fetch'
 import { MppxFetch } from 'machine-fetch/mppx'
-import { evm, tempo } from 'mppx/client'
-import { base, tempo as tempoChain } from 'viem/chains'
-import { pathusd, usdc } from 'viem/tokens'
+import { evm, Mppx, tempo } from 'mppx/client'
+import { usdc } from 'viem/tokens'
 
-const fetchPaid = MppxFetch.create({
-  methods: [tempo.charge({ account }), evm({ account })],
-  // One limit per asset, in the token's own units.
-  maxPayment: [
-    Evm.amount({ token: pathusd, chainId: tempoChain.id, value: '1' }),
-    Evm.amount({ token: usdc, chainId: base.id, value: '1' }),
-  ],
+const mppx = Mppx.create({ methods: [tempo.charge({ account }), evm({ account })], polyfill: false })
+
+const fetchPaid = MachineFetch.create({
+  client: MppxFetch.client(mppx),
+  maxPayment: { value: '1', currency: 'USD' },
+  // Trusted metadata: USDC is USD with 6 decimals on every chain Viem lists.
+  tokens: [usdc],
 })
 ```
 
@@ -118,20 +121,21 @@ const fetchPaid = MppxFetch.create({
 <summary>Already using Coinbase's <code>@x402/fetch</code>?</summary>
 <br>
 
-Wrap your configured client instead. Its registered schemes and hooks stay active:
+Adapt your configured client instead. Its registered schemes and hooks stay active:
 
 ```sh
 npm i machine-fetch @x402/core @x402/fetch @x402/evm viem
 ```
 
 ```ts
-import { Evm } from 'machine-fetch/evm'
+import { MachineFetch } from 'machine-fetch'
 import { X402Fetch } from 'machine-fetch/x402'
-import { base } from 'viem/chains'
 import { usdc } from 'viem/tokens'
 
-const fetchPaid = X402Fetch.from(x402, {
-  maxPayment: [Evm.amount({ token: usdc, chainId: base.id, value: '0.10' })],
+const fetchPaid = MachineFetch.create({
+  client: X402Fetch.client(x402),
+  maxPayment: { value: '0.10', currency: 'USD' },
+  tokens: [usdc],
 })
 ```
 
@@ -143,23 +147,26 @@ const fetchPaid = X402Fetch.from(x402, {
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-dark.svg">
-  <img src="./docs/assets/architecture-light.svg" alt="Your app calls MppxFetch.create, which pays the API over MPP or x402 after checking the policy, which calls funders when needed." width="100%">
+  <img src="./docs/assets/architecture-light.svg" alt="Your app calls MachineFetch.create, which pays the API over MPP or x402 after checking the policy, which calls funders when needed." width="100%">
 </picture>
 
-`MppxFetch.create` wraps mppx, which handles MPP and x402. The policy caps every payment before anything is signed, and funders acquire the token when the wallet doesn't hold it.
+`MachineFetch.create` wraps a protocol client, such as mppx through `MppxFetch.client`, which handles MPP and x402. The policy caps every payment before anything is signed, and funders acquire the token when the wallet doesn't hold it.
 
 ### Spending limits
 
-The policy rejects any payment above the limit before anything is signed. Its fields sit directly in the options. A `Policy.Money` limit covers one currency across tokens; a `Policy.AssetAmount` list caps each asset and rejects every other asset. Build per-asset limits from Viem tokens with `Evm.amount`.
+The policy rejects any payment above the limit before anything is signed. Its fields sit directly in the options. A `Policy.Money` limit covers one currency across tokens, and applies only to payments whose currency and decimals a matching funder or a configured token vouches for; the server's own claims are never trusted. A `Policy.AssetAmount` list instead caps each asset in its own units and rejects every other asset; build one from Viem tokens with `Evm.amount`.
 
 ```ts
+import { MachineFetch } from 'machine-fetch'
 import { MppxFetch } from 'machine-fetch/mppx'
+import { usdc } from 'viem/tokens'
 
-MppxFetch.create({
-  methods,
+MachineFetch.create({
+  client: MppxFetch.client(mppx),
   maxPayment: { value: '0.25', currency: 'USD' },  // or [Evm.amount({ token, chainId, value })]
+  tokens: [usdc],                                    // trusted metadata for USD tokens
   maxSlippageBps: 50,                                // default 100
-  deadlineMs: 30_000,                           // default 30_000; cross-chain 300_000
+  deadlineMs: 30_000,                                // default 30_000; cross-chain 300_000
 })
 ```
 
@@ -178,8 +185,8 @@ import { MppxFetch } from 'machine-fetch/mppx'
 
 const budget = Budget.create({ total: { value: '5', currency: 'USD' } })
 
-const fetchPaid = MppxFetch.create({
-  methods,
+const fetchPaid = MachineFetch.create({
+  client: MppxFetch.client(mppx),
   maxPayment: { value: '0.25', currency: 'USD' },
   authorize: budget,
   onPaymentComplete: ({ operationId, transactionHash }) => record(operationId, transactionHash),

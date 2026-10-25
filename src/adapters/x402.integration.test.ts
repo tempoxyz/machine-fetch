@@ -10,11 +10,11 @@ import { usdc } from 'viem/tokens'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { baseUsdcAccount, tempoOusdAccount } from '../../test/fixtures/accounts.js'
 import { fundingState } from '../../test/fixtures/cross-chain.js'
+import { x402PaidFetch } from '../../test/fixtures/paid-fetch.js'
 import { observe } from '../../test/observe.js'
 import { FundingRecoveryError } from '../core/errors.js'
 import { crossChainFunder } from '../funders/cross-chain.js'
 import type { CrossChainRequest } from '../interfaces/evm.js'
-import { x402Fetch } from './x402.js'
 
 const servers: Server[] = []
 
@@ -157,7 +157,7 @@ describe('official x402 live HTTP integration', () => {
     })
     const transport = vi.fn(globalThis.fetch)
     const events: [string, string][] = []
-    const fetch = x402Fetch(client, {
+    const fetch = x402PaidFetch(client, {
       fetch: transport,
       maxPayment: [{ network: `eip155:${base.id}`, asset: baseUsdcc, amount: 100n }],
       maxSlippageBps: 50,
@@ -288,7 +288,7 @@ describe('official x402 live HTTP integration', () => {
       ],
       balance: async () => balance,
     })
-    const fetch = x402Fetch(client, {
+    const fetch = x402PaidFetch(client, {
       maxPayment: [{ network: `eip155:${base.id}`, asset: baseUsdcc, amount: 100n }],
       funders: [source],
       // An under-delivered balance is polled until the deadline before it demands reconciliation.

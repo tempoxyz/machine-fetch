@@ -15,10 +15,10 @@ declare const contextFunder: Funder.Funder<{ autoSwap: false }>
 
 // Funders without credential context fit every client; context-returning funders need a client that
 // accepts their context.
-MachineFetch.from(noContextClient, { funders: [plainFunder] })
-MachineFetch.from(anyContextClient, { funders: [plainFunder, contextFunder] })
+MachineFetch.create({ client: noContextClient, funders: [plainFunder] })
+MachineFetch.create({ client: anyContextClient, funders: [plainFunder, contextFunder] })
 // @ts-expect-error a client without credential context cannot accept a context-returning funder
-MachineFetch.from(noContextClient, { funders: [contextFunder] })
+MachineFetch.create({ client: noContextClient, funders: [contextFunder] })
 
 export const prepared: Payment.Preparation = {}
 // @ts-expect-error preparations carry context only when the client accepts it
@@ -111,12 +111,14 @@ export function planFailure(error: Payment.plan.ErrorType): string {
 }
 
 // Optional fields accept an explicit undefined.
-MachineFetch.from(noContextClient, {
+MachineFetch.create({
+  client: noContextClient,
   funders: undefined,
   maxPayment: undefined,
   maxSlippageBps: undefined,
   payer: undefined,
   onPaymentReady: undefined,
+  tokens: undefined,
 })
 
 // Evm.amount builds a per-asset limit from a Viem token.
@@ -172,6 +174,17 @@ export const unvouched: Funder.Resolution = {
 }
 
 // Repaying under one operation ID is an explicit opt-in.
-MachineFetch.from(noContextClient, { allowRepay: true })
+MachineFetch.create({ client: noContextClient, allowRepay: true })
 // @ts-expect-error allowRepay is a boolean
-MachineFetch.from(noContextClient, { allowRepay: 'yes' })
+MachineFetch.create({ client: noContextClient, allowRepay: 'yes' })
+
+// Trusted token metadata takes Viem tokens, never bare addresses.
+MachineFetch.create({
+  client: noContextClient,
+  maxPayment: { value: '1', currency: 'USD' },
+  tokens: [usdc],
+})
+// @ts-expect-error tokens are Viem tokens carrying their chain addresses, currency, and decimals
+MachineFetch.create({ client: noContextClient, tokens: [usdc.addresses[base.id]] })
+// @ts-expect-error the protocol client is required
+MachineFetch.create({ maxPayment: { value: '1', currency: 'USD' } })

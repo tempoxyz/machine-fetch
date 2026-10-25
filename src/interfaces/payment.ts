@@ -1,3 +1,4 @@
+import type { Token } from 'viem/tokens'
 import type { Funder, FundingReceipt, PaymentPlan, PaymentPreparation } from './funder.js'
 import type { PaymentPolicy } from './policy.js'
 
@@ -190,7 +191,7 @@ export type PaymentObservers = Readonly<{
  * Options of a paid Fetch function besides its protocol client: funders, payer, authorization,
  * local policy, and observers.
  */
-export type MachineFetchFromOptions<context = never> = Readonly<{
+export type MachineFetchOptions<context = never> = Readonly<{
   /** Ordered funders; only the first match prepares funds. @default [] */
   funders?: readonly Funder<context>[] | undefined
   /**
@@ -212,12 +213,21 @@ export type MachineFetchFromOptions<context = never> = Readonly<{
    * total spend across payments.
    */
   authorize?: Authorize<context> | undefined
+  /**
+   * Integrator-configured token metadata, such as `usdc` from `viem/tokens` or a `defineToken`
+   * token. When no matching funder vouches for a payment's currency and decimals, a payment in a
+   * listed token on one of its chains takes the token's `currency` and `decimals` as trusted
+   * metadata, so a currency `maxPayment` can check it. A server value that conflicts with them
+   * rejects the payment. Each token needs a `currency`.
+   * @default []
+   */
+  tokens?: readonly Token[] | undefined
 }> &
   PaymentPolicy &
   PaymentObservers
 
-/** Options accepted by `machineFetch`: the protocol client plus {@link MachineFetchFromOptions}. */
-export type MachineFetchOptions<context = never> = MachineFetchFromOptions<context> &
+/** Options of `MachineFetch.create`: the protocol client plus {@link MachineFetchOptions}. */
+export type MachineFetchCreateOptions<context = never> = MachineFetchOptions<context> &
   Readonly<{
     /** Protocol adapter responsible for negotiation, signing, and paid retries. */
     client: PaymentClient<context>

@@ -1,5 +1,5 @@
 /**
- * Paid Fetch from mppx methods, which pay MPP and x402 challenges
+ * Adapts mppx clients, which pay MPP and x402 challenges, for `MachineFetch.create`
  * (`MppxFetch`). Requires the optional `mppx` peer dependency.
  * @packageDocumentation
  */

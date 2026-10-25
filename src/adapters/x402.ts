@@ -7,11 +7,8 @@ import {
   InvalidConfigurationError,
   LimitExceededError,
 } from '../core/errors.js'
-import { machineFetch } from '../core/machine-fetch.js'
 import type {
   BeforePayment,
-  MachineFetch,
-  MachineFetchFromOptions,
   PaymentClient,
   PaymentContext,
   PaymentFailed,
@@ -58,15 +55,6 @@ export type FromX402Options = Readonly<{
    */
   fetch?: typeof globalThis.fetch | undefined
 }>
-
-/** Core machine-fetch options for the x402 convenience wrapper; funders cannot return context. */
-export type X402FetchOptions = MachineFetchFromOptions & FromX402Options
-
-/** Wraps an existing official x402 client as a paid Fetch function. */
-export function x402Fetch(client: x402Client, options: X402FetchOptions = {}): MachineFetch {
-  const { fetch, ...core } = options
-  return machineFetch({ ...core, client: fromX402(client, { fetch }) })
-}
 
 /**
  * Adapts an existing official x402 client and preserves all registered schemes and policies.

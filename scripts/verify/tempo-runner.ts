@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { Policy } from 'machine-fetch'
+import { MachineFetch, Policy } from 'machine-fetch'
 import { MppxFetch } from 'machine-fetch/mppx'
 import { Receipt } from 'mppx'
-import { tempo } from 'mppx/client'
+import { Mppx, tempo } from 'mppx/client'
 import {
   type Address,
   createClient,
@@ -166,21 +166,28 @@ export async function verifyTempo() {
         }
       }
       const events: string[] = []
-      const fetchPaid = MppxFetch.create({
-        methods: [
-          tempo.charge({
-            account,
-            expectedChainId: 4217,
-            expectedRecipients: [merchantAddress],
-            getClient: () => client,
+      const fetchPaid = MachineFetch.create({
+        client: MppxFetch.client(
+          Mppx.create({
+            methods: [
+              tempo.charge({
+                account,
+                expectedChainId: 4217,
+                expectedRecipients: [merchantAddress],
+                getClient: () => client,
+              }),
+            ],
+            polyfill: false,
           }),
-        ],
-        autoSwap: {
-          tokens: [defineToken({ addresses: { 4217: token }, currency: 'USD', decimals: 6 })],
-        },
+          {
+            autoSwap: {
+              tokens: [defineToken({ addresses: { 4217: token }, currency: 'USD', decimals: 6 })],
+            },
+            maxPaymentRetries: 1,
+          },
+        ),
         maxPayment: { value: formatUnits(paymentAmount, 6), currency: 'USD' },
         maxSlippageBps: 50,
-        maxPaymentRetries: 1,
         onPaymentRequired: () => void events.push('payment.challenge'),
         onFundingComplete: () => void events.push('funding.complete'),
         onPaymentReady: () => void events.push('payment.ready'),

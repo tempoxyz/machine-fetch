@@ -4,14 +4,14 @@ import type { PaymentRequired, SchemeNetworkClient } from '@x402/core/types'
 import { Challenge, Credential, Method, Receipt, z } from 'mppx'
 import { Mppx } from 'mppx/client'
 import { describe, expect, test, vi } from 'vitest'
+import { mppxPaidFetch, x402PaidFetch } from '../../test/fixtures/paid-fetch.js'
 import { LimitExceededError } from '../core/errors.js'
 import type {
   PaymentCompleteEvent,
   PaymentFailedEvent,
   PaymentObservers,
 } from '../interfaces/payment.js'
-import { mppxCreateCredential, mppxExtension, mppxFetch } from './mppx.js'
-import { x402Fetch } from './x402.js'
+import { mppxCreateCredential, mppxExtension } from './mppx.js'
 
 const hash = `0x${'12'.repeat(32)}` as const
 
@@ -88,7 +88,7 @@ function mppxServer() {
 describe('Mppx payment lifecycle', () => {
   test('completes with the decoded receipt and commits the authorization', async () => {
     const { log, complete, options } = recorder()
-    const fetch = mppxFetch({ methods: [mppxMethod()], fetch: mppxServer(), ...options })
+    const fetch = mppxPaidFetch({ methods: [mppxMethod()], fetch: mppxServer(), ...options })
     expect(await (await fetch('https://api.example.com', { operationId: 'op' })).text()).toBe(
       'paid',
     )
@@ -111,7 +111,7 @@ describe('Mppx payment lifecycle', () => {
     { name: 'a non-error', fail: 'offline', message: 'Payment signing failed' },
   ])('releases and reports when signing throws $name', async ({ fail, message }) => {
     const { log, complete, failed, options } = recorder()
-    const fetch = mppxFetch({ methods: [mppxMethod(fail)], fetch: mppxServer(), ...options })
+    const fetch = mppxPaidFetch({ methods: [mppxMethod(fail)], fetch: mppxServer(), ...options })
     await expect(fetch('https://api.example.com', { operationId: 'op' })).rejects.toBe(fail)
     // Nothing was signed, so the same operation may try again.
     await expect(fetch('https://api.example.com', { operationId: 'op' })).rejects.toBe(fail)
@@ -218,7 +218,7 @@ describe('x402 payment lifecycle', () => {
   test('completes with the decoded receipt', async () => {
     const { log, complete, options } = recorder()
     const client = x402Signer(async (x402Version) => ({ x402Version, payload: {} }))
-    const fetch = x402Fetch(client, { fetch: x402Server(), ...options })
+    const fetch = x402PaidFetch(client, { fetch: x402Server(), ...options })
     expect(await (await fetch('https://api.example.com')).text()).toBe('paid')
     await flush()
     expect(log).toEqual(['commit'])
@@ -236,7 +236,7 @@ describe('x402 payment lifecycle', () => {
     const client = x402Signer(async () => {
       throw fail
     })
-    const fetch = x402Fetch(client, { fetch: x402Server(), ...options })
+    const fetch = x402PaidFetch(client, { fetch: x402Server(), ...options })
     await expect(fetch('https://api.example.com')).rejects.toBe(fail)
     await flush()
     expect(log).toEqual(['release'])
@@ -272,7 +272,7 @@ describe('x402 payment lifecycle', () => {
         }),
     },
   ])('reports a rejection by $name as a limit', async ({ client }) => {
-    const fetch = x402Fetch(client(), { fetch: x402Server(custom) })
+    const fetch = x402PaidFetch(client(), { fetch: x402Server(custom) })
     const error = await fetch('https://api.example.com').catch((error: unknown) => error)
     expect(error).toBeInstanceOf(LimitExceededError)
     expect((error as LimitExceededError).shortMessage).toBe(

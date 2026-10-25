@@ -2,6 +2,7 @@ import type { PrivyClient } from '@privy-io/node'
 import { createViemAccount } from '@privy-io/node/viem'
 import { x402Client } from '@x402/core/client'
 import { ExactEvmScheme } from '@x402/evm/exact/client'
+import { MachineFetch } from 'machine-fetch'
 import { type Evm, EvmFunder } from 'machine-fetch/evm'
 import { PrivyRoute } from 'machine-fetch/privy'
 import { X402Fetch } from 'machine-fetch/x402'
@@ -18,7 +19,8 @@ export function createPrivyFetch(
 ) {
   const account = createViemAccount(privy, { walletId: wallet.id, address: wallet.address })
   const x402 = new x402Client().register(`eip155:${base.id}`, new ExactEvmScheme(account))
-  return X402Fetch.from(x402, {
+  return MachineFetch.create({
+    client: X402Fetch.client(x402),
     payer: account.address,
     funders: [
       EvmFunder.create({

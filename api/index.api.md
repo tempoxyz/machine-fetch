@@ -5,6 +5,7 @@
 ```ts
 
 import type { Address } from 'viem';
+import type { Token } from 'viem/tokens';
 
 // @public
 type AcquiredReceipt = Readonly<{
@@ -115,6 +116,15 @@ namespace create {
 }
 
 // @public
+const create_2: <context = never>(options: create_2.Options<context>) => MachineFetch_2;
+
+// @public
+namespace create_2 {
+    type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+    type Options<context = never> = MachineFetchCreateOptions<context>;
+}
+
+// @public
 class DisposedError extends BaseError {
     constructor(shortMessage: string, options?: ErrorOptions_2);
     readonly name: 'MachineFetch.DisposedError';
@@ -156,14 +166,6 @@ type ErrorType = DisposedErrorType | InvalidConfigurationErrorType | InvalidPaym
 
 // @public
 type ErrorType_2 = Errors.ErrorType | Errors.GlobalErrorType;
-
-// @public
-const from: <context = never>(client: PaymentClient<context>, options?: Options<context>) => MachineFetch_2;
-
-// @public
-namespace from {
-    type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
-}
 
 // @public
 const fund: <context = never>(plan: PaymentPlan<context>, context?: Partial<PaymentContext>) => Promise<PaymentPreparation<context> | undefined>;
@@ -381,7 +383,7 @@ declare namespace MachineFetch {
         PaymentObservers as Observers,
         PaymentReceipt as Receipt,
         Options,
-        from,
+        create_2 as create,
         receipt,
         ErrorType_2 as ErrorType
     }
@@ -429,7 +431,7 @@ type OperationStoreErrorType = OperationStoreError & {
 };
 
 // @public
-type Options<context = never> = MachineFetchFromOptions<context>;
+type Options<context = never> = MachineFetchOptions<context>;
 
 declare namespace Payment {
     export {

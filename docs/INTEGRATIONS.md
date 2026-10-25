@@ -1,19 +1,21 @@
 # Client integrations
 
-Create one paid Fetch wrapper per configured client. Pass it anywhere a client accepts
+Create one paid Fetch wrapper per configured client with `MachineFetch.create`, adapting the
+client with `MppxFetch.client` or `X402Fetch.client`. Pass it anywhere a client accepts
 `typeof globalThis.fetch`; free endpoints retain ordinary Fetch behavior. The examples below
 assume your application has already configured its signer and trusted payment client.
 
 ## Existing x402 client and custom transport
 
 ```ts
+import { MachineFetch } from 'machine-fetch'
 import { X402Fetch } from 'machine-fetch/x402'
+import { usdc } from 'viem/tokens'
 
-const baseUsdc = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913'
-
-const fetchPaid = X402Fetch.from(x402, {
-  fetch: instrumentedFetch,
-  maxPayment: [{ network: 'eip155:8453', asset: baseUsdc, amount: 100_000n }],
+const fetchPaid = MachineFetch.create({
+  client: X402Fetch.client(x402, { fetch: instrumentedFetch }),
+  maxPayment: { value: '0.10', currency: 'USD' },
+  tokens: [usdc],
 })
 
 try {
@@ -25,11 +27,13 @@ try {
 }
 ```
 
-`instrumentedFetch` is your Fetch-compatible transport. Omit `fetch` to use global Fetch. The
-ceiling allows at most 0.10 Base USDC per payment and rejects payments in any other asset. A
-currency ceiling such as `{ value: '0.10', currency: 'USD' }` applies only when a funder vouches
-for the payment's currency and decimals from configured token metadata, so use per-asset ceilings
-for direct payments.
+`instrumentedFetch` is your Fetch-compatible transport. Omit `fetch` to use global Fetch; an mppx
+payment wrapper is rejected as the transport. The ceiling allows at most $0.10 per payment. A
+currency ceiling applies only to payments whose currency and decimals a matching funder or a
+configured token vouches for, never the server's claims: `tokens: [usdc]` makes USDC on every chain
+Viem lists count as USD with 6 decimals, and a payment in any other asset is rejected. Without
+`tokens`, cap each asset instead, such as
+`[Evm.amount({ token: usdc, chainId: base.id, value: '0.10' })]`.
 
 One active wrapper is allowed per x402 client. For a long-lived service, dispose during shutdown
 after pending requests finish; afterwards the wrapper rejects every call with `MachineFetch.DisposedError`, and
@@ -40,13 +44,14 @@ the x402 client can be wrapped again. While wrapped, create x402 payments only t
 ## Tempo mppx with one slippage policy
 
 ```ts
+import { MachineFetch } from 'machine-fetch'
 import { MppxFetch } from 'machine-fetch/mppx'
-import { tempo } from 'mppx/client'
+import { Mppx, tempo } from 'mppx/client'
 import { ousd } from 'viem/tokens'
 
-const fetchPaid = MppxFetch.create({
-  methods: [tempo.charge({ account })],
-  autoSwap: { tokens: [ousd] },
+const mppx = Mppx.create({ methods: [tempo.charge({ account })], polyfill: false })
+const fetchPaid = MachineFetch.create({
+  client: MppxFetch.client(mppx, { autoSwap: { tokens: [ousd] } }),
   maxPayment: { value: '0.25', currency: 'USD' },
   maxSlippageBps: 50,
 })
@@ -70,8 +75,9 @@ Viem's `ousd` lists no Moderato address. To pay only from OUSD on Moderato (chai
 it and swap from it alone:
 
 ```ts
+import { MachineFetch } from 'machine-fetch'
 import { MppxFetch } from 'machine-fetch/mppx'
-import { tempo } from 'mppx/client'
+import { Mppx, tempo } from 'mppx/client'
 import { defineToken, ousd } from 'viem/tokens'
 
 const moderatoOusd = defineToken({
@@ -79,9 +85,9 @@ const moderatoOusd = defineToken({
   addresses: { 42431: '0x20c0000000000000000000006a37DA5C996874BE' }, // OUSD on Moderato
 })
 
-const fetchPaid = MppxFetch.create({
-  methods: [tempo.charge({ account })],
-  autoSwap: { tokens: [moderatoOusd], only: true },
+const mppx = Mppx.create({ methods: [tempo.charge({ account })], polyfill: false })
+const fetchPaid = MachineFetch.create({
+  client: MppxFetch.client(mppx, { autoSwap: { tokens: [moderatoOusd], only: true } }),
   maxPayment: { value: '0.25', currency: 'USD' },
 })
 ```
@@ -122,12 +128,11 @@ The refusal is a `Funder.NoRouteError` whose cause says why each input was skipp
 [Access key example](https://github.com/tempoxyz/machine-fetch/blob/main/examples/swap-with-key-limit/client.ts).
 
 For a local or custom Tempo chain, declare its tokens with Viem's `defineToken`, giving each a
-`currency`. For an existing mppx client, use
-`MachineFetch.from(MppxFetch.client(client, options), { funders, maxPayment })`, which keeps auto-swap.
-Create that client with `Mppx.create({ methods, polyfill: false })`: a polyfilled
+`currency`. `MppxFetch.client(mppx, options)` reuses the client's methods, transport, and raw
+fetch. Create it with `Mppx.create({ methods, polyfill: false })`: a polyfilled
 `globalThis.fetch` would pay without policy, so `MppxFetch.client` rejects it. Re-supply
-create-time settings in `options`; `maxPaymentRetries` defaults to 1, and original event
-listeners are not transferred.
+create-time settings such as `paymentPreferences` in `options`; `maxPaymentRetries` defaults to
+1, and original event listeners are not transferred.
 
 [Complete signer setup](https://github.com/tempoxyz/machine-fetch/blob/main/examples/tempo-autoswap.ts).
 
@@ -199,6 +204,7 @@ polled before the destination balance is verified.
 ## Cross-chain funding
 
 ```ts
+import { MachineFetch } from 'machine-fetch'
 import { CrossChainFunder } from 'machine-fetch/cross-chain'
 import { Evm } from 'machine-fetch/evm'
 import { RelayProtocolRoute } from 'machine-fetch/relay'
@@ -210,7 +216,8 @@ import { ousd, usdc } from 'viem/tokens'
 const tempoClient = createClient({ account, chain: tempo, transport: http() })
 const baseClient = createClient({ chain: base, transport: http() })
 const destination = Evm.tokenAccount({ token: usdc, chainId: base.id, owner: account.address })
-const fetchPaid = X402Fetch.from(x402, {
+const fetchPaid = MachineFetch.create({
+  client: X402Fetch.client(x402),
   payer: account.address,
   funders: [
     CrossChainFunder.create({
@@ -222,7 +229,7 @@ const fetchPaid = X402Fetch.from(x402, {
       operations: durableStore,
     }),
   ],
-  maxPayment: [{ network: destination.network, asset: destination.asset, amount: 250_000n }],
+  maxPayment: { value: '0.25', currency: 'USD' },
   maxSlippageBps: 50,
 })
 ```
@@ -389,29 +396,31 @@ there would not stop the payment.
 concurrent requests cannot together exceed it:
 
 ```ts
-import { Budget } from 'machine-fetch'
+import { Budget, MachineFetch } from 'machine-fetch'
 import { MppxFetch } from 'machine-fetch/mppx'
 
 const budget = Budget.create({ total: { value: '5', currency: 'USD' } })
-const fetchPaid = MppxFetch.create({ methods, authorize: budget })
+const fetchPaid = MachineFetch.create({ client: MppxFetch.client(mppx), authorize: budget })
 
 await fetchPaid('https://api.example.com/data')
 console.log(budget.spent(), budget.reserved(), budget.remaining())
 ```
 
 A payment that doesn't fit what remains fails with `Policy.LimitExceededError` before funding. A
-currency total counts only payments whose funder vouches for their currency and decimals; for
-direct payments, use an asset total such as `Evm.amount({ token, chainId, value })`. A payment counts as
+currency total counts only payments whose currency and decimals a matching funder or a configured
+token (`tokens`) vouches for; otherwise, use an asset total such as
+`Evm.amount({ token, chainId, value })`. A payment counts as
 spent once its credential may have reached the server, even if the request then fails.
 
 For your own ledger, write the hook yourself. Throw to block a payment; return `commit` and
 `release`, and machine-fetch calls exactly one of them:
 
 ```ts
+import { MachineFetch } from 'machine-fetch'
 import { MppxFetch } from 'machine-fetch/mppx'
 
-const fetchPaid = MppxFetch.create({
-  methods,
+const fetchPaid = MachineFetch.create({
+  client: MppxFetch.client(mppx),
   authorize: async (plan, { operationId }) => {
     await ledger.hold(operationId, plan.requirement.amount)
     return {
@@ -432,8 +441,8 @@ amount, the number of credentials sent, the status, and the decoded receipt.
 import { MachineFetch } from 'machine-fetch'
 import { MppxFetch } from 'machine-fetch/mppx'
 
-const fetchPaid = MppxFetch.create({
-  methods,
+const fetchPaid = MachineFetch.create({
+  client: MppxFetch.client(mppx),
   onPaymentComplete: ({ operationId, status, transactionHash }) =>
     payments.record({ operationId, status, transactionHash }),
 })
@@ -457,7 +466,8 @@ if (paymentPlan.funder) console.log(paymentPlan.funder.name)
 const preparation = await Payment.fund(paymentPlan, { operationId, signal })
 ```
 
-`Payment.plan` resolves metadata and enforces policy without side effects. `Payment.fund` runs at most
+`Payment.plan` resolves metadata and enforces policy without side effects, and takes `tokens` as
+`MachineFetch.create` does. `Payment.fund` runs at most
 one selected funder; a plan without a funder performs no funding work. Pass the plan through
 unchanged: copies and hand-built plans are rejected.
 
@@ -505,7 +515,8 @@ resolve(requirement) {
 },
 ```
 
-A bare requirement vouches for nothing, so a currency `maxPayment` rejects the payment.
+A bare requirement vouches for nothing, so a currency `maxPayment` rejects the payment. To vouch
+for token metadata without funding, pass Viem tokens as `tokens` to `MachineFetch.create` instead.
 
 A funder that returns credential context declares its type, such as `Funder.Funder<{ mode: 'push' }>`, and
 then works only with clients that accept that context. Use the operation ID as the idempotency key for

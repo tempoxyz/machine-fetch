@@ -1,6 +1,6 @@
 import { x402Client } from '@x402/core/client'
 import { ExactEvmScheme } from '@x402/evm/exact/client'
-import { evm as evmMethod, tempo as tempoMethod } from 'mppx/client'
+import { evm as evmMethod, Mppx, tempo as tempoMethod } from 'mppx/client'
 import { createWalletClient, decodeFunctionData, getAddress, http, parseAbi } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { simulateContract, waitForTransactionReceipt, writeContract } from 'viem/actions'
@@ -8,9 +8,10 @@ import { base, tempo as tempoChain } from 'viem/chains'
 import { defineToken, usdc, usdce, ousd as viemOusd } from 'viem/tokens'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { uniswap } from '../../../examples/swap-x402/uniswap.js'
-import { mppxFetch } from '../../../src/adapters/mppx.js'
-import { x402Fetch } from '../../../src/adapters/x402.js'
 import { LimitExceededError } from '../../../src/core/errors.js'
+import { MppxFetch } from '../../../src/entries/mppx.js'
+import { X402Fetch } from '../../../src/entries/x402.js'
+import { MachineFetch } from '../../../src/index.js'
 import type { EvmExecuteRequest } from '../../../src/interfaces/evm.js'
 import { withServer } from './runtime.js'
 import { tempoServer } from './tempo-server.js'
@@ -73,7 +74,11 @@ describe('runnable paid servers', () => {
     const onSettlement = vi.fn()
     const payer = privateKeyToAccount(generatePrivateKey())
     const client = new x402Client().register(`eip155:${base.id}`, new ExactEvmScheme(payer))
-    const paid = x402Fetch(client, { ...baseUsdcLimit(250_000n) })
+    const paid = MachineFetch.create({
+      client: X402Fetch.client(client),
+      maxPayment: { value: '0.25', currency: 'USD' },
+      tokens: [usdc],
+    })
     try {
       await withServer(x402Server({ onSubmitted, onSettlement }), async (origin) => {
         expect((await paid(`${origin}/api/paid`)).status).toBe(402)
@@ -90,10 +95,13 @@ describe('runnable paid servers', () => {
     { name: 'USD Coin', status: 200 },
   ])('Base Mppx authorization domain $name returns $status', async ({ name, status }) => {
     const payer = privateKeyToAccount(generatePrivateKey())
-    const paid = mppxFetch({
+    const mppx = Mppx.create({
       methods: [evmMethod({ account: payer, currencies: [evmMethod.assets.base.USDC] })],
+      polyfill: false,
+    })
+    const paid = MachineFetch.create({
+      client: MppxFetch.client(mppx, { maxPaymentRetries: 1 }),
       ...baseUsdcLimit(10_000n),
-      maxPaymentRetries: 1,
     })
     try {
       await withServer(
@@ -114,13 +122,18 @@ describe('runnable paid servers', () => {
   ])('Tempo policy gates $path before credential creation', async ({ path, allowed }) => {
     const beforeSigning = new Error('Stopped before live signing')
     const createCredential = vi.fn().mockRejectedValue(beforeSigning)
-    const fetchPaid = mppxFetch({
+    const mppx = Mppx.create({
       methods: [{ ...tempoMethod.charge({ account }), createCredential }],
-      autoSwap: {
-        tokens: [
-          defineToken({ addresses: { [tempoChain.id]: ousd }, currency: 'USD', decimals: 6 }),
-        ],
-      },
+      polyfill: false,
+    })
+    const fetchPaid = MachineFetch.create({
+      client: MppxFetch.client(mppx, {
+        autoSwap: {
+          tokens: [
+            defineToken({ addresses: { [tempoChain.id]: ousd }, currency: 'USD', decimals: 6 }),
+          ],
+        },
+      }),
       maxPayment: { value: '0.25', currency: 'USD' },
       maxSlippageBps: 50,
     })
@@ -158,7 +171,11 @@ describe('runnable paid servers', () => {
   test('official x402 client pays the local server with a real signature and mocked settlement', async () => {
     const payer = privateKeyToAccount(generatePrivateKey())
     const client = new x402Client().register(`eip155:${base.id}`, new ExactEvmScheme(payer))
-    const fetchPaid = x402Fetch(client, { ...baseUsdcLimit(250_000n) })
+    const fetchPaid = MachineFetch.create({
+      client: X402Fetch.client(client),
+      maxPayment: { value: '0.25', currency: 'USD' },
+      tokens: [usdc],
+    })
     try {
       await withServer(x402Server(), async (origin) => {
         const response = await fetchPaid(`${origin}/api/paid`)
@@ -183,7 +200,11 @@ describe('runnable paid servers', () => {
     vi.mocked(simulateContract).mockRejectedValue(new Error('secret transaction details'))
     const payer = privateKeyToAccount(generatePrivateKey())
     const client = new x402Client().register(`eip155:${base.id}`, new ExactEvmScheme(payer))
-    const fetchPaid = x402Fetch(client, { ...baseUsdcLimit(250_000n) })
+    const fetchPaid = MachineFetch.create({
+      client: X402Fetch.client(client),
+      maxPayment: { value: '0.25', currency: 'USD' },
+      tokens: [usdc],
+    })
     try {
       await withServer(x402Server(), async (origin) => {
         const response = await fetchPaid(`${origin}/api/paid`)

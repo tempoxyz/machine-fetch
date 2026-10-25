@@ -4,6 +4,7 @@ import { Types as X402 } from 'mppx/x402'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { defineToken } from 'viem/tokens'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
+import { mppxPaidFetch } from '../../test/fixtures/paid-fetch.js'
 import { observe } from '../../test/observe.js'
 import {
   FundingRecoveryError,
@@ -11,12 +12,12 @@ import {
   InvalidPaymentError,
   LimitExceededError,
 } from '../core/errors.js'
-import { machineFetchFrom } from '../core/machine-fetch.js'
+import { machineFetch } from '../core/machine-fetch.js'
 import { availableReceipt } from '../core/receipt.js'
 import { neverAborted } from '../core/time.js'
 import type { FundContext } from '../interfaces/funder.js'
 import type { PaymentContext } from '../interfaces/payment.js'
-import { fromMppx, mppxExtension, mppxFetch, mppxRequirement } from './mppx.js'
+import { fromMppx, mppxExtension, mppxRequirement } from './mppx.js'
 
 const testMethod = Method.from({
   name: 'test',
@@ -142,7 +143,7 @@ describe('fromMppx', () => {
   test('funds concurrent Fetch calls under their own attempts and signals', async () => {
     const controller = new AbortController()
     const seen: [bigint, string, AbortSignal][] = []
-    const fetch = mppxFetch({
+    const fetch = mppxPaidFetch({
       methods: [paymentMethod],
       fetch: paywall(),
       funders: [
@@ -176,7 +177,7 @@ describe('fromMppx', () => {
   test('passes the configured payer to funders', async () => {
     const payer = '0x0000000000000000000000000000000000000003'
     const prepare = vi.fn((..._args: unknown[]) => funded)
-    const fetch = mppxFetch({
+    const fetch = mppxPaidFetch({
       methods: [paymentMethod],
       fetch: paywall(),
       funders: [{ name: 'test', prepare }],
@@ -191,7 +192,7 @@ describe('fromMppx', () => {
   test('creates a paid Fetch wrapper directly from Mppx methods', async () => {
     const raw = vi.fn(async () => new Response('ok'))
 
-    const fetch = mppxFetch({
+    const fetch = mppxPaidFetch({
       methods: [paymentMethod],
       fetch: raw,
       maxPayment: [{ network: 'mpp:test', asset: 'USD', amount: 100n }],
@@ -200,7 +201,7 @@ describe('fromMppx', () => {
     expect(fetch.raw).toBe(raw)
     expect(await (await fetch('https://api.example.com')).text()).toBe('ok')
     expect(
-      mppxFetch({
+      mppxPaidFetch({
         methods: [paymentMethod],
         fetch: raw,
         funders: [],
@@ -212,7 +213,7 @@ describe('fromMppx', () => {
   test('rejects a payment over maxPayment before credential creation', async () => {
     const createCredential = vi.fn(paymentMethod.createCredential)
     const raw = paywall()
-    const fetch = mppxFetch({
+    const fetch = mppxPaidFetch({
       methods: [{ ...paymentMethod, createCredential }],
       fetch: raw,
       maxPayment: [{ network: 'mpp:test', asset: 'USD', amount: 99n }],
@@ -230,7 +231,7 @@ describe('fromMppx', () => {
     const raw = paywall()
     const controller = new AbortController()
     const reason = new Error('cancelled by observer')
-    const fetch = mppxFetch({
+    const fetch = mppxPaidFetch({
       methods: [{ ...paymentMethod, createCredential }],
       fetch: raw,
       ...observe((event) => {
@@ -254,7 +255,7 @@ describe('fromMppx', () => {
     if (failure === 'signer') createCredential.mockRejectedValueOnce(new Error('signer down'))
     const raw = paywall()
     const controller = new AbortController()
-    const fetch = mppxFetch({
+    const fetch = mppxPaidFetch({
       methods: [{ ...paymentMethod, createCredential }],
       fetch: raw,
       ...observe((event) => {
@@ -278,7 +279,7 @@ describe('fromMppx', () => {
       globalThis.fetch = original
     })
     const raw = vi.fn(async () => new Response('ok'))
-    const fetch = mppxFetch({ methods: [paymentMethod], fetch: raw })
+    const fetch = mppxPaidFetch({ methods: [paymentMethod], fetch: raw })
 
     await fetch('https://api.example.com')
 
@@ -1060,7 +1061,7 @@ describe('Tempo auto-swap', () => {
 
   test('swaps under machine-fetch slippage with no configuration', async () => {
     const { method, createCredential } = tempoMethod()
-    const fetch = mppxFetch({
+    const fetch = mppxPaidFetch({
       methods: [method],
       fetch: tempoPaywall(),
       maxPayment: { value: '0.0001', currency: 'USD' },
@@ -1073,7 +1074,7 @@ describe('Tempo auto-swap', () => {
 
   test('trusts configured tokens and tries them first', async () => {
     const { method, createCredential } = tempoMethod()
-    const fetch = mppxFetch({
+    const fetch = mppxPaidFetch({
       methods: [method],
       fetch: tempoPaywall(),
       autoSwap: {
@@ -1092,7 +1093,7 @@ describe('Tempo auto-swap', () => {
     { name: 'the token is unknown', autoSwap: undefined, currency: other },
   ])('keeps Mppx auto-swap off when $name', async ({ autoSwap, currency }) => {
     const { method, createCredential } = tempoMethod()
-    const fetch = mppxFetch({ methods: [method], fetch: tempoPaywall(currency), autoSwap })
+    const fetch = mppxPaidFetch({ methods: [method], fetch: tempoPaywall(currency), autoSwap })
 
     await fetch('https://api.example.com')
     expect(contextOf(createCredential)).toEqual({ autoSwap: false })
@@ -1100,7 +1101,7 @@ describe('Tempo auto-swap', () => {
 
   test('rejects a currency maxPayment for an unknown token before credential creation', async () => {
     const { method, createCredential } = tempoMethod()
-    const fetch = mppxFetch({
+    const fetch = mppxPaidFetch({
       methods: [method],
       fetch: tempoPaywall(other),
       maxPayment: { value: '1', currency: 'USD' },
@@ -1112,7 +1113,7 @@ describe('Tempo auto-swap', () => {
 
   test('runs configured funders first and keeps their context', async () => {
     const { method, createCredential } = tempoMethod()
-    const fetch = mppxFetch({
+    const fetch = mppxPaidFetch({
       methods: [method],
       fetch: tempoPaywall(),
       funders: [{ name: 'custom', prepare: () => ({ context: { mode: 'push' } }) }],
@@ -1127,7 +1128,7 @@ describe('Tempo auto-swap', () => {
     { name: 'returns an undefined context', prepared: { context: undefined } },
   ])('keeps Mppx auto-swap off when a configured funder $name', async ({ prepared }) => {
     const { method, createCredential } = tempoMethod()
-    const fetch = mppxFetch({
+    const fetch = mppxPaidFetch({
       methods: [method],
       fetch: tempoPaywall(),
       funders: [{ name: 'custom', prepare: () => prepared }],
@@ -1142,7 +1143,7 @@ describe('Tempo auto-swap', () => {
     const prepare = vi.fn()
     const maxFundingSpend = [{ network: 'eip155:4217', asset: tempoUsdc, amount: 1n }]
     const enabled = { machineTokenEnabled: true }
-    const fetch = mppxFetch({
+    const fetch = mppxPaidFetch({
       methods: [method],
       fetch: tempoPaywall(other, enabled),
       funders: [{ name: 'custom', enforcesFundingSpend: true, prepare }],
@@ -1163,7 +1164,7 @@ describe('Tempo auto-swap', () => {
   test('caps auto-swap under maxFundingSpend with Mppx maxAmountIn', async () => {
     const { method, createCredential } = tempoMethod()
     const maxFundingSpend = [{ network: 'eip155:4217', asset: tempoUsdc, amount: 1_000n }]
-    const fetch = mppxFetch({ methods: [method], fetch: tempoPaywall(), maxFundingSpend })
+    const fetch = mppxPaidFetch({ methods: [method], fetch: tempoPaywall(), maxFundingSpend })
 
     expect(await (await fetch('https://api.example.com')).text()).toBe('paid')
     // 100 at the default 100 bps slippage is at most 101 of an input.
@@ -1172,13 +1173,10 @@ describe('Tempo auto-swap', () => {
     })
   })
 
-  test('rejects explicit auto-swap without a ceiling for any input when the wrapper is created', () => {
+  test('rejects explicit auto-swap without a ceiling for any input when the extension is created', () => {
     const maxFundingSpend = [{ network: 'eip155:4217', asset: other, amount: 1_000n }]
     const error = new InvalidConfigurationError(
       'maxFundingSpend has no ceiling for any Tempo auto-swap input; add one or set autoSwap: false',
-    )
-    expect(() => mppxFetch({ methods: [paymentMethod], maxFundingSpend, autoSwap: true })).toThrow(
-      error,
     )
     expect(() => mppxExtension({ maxFundingSpend, autoSwap: true })).toThrow(error)
   })
@@ -1192,14 +1190,14 @@ describe('Tempo auto-swap', () => {
 
     expect(client.funders).toHaveLength(1)
     expect(Object.isFrozen(client.funders)).toBe(true)
-    await machineFetchFrom(client, { maxSlippageBps: 50 })('https://api.example.com')
+    await machineFetch({ client, maxSlippageBps: 50 })('https://api.example.com')
     expect(contextOf(createCredential)).toEqual(swapUsdc)
   })
 
   test('rejects invalid autoSwap settings when the wrapper is created', () => {
     const invalid = { tokens: [{ addresses: { 4217: other }, decimals: 6 }] } as never
     const error = new InvalidConfigurationError('autoSwap tokens must declare a currency')
-    expect(() => mppxFetch({ methods: [paymentMethod], autoSwap: invalid })).toThrow(error)
+    expect(() => mppxPaidFetch({ methods: [paymentMethod], autoSwap: invalid })).toThrow(error)
     expect(() => fromMppx(testClient(paywall()), { autoSwap: invalid })).toThrow(error)
     expect(() => mppxExtension({ autoSwap: invalid })).toThrow(error)
   })

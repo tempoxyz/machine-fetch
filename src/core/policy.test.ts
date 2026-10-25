@@ -267,7 +267,7 @@ describe('assertRequirement', () => {
     trusted: [both],
   })
   const untrusted = invalidPayment(
-    'A currency maxPayment requires currency and decimals vouched for by a matching funder',
+    'A currency maxPayment requires currency and decimals vouched for by a matching funder or configured token',
   )
   const assets: readonly AssetAmount[] = [
     limit('tempo:mainnet', 'PathUSD', 5n),

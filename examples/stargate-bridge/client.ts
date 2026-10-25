@@ -1,5 +1,6 @@
 import { x402Client } from '@x402/core/client'
 import { ExactEvmScheme } from '@x402/evm/exact/client'
+import { MachineFetch } from 'machine-fetch'
 import { CrossChainFunder } from 'machine-fetch/cross-chain'
 import { StargateRoute } from 'machine-fetch/stargate'
 import { X402Fetch } from 'machine-fetch/x402'
@@ -19,7 +20,8 @@ export async function run(
   const client = new x402Client()
     .setSpendControls({ allowedAssets: [{ network, asset, maxAmountPerPayment: '250000' }] })
     .register(network, new ExactEvmScheme(account))
-  const fetchPaid = X402Fetch.from(client, {
+  const fetchPaid = MachineFetch.create({
+    client: X402Fetch.client(client),
     funders: [
       CrossChainFunder.create({
         ...funding,

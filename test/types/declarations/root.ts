@@ -6,4 +6,4 @@ import { MachineFetch, type Payment } from 'machine-fetch'
 
 declare const client: Payment.Client
 
-export const fetchPaid = MachineFetch.from(client)
+export const fetchPaid = MachineFetch.create({ client })

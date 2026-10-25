@@ -1,0 +1,5 @@
+---
+"machine-fetch": minor
+---
+
+`MachineFetch.create({ client, ...options })`, from the root entry, is now the one way to build a paid Fetch; `MachineFetch.from`, the mppx-backed `MachineFetch.create({ methods })`, and `X402Fetch.from` are removed, and protocol entries only adapt clients. Migrate `MachineFetch.create({ methods, autoSwap, ...options })` to `MachineFetch.create({ client: MppxFetch.client(Mppx.create({ methods, polyfill: false }), { autoSwap }), ...options })`, `X402Fetch.from(x402, { fetch, ...options })` to `MachineFetch.create({ client: X402Fetch.client(x402, { fetch }), ...options })`, and `MachineFetch.from(client, options)` to `MachineFetch.create({ client, ...options })`. A new `tokens` option takes Viem tokens, such as `usdc` from `viem/tokens`, as trusted currency and decimals for payments no funder vouches for, so `maxPayment: { value: '1', currency: 'USD' }` caps x402 USDC on Base without a funder; a server value that conflicts with a configured token rejects the payment with `Policy.InvalidPaymentError`.

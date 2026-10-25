@@ -1,7 +1,7 @@
 /**
  * Compile-time contracts for the Mppx entry. Every `@ts-expect-error` line must fail to compile.
  */
-import type { MachineFetch } from 'machine-fetch'
+import { MachineFetch } from 'machine-fetch'
 import { MppxFetch } from 'machine-fetch/mppx'
 import type { Mppx } from 'mppx/client'
 import { base } from 'viem/chains'
@@ -25,5 +25,7 @@ export const autoSwapTokens: MppxFetch.AutoSwap = { tokens: [usdc] }
 export const autoSwapAddress: MppxFetch.AutoSwap = { tokens: [usdc.addresses[base.id]] }
 export const autoSwapOptions: MppxFetch.AutoSwapOptions = { autoSwap: false }
 
-// MppxFetch.create returns the same paid Fetch as MachineFetch.from.
-export const created: MachineFetch.MachineFetch = MppxFetch.create({ methods: [] })
+// An adapted Mppx client builds the same paid Fetch as any other client.
+export const created: MachineFetch.MachineFetch = MachineFetch.create({
+  client: MppxFetch.client(mppx),
+})

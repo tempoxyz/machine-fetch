@@ -1,14 +1,14 @@
 /**
- * The paid Fetch function. `from` wraps any protocol client; `MppxFetch.create` in
- * `machine-fetch/mppx` builds one from mppx methods.
+ * The paid Fetch function. `create` builds it from any protocol client, such as an mppx client
+ * adapted by `MppxFetch.client` in `machine-fetch/mppx`.
  * @module
  */
-import { machineFetchFrom } from '../core/machine-fetch.js'
+import { machineFetch } from '../core/machine-fetch.js'
 import { readReceipt } from '../core/receipt.js'
 import type {
   MachineFetch,
-  MachineFetchFromOptions,
-  PaymentClient,
+  MachineFetchCreateOptions,
+  MachineFetchOptions,
   PaymentReceipt,
 } from '../interfaces/payment.js'
 import type * as Errors from './Errors.js'
@@ -28,26 +28,39 @@ export type {
   PaymentReceipt as Receipt,
 } from '../interfaces/payment.js'
 
-/** Options for {@link from}: funders, policy, payer, and lifecycle callbacks. */
-export type Options<context = never> = MachineFetchFromOptions<context>
+/**
+ * Options of a paid Fetch function besides its protocol client: funders, trusted tokens, policy,
+ * authorization, payer, and lifecycle callbacks.
+ */
+export type Options<context = never> = MachineFetchOptions<context>
 
 /**
- * Creates a paid Fetch function from any protocol client, such as an existing mppx client
- * (`MppxFetch.client`) or a custom one.
+ * Creates a paid Fetch function from a protocol client, such as an mppx client adapted by
+ * `MppxFetch.client`, an x402 client adapted by `X402Fetch.client`, or a custom `Payment.Client`,
+ * plus funders, policy, and lifecycle callbacks.
  *
  * @example
  * ```ts
- * const fetchPaid = MachineFetch.from(MppxFetch.client(mppx), { funders, maxPayment })
+ * import { MachineFetch } from 'machine-fetch'
+ * import { MppxFetch } from 'machine-fetch/mppx'
+ * import { Mppx, tempo } from 'mppx/client'
+ *
+ * const mppx = Mppx.create({ methods: [tempo.charge({ account })], polyfill: false })
+ * const fetchPaid = MachineFetch.create({
+ *   client: MppxFetch.client(mppx),
+ *   maxPayment: { value: '0.25', currency: 'USD' },
+ * })
+ * const response = await fetchPaid('https://api.example.com/data')
  * ```
  */
-export const from: <context = never>(
-  client: PaymentClient<context>,
-  options?: Options<context>,
-) => MachineFetch = machineFetchFrom
+export const create: <context = never>(options: create.Options<context>) => MachineFetch =
+  machineFetch
 
-/** Types attached to {@link from}. */
-export declare namespace from {
-  /** Errors {@link from} can throw while validating options. */
+/** Types attached to {@link create}. */
+export declare namespace create {
+  /** Options for {@link create}: the protocol client plus {@link Options}. */
+  type Options<context = never> = MachineFetchCreateOptions<context>
+  /** Errors {@link create} can throw while validating options. */
   type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType
 }
 

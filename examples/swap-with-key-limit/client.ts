@@ -1,5 +1,6 @@
+import { MachineFetch } from 'machine-fetch'
 import { MppxFetch } from 'machine-fetch/mppx'
-import { tempo } from 'mppx/client'
+import { Mppx, tempo } from 'mppx/client'
 import type { Address, Chain, Client, Transport } from 'viem'
 import { Actions, Addresses, type Account as TempoAccount } from 'viem/tempo'
 import { defineToken } from 'viem/tokens'
@@ -16,15 +17,20 @@ export async function run(
   const localUsd = (address: Address) =>
     defineToken({ addresses: { [wallet.chain.id]: address }, currency: 'USD', decimals: 6 })
   const { account } = wallet
-  const fetchPaid = MppxFetch.create({
+  const mppx = Mppx.create({
     methods: [tempo.charge({ account, expectedChainId: wallet.chain.id, getClient: () => wallet })],
-    autoSwap: {
-      tokens: [localUsd(Addresses.pathUsd), localUsd(usdc)],
-      spendLimit: ({ token }) =>
-        Actions.accessKey
-          .getRemainingLimit(wallet, { account: account.address, accessKey: account, token })
-          .then(({ remaining }) => remaining),
-    },
+    polyfill: false,
+  })
+  const fetchPaid = MachineFetch.create({
+    client: MppxFetch.client(mppx, {
+      autoSwap: {
+        tokens: [localUsd(Addresses.pathUsd), localUsd(usdc)],
+        spendLimit: ({ token }) =>
+          Actions.accessKey
+            .getRemainingLimit(wallet, { account: account.address, accessKey: account, token })
+            .then(({ remaining }) => remaining),
+      },
+    }),
     maxPayment: { value: '0.25', currency: 'USD' },
     maxSlippageBps: 50,
   })

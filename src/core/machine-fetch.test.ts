@@ -3,7 +3,7 @@ import { type ObservedEvent as MachineFetchEvent, observe } from '../../test/obs
 import type { Funder } from '../interfaces/funder.js'
 import type { PaymentClient, PaymentContext, PaymentRequirement } from '../interfaces/payment.js'
 import { DisposedError, InvalidConfigurationError, LimitExceededError } from './errors.js'
-import { machineFetch, machineFetchFrom, requestSignal } from './machine-fetch.js'
+import { machineFetch, requestSignal } from './machine-fetch.js'
 import { neverAborted } from './time.js'
 
 const url = 'https://api.example.com/data'
@@ -555,12 +555,12 @@ describe('requestSignal', () => {
   })
 })
 
-describe('machineFetchFrom', () => {
+describe('machineFetch options', () => {
   test('wraps a client with the given funders and payer', async () => {
     const { client, contexts } = paymentClient()
     const prepare = vi.fn(() => undefined)
     const payer = '0x1111111111111111111111111111111111111111'
-    const fetcher = machineFetchFrom(client, { funders: [{ name: 'wallet', prepare }], payer })
+    const fetcher = machineFetch({ client, funders: [{ name: 'wallet', prepare }], payer })
 
     const response = await fetcher(url)
 
@@ -571,16 +571,20 @@ describe('machineFetchFrom', () => {
 
   test('accepts a client alone', async () => {
     const { client, raw } = paymentClient()
-    await machineFetchFrom(client)(url)
+    await machineFetch({ client })(url)
     expect(raw).toHaveBeenCalledOnce()
   })
 
-  test('the client argument wins over a client smuggled into options', async () => {
-    const used = paymentClient()
-    const ignored = paymentClient()
-    const options = { client: ignored.client } as never
-    await machineFetchFrom(used.client, options)(url)
-    expect(used.raw).toHaveBeenCalledOnce()
-    expect(ignored.raw).not.toHaveBeenCalled()
+  const missing = new InvalidConfigurationError(
+    'client must be a Payment.Client, such as MppxFetch.client(mppx) or X402Fetch.client(x402)',
+  )
+  test.each<{ name: string; options: unknown }>([
+    { name: 'no options', options: undefined },
+    { name: 'no client', options: { maxPayment: [] } },
+    { name: 'a client passed in place of the options', options: paymentClient().client },
+    { name: 'a client without bind', options: { client: {} } },
+    { name: 'a non-object client', options: { client: 'mppx' } },
+  ])('rejects $name', ({ options }) => {
+    expect(() => machineFetch(options as never)).toThrow(missing)
   })
 })
