@@ -179,8 +179,11 @@ operation funds one payment: never reuse an operation ID for a different payment
 Unless `allowRepay` is `true`, each paid Fetch function and `MppxFetch.extension` prepares at most
 one payment per operation ID: a later preparation under an ID whose payment already passed
 preparation, such as a protocol client's paid retry or a repeated call, rejects with
-`Policy.LimitExceededError` before signing. A failed preparation does not count. Tracking is in
-memory, per wrapper, and keeps the latest 10,000 IDs; a non-boolean `allowRepay` throws
+`Policy.LimitExceededError` before signing. A failed preparation does not count, nor, in the Mppx
+and x402 Fetch adapters, one whose credential creation then fails or is cancelled, so the request
+may be retried under the same ID; a produced credential counts. Tracking is in memory, per wrapper,
+and keeps the latest 10,000 IDs whose payment passed preparation; only a preparation that succeeds
+forgets the oldest, never one that fails. A non-boolean `allowRepay` throws
 `Errors.InvalidConfigurationError`. `operationId` is never sent to the paid server, so funding never
 repeats under one ID, but whether a retried request is charged again depends on the server.
 
@@ -465,7 +468,9 @@ see [Tempo atomic auto-swap](#tempo-atomic-auto-swap).
 A polyfilled `globalThis.fetch` pays without machine-fetch's limits. `MppxFetch.client` throws
 `Errors.InvalidConfigurationError` when it is created, and its requests reject the same way, while
 any Mppx payment wrapper replaces `globalThis.fetch` or is the client's raw Fetch. Create the Mppx
-client with `polyfill: false`.
+client with `polyfill: false`. `MppxFetch.create` builds its own Mppx client, which unwraps any
+Mppx payment wrapper, the polyfill included, into the Fetch beneath it, so a polyfill never answers
+its challenges.
 
 Mppx selects native MPP or x402 challenges, creates their credentials, and retries requests. Mppx
 event listeners are observational and swallow errors, so each request runs through a request-local
@@ -688,7 +693,11 @@ reduce concurrent balance races. Funding and payment remain separate operations 
 upstream payment client provides atomic batching. The funding deadline is fixed when preparation
 starts; the whole acquisition, lock wait included, must settle within `deadlineSeconds` plus
 `timeoutMs`, otherwise it fails with `Funder.FundingError` before execution or
-`Funder.FundingRecoveryError` after it, releasing the account lock. No balance is reserved between
+`Funder.FundingRecoveryError` after it. Cancelling the request's signal likewise rejects with
+`Funder.FundingRecoveryError` once a route has started executing. A timeout or cancellation before
+execution releases the account lock at once; after execution starts, the lock is held until the
+route's `execute` settles, however long that takes, so a later payment cannot buy the same
+shortfall again while these funds may still arrive. No balance is reserved between
 a finished preparation and the payment it funds, so two back-to-back payments from one account can
 count the same balance. `EvmFunder.create` declares `enforcesFundingSpend` and caps bounded routes'
 `maxAmountIn` in the source asset; gas, paid in the native asset, is not counted.
@@ -950,9 +959,10 @@ Elsewhere it sends each call in order and waits for its receipt. Before each sig
 gas limit times its maximum fee per gas must be positive and fit in what remains of the saved gas
 fee, and the request must not be cancelled. The quote must not have expired before the first
 signature; once an approval is broadcast, its deposit follows. A reverted source transaction fails
-the submission. It returns Relay's request ID as the reference. The route awaits `saveReference`
-with that request ID before calling the default or custom `submit`, so nothing is signed until the
-reference is saved; a failed save submits nothing.
+the submission. It returns Relay's request ID as the reference. With the default `submit`, the
+route awaits `saveReference` with that request ID first, so nothing is signed until the reference
+is saved; a failed save submits nothing. A custom `submit` keeps its own reference: the route does
+not save the request ID, and the funder saves the reference the callback returns once it settles.
 
 The default `status` polls Relay's `/intents/status/v3` by the saved reference, or else the quoted
 request ID. `refund` is `refunded`, `failure` is `actionRequired`, `waiting`, which means Relay
@@ -986,7 +996,8 @@ Custom callbacks own what they replace:
   invent those values from a quote estimate.
 - `submit({ quote, limits, request })` signs and submits wallet actions within `limits`, the
   validated limits saved with the bounded quote. The saved quote is revalidated against the request
-  first.
+  first. It returns the reference that names its submission for `status`, such as a custody
+  transfer ID, which is saved only after it returns.
 - `status(operation, { signal })` verifies provider state, using the saved quote and ID when no
   submission reference was saved.
 
@@ -1027,7 +1038,8 @@ LayerZero token fee. With `balance` (`true` for the source client, or a function
 options as `this`), a balance below the amount plus the fee rejects with `Funder.SourceBalanceError`
 before gas is estimated, and a balance below that plus the declared gas fee rejects the same way
 after it. The quote's `amountIn` and `maxAmountIn` are the amount plus the messaging fee, which is
-listed as an included `provider` fee; the `gas` fee, outside the input, is twice the estimated gas
+listed as an included `provider` fee, as is the pool's fee, the amount beyond the exact output, when
+positive; the `gas` fee, outside the input, is twice the estimated gas
 of the five calls together at the client's maximum fee per gas, in the source token. The quote
 expires after `quoteTtlSeconds`, or at the request deadline when that comes first, and saves the
 endpoint ID, amount, fee, and expiry as its data.
@@ -1164,8 +1176,10 @@ it throws `Errors.OperationStoreError` when it cannot create the directory, and
 by group or others, or the platform has no user IDs.
 It publishes flushed immutable files with atomic hard links; filenames hash IDs, directories default
 to `0700`, and records to `0600`. Existing directory modes are retained. It syncs the directory
-before returning publication success. Each ID holds at most 100 numbered generations; a claim past
-the last throws `Errors.OperationStoreError`; a generation's single
+before returning publication success. A claim creates at most 100 numbered generations per ID; a
+claim past the last throws `Errors.OperationStoreError`. Reads walk every existing generation, so
+an operation that an earlier, unbounded version claimed beyond the limit stays visible to `get` and
+`list`; a generation's single
 reference file records either its reference or a release marker, so a release and a reference can
 never both succeed, and releasing lets the next claim start a new generation. Records are never
 deleted.

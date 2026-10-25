@@ -437,3 +437,33 @@ test('an ID stops accepting claims at its generation limit', async () => {
   )
   expect(await store.get(operation.id)).toBeUndefined()
 })
+
+test.each<{ name: string; live: boolean }>([
+  { name: 'a live operation', live: true },
+  { name: 'only released operations', live: false },
+])(
+  'an ID with generations beyond the limit from earlier versions shows $name',
+  async ({ live }) => {
+    const path = directory()
+    const store = fileStore(path)
+    const digest = createHash('sha256').update(operation.id).digest('hex')
+    const latest = 149
+    for (let generation = 0; generation <= latest; generation++) {
+      const name = generation ? [digest, generation].join('.') : digest
+      fs.writeFileSync(join(path, [name, 'json'].join('.')), serialize(operation))
+      if (generation < latest || !live)
+        fs.writeFileSync(join(path, [name, 'reference'].join('.')), releasedReference)
+    }
+
+    if (live) {
+      expect(await store.get(operation.id)).toStrictEqual(operation)
+      expect(await store.list()).toStrictEqual([operation])
+      await expect(store.claim(operation)).resolves.toBe(false)
+    } else {
+      expect(await store.get(operation.id)).toBeUndefined()
+      await expect(store.claim(operation)).rejects.toStrictEqual(
+        new OperationStoreError('Operation ID has reached its generation limit'),
+      )
+    }
+  },
+)

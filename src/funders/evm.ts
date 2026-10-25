@@ -142,28 +142,42 @@ export function evmFunder(options: EvmFunderOptions): Funder {
       const { deadlineSeconds } = context.policy
       const deadline = nowSeconds() + deadlineSeconds
       let executing = false
+      // Funds may be moving once a route executes: cancellation and timeout then report recovery.
+      const recovery = (cause: unknown) =>
+        new FundingRecoveryError(context.operationId, {
+          cause,
+          message: `EVM funding stopped after route execution started; reconcile operation ${context.operationId} before retrying`,
+        })
       // The whole acquisition, including the wait for the account lock, settles by the funding
-      // deadline plus one route timeout for confirmation and verification. The timeout aborts the
-      // linked signal, which releases the lock even when a route never settles.
+      // deadline plus one route timeout for confirmation and verification. Cancellation or the
+      // timeout aborts the linked signal, which releases the lock only before a route executes:
+      // afterwards the account stays locked until the route settles, so no later payment buys the
+      // same shortfall again while this one's funds may still arrive.
       return withTimeout(
         (signal) =>
-          withLock(locks, key, signal, () =>
-            acquire({
-              options: configured,
-              context: Object.freeze({ ...context, signal }),
-              client,
-              account,
-              requirement,
-              resolved,
-              deadline,
-              onExecute: () => {
-                executing = true
-              },
-            }),
+          withLock(
+            locks,
+            key,
+            signal,
+            () => executing,
+            () =>
+              acquire({
+                options: configured,
+                context: Object.freeze({ ...context, signal }),
+                client,
+                account,
+                requirement,
+                resolved,
+                deadline,
+                onExecute: () => {
+                  executing = true
+                },
+              }),
           ),
         {
           milliseconds: deadlineSeconds * 1_000 + (configured.timeoutMs ?? defaultTimeoutMs),
           signal: context.signal,
+          abortError: (reason) => (executing ? recovery(reason) : reason),
           timeoutError: () =>
             executing
               ? new FundingRecoveryError(context.operationId, {
@@ -187,6 +201,8 @@ async function acquire(acquisition: Acquisition): Promise<PaymentPreparation> {
     })
   const amountOut = requirement.amount - targetBalance
   const selected = await selectCandidate(acquisition, amountOut)
+  // An abort that already released the account lock must not execute a route without it.
+  context.signal.throwIfAborted()
   acquisition.onExecute()
   const result = await selected.route.execute(
     Object.freeze({
@@ -455,14 +471,17 @@ function atDecimals(amount: bigint, from: EvmToken, to: EvmToken): bigint {
 }
 
 /**
- * Runs work after every earlier holder of `key` releases it. Aborting `signal` releases this
- * holder's turn at once, so a timed-out acquisition whose route never settles cannot block the
- * account; work that has not started yet then sees the aborted signal and stops.
+ * Runs work after every earlier holder of `key` releases it. Aborting `signal` while `holding`
+ * is false releases this holder's turn at once, so a cancelled or timed-out acquisition waiting
+ * for the lock or quoting does not block the account; work that has not executed yet then sees
+ * the aborted signal and stops. Once `holding` is true, the turn is released only when the work
+ * settles.
  */
 async function withLock<value>(
   locks: Map<string, Promise<void>>,
   key: string,
   signal: AbortSignal,
+  holding: () => boolean,
   run: () => Promise<value>,
 ): Promise<value> {
   const previous = locks.get(key) ?? Promise.resolve()
@@ -472,12 +491,15 @@ async function withLock<value>(
   })
   const tail = previous.then(() => current)
   locks.set(key, tail)
-  signal.addEventListener('abort', release, { once: true })
+  const abort = () => {
+    if (!holding()) release()
+  }
+  signal.addEventListener('abort', abort, { once: true })
   try {
     await previous
     return await run()
   } finally {
-    signal.removeEventListener('abort', release)
+    signal.removeEventListener('abort', abort)
     release()
   }
 }

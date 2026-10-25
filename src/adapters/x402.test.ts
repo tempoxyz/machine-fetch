@@ -434,6 +434,47 @@ describe('fromX402', () => {
     bound.dispose?.()
   })
 
+  test.each<{ name: string; failure: 'signer' | 'cancel' | 'none'; retry: 'paid' | 'rejected' }>([
+    { name: 'its signer failed', failure: 'signer', retry: 'paid' },
+    { name: 'it was cancelled during signing', failure: 'cancel', retry: 'paid' },
+    { name: 'it produced a credential', failure: 'none', retry: 'rejected' },
+  ])('retries an operation ID after $name: $retry', async ({ failure, retry }) => {
+    const gate = deferred()
+    const signing = vi.fn()
+    const signed = new Error('signer unavailable')
+    let attempt = 0
+    const { client } = signingClient(
+      exactScheme(
+        vi.fn(async (x402Version) => {
+          signing()
+          if (attempt++ === 0 && failure === 'signer') throw signed
+          if (attempt === 1 && failure === 'cancel') await gate.promise
+          return { x402Version, payload: {} }
+        }),
+      ),
+    )
+    const transport = paywall()
+    const fetch = x402Fetch(client, { fetch: transport })
+    const controller = new AbortController()
+    const first = fetch('https://api.example.com', {
+      operationId: 'retried',
+      signal: controller.signal,
+    })
+    if (failure === 'cancel') {
+      await vi.waitFor(() => expect(signing).toHaveBeenCalledOnce())
+      controller.abort(new Error('cancelled'))
+      gate.resolve()
+    }
+    await first.catch(() => undefined)
+
+    const again = fetch('https://api.example.com', { operationId: 'retried' })
+
+    if (retry === 'paid') expect(await (await again).text()).toBe('paid')
+    else await expect(again).rejects.toBeInstanceOf(LimitExceededError)
+    expect(paidRetries(transport)).toBe(1)
+    fetch.dispose()
+  })
+
   test('discards a credential whose request is cancelled during signing', async () => {
     const gate = deferred()
     const signing = vi.fn()

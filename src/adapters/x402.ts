@@ -3,6 +3,7 @@ import type { PaymentRequired } from '@x402/core/types'
 import { wrapFetchWithPayment } from '@x402/fetch'
 import { DisposedError, InvalidConfigurationError, type MachineFetchError } from '../core/errors.js'
 import { machineFetch } from '../core/machine-fetch.js'
+import { releaseUnsigned } from '../core/prepare.js'
 import type {
   BeforePayment,
   MachineFetch,
@@ -86,6 +87,11 @@ export function fromX402(client: x402Client, options: FromX402Options = {}): Pay
                       if (state.binding !== binding) throw disposed()
                       context.signal.throwIfAborted()
                       return payload
+                    } catch (error) {
+                      // Signing failed, was cancelled, or its payload is discarded: no credential
+                      // reaches the server, so a retry under the same operation ID may pay.
+                      releaseUnsigned(context)
+                      throw error
                     } finally {
                       state.creations.delete(paymentRequired)
                       creation.release?.()

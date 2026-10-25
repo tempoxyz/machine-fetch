@@ -134,7 +134,10 @@ export type RelayProtocolRouteOptions = Readonly<{
       ) => RelayProtocolLimits | Promise<RelayProtocolLimits>)
     | undefined
   /**
-   * Sign and submit the revalidated quote within the saved `limits`.
+   * Sign and submit the revalidated quote within the saved `limits`. The returned `reference`
+   * names the submission for `status` and recovery, such as a custody transaction ID, and is
+   * saved once this callback returns, so a crash while it broadcasts leaves the operation without
+   * a reference. The default saves Relay's request ID before signing instead.
    * @default signs the verified steps with the source client, refusing any transaction whose gas could exceed `limits`
    */
   submit?:
@@ -235,6 +238,8 @@ export function relayProtocolRoute(
   })
   const guarantees = options.guarantees?.bind(options) ?? viemGuarantees.bind(undefined, viem)
   const submit = options.submit?.bind(options) ?? viemSubmit.bind(undefined, viem)
+  // A custom submit names its own submission, so only the default saves Relay's request ID first.
+  const savesRequestId = options.submit === undefined
   const quoteOptions: RelayQuoteOptions = Object.freeze({ ...options, fetch, url })
   const sourceBalance =
     options.balance === true
@@ -283,9 +288,10 @@ export function relayProtocolRoute(
       const parsed = parseQuote(immutableSnapshot(quote.data), request)
       if (parsed.amountIn > limits.maxAmountIn)
         throw new FundingError('Relay Protocol quote exceeds its maximum input')
-      // Relay's request ID names the submission before anything is signed, so it is saved first: a
-      // crash after broadcasting stays reconcilable, and one before it resolves as `refunded`.
-      await saveReference?.(parsed.reference)
+      // Relay's request ID names the default submission before anything is signed, so it is saved
+      // first: a crash after broadcasting stays reconcilable, and one before it resolves as
+      // `refunded`.
+      if (savesRequestId) await saveReference?.(parsed.reference)
       return submit({ quote: parsed.quote, limits, request })
     },
     status: options.status?.bind(options) ?? viemStatus.bind(undefined, viem),

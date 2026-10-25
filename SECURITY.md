@@ -19,8 +19,9 @@ configuration, never from the challenge; a bare requirement vouches for nothing.
 charge, so sessions, subscriptions, and other intents are rejected.
 
 Without `allowRepay`, a wrapper signs at most one payment per operation ID, and Mppx clients make
-one paid attempt per request. `operationId` is never sent to the paid server: funding is
-idempotent under it, but payment idempotency needs server support.
+one paid attempt per request. An ID whose credential was never produced, because signing failed or
+was cancelled, may pay again; one that produced a credential may not. `operationId` is never sent
+to the paid server: funding is idempotent under it, but payment idempotency needs server support.
 
 Policy cannot be bypassed after validation. Funder resolution may only add missing metadata, and
 `Payment.fund` accepts only plans issued by `Payment.plan`, so a copied or edited plan cannot carry a
@@ -37,8 +38,10 @@ implementations are trusted code and must independently validate their contracts
 quotes, and chain. Same-currency funding is capped at the shortfall plus `maxSlippageBps` at
 parity, whatever the route quotes, and `maxFundingSpend` caps bounded routes' input before
 execution (gas excluded). A bounded route that reports spending more than its `maxAmountIn` raises
-`Funder.FundingRecoveryError`. Nothing reserves a balance between preparation and payment, so
-concurrent payments from one account can count the same balance.
+`Funder.FundingRecoveryError`. Once a route executes, the account stays locked until it settles,
+even after the caller cancels or the acquisition times out with `Funder.FundingRecoveryError`, so a
+queued payment cannot buy the same shortfall twice. Nothing reserves a balance between preparation
+and payment, so concurrent payments from one account can count the same balance.
 
 The built-in Tempo funder vouches only for its configured tokens, and only on charges. Every
 auto-swap input it offers has the requested token's decimals, so Mppx's cap keeps each swap's input
@@ -60,8 +63,9 @@ provider after ambiguous submission; reconcile the operation first.
   parity, beyond the provider fees they declare; an over-spend a bounded route reports is surfaced
   for reconciliation.
 - Relay orders must refund only to the sender and keep refunds open at least as long as the order;
-  the request ID is saved before signing, and a request with no deposit settles as `refunded` after
-  its order deadline.
+  with the default `submit`, the request ID is saved before signing, and a request with no deposit
+  settles as `refunded` after its order deadline. A custom `submit`'s reference is saved after it
+  returns.
 
 ## Payment operations and recovery
 
@@ -149,7 +153,8 @@ after restart. `LocalStorageStore.create` requires Web Locks for cooperating sam
 storage can be cleared or evicted and is accessible to same-origin scripts. `FileStore.create` requires a
 trusted local POSIX directory owned by the current user and not writable by group or others, since
 anyone who can write it can forge or erase claims; it rejects any other. It uses private creation
-modes and atomic immutable publication, keeps at most 100 generations per operation ID, and is not
+modes and atomic immutable publication, creates at most 100 generations per operation ID while
+still reading later ones that earlier versions wrote, and is not
 intended for network filesystems or multiple hosts. Storage and quota errors stop funding;
 there is no automatic volatile fallback. Store public operation metadata only, never credentials
 or keys. Keep operation IDs and records until reconciliation and application retention

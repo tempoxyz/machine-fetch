@@ -5,7 +5,7 @@ import { InvalidConfigurationError } from '../core/errors.js'
 import { immutableSnapshot } from '../core/immutable.js'
 import { machineFetch } from '../core/machine-fetch.js'
 import { assertFlatPolicy } from '../core/policy.js'
-import { createBeforePayment } from '../core/prepare.js'
+import { createBeforePayment, releaseUnsigned } from '../core/prepare.js'
 import { neverAborted } from '../core/time.js'
 import { assertOperationId, assertPayer, isPayer, isRecord } from '../core/validate.js'
 import {
@@ -351,9 +351,17 @@ function createMppxPayment<
             polyfill: false,
             async onChallenge(challenge, { createCredential }) {
               const prepared = await beforePayment(mppxRequirement(challenge), context)
-              // Observers and other callbacks may cancel after the hook settles; never sign then.
-              context.signal.throwIfAborted()
-              return createCredential(preparedContext(challenge, prepared?.context) as never)
+              try {
+                // Observers and other callbacks may cancel after the hook settles; never sign then.
+                context.signal.throwIfAborted()
+                return await createCredential(
+                  preparedContext(challenge, prepared?.context) as never,
+                )
+              } catch (error) {
+                // No credential exists, so a retry under the same operation ID may pay.
+                releaseUnsigned(context)
+                throw error
+              }
             },
           }).fetch(input, init)
         },
