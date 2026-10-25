@@ -49,7 +49,7 @@ export function uniswap(fee: 100 | 500 | 3000, deployment: UniswapDeployment) {
           },
         ],
       })
-      return { amountIn: result[0], expiresAt: input.deadline }
+      return { amountIn: result[0], expiresAt: input.deadlineAt }
     },
     async execute(input) {
       if (!matches(input)) throw new Error('Unsupported Uniswap route')
@@ -89,7 +89,8 @@ export function uniswap(fee: 100 | 500 | 3000, deployment: UniswapDeployment) {
         address: router,
         abi: routerAbi,
         functionName: 'multicall',
-        args: [BigInt(input.deadline), [swap]],
+        // The router's deadline is in Unix seconds.
+        args: [BigInt(Math.floor(input.deadlineAt / 1_000)), [swap]],
       })
       checkDeadline(input)
       const hash = await writeContract(input.client, transaction.request)
@@ -101,7 +102,7 @@ export function uniswap(fee: 100 | 500 | 3000, deployment: UniswapDeployment) {
 
 function checkDeadline(input: EvmRoute.ExecuteRequest) {
   input.signal?.throwIfAborted()
-  if (Math.floor(Date.now() / 1_000) >= input.deadline) throw new Error('Swap deadline expired')
+  if (Date.now() >= input.deadlineAt) throw new Error('Swap deadline expired')
 }
 
 async function confirmed(input: EvmRoute.ExecuteRequest, hash: `0x${string}`) {

@@ -6,7 +6,7 @@ import { X402Fetch } from 'machine-fetch/x402'
 export function createEvmFundingFetch(client: x402Client, funding: EvmFunder.create.Options) {
   return X402Fetch.from(client, {
     funders: [EvmFunder.create(funding)],
-    maxPayment: { amount: '0.25', currency: 'USD' },
+    maxPayment: { value: '0.25', currency: 'USD' },
     maxSlippageBps: 50,
   })
 }

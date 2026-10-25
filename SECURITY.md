@@ -2,7 +2,12 @@
 
 ## Reporting
 
-Report vulnerabilities privately through GitHub Security Advisories. Do not open a public issue.
+If you believe you've found a security vulnerability, do not report it in a GitHub issue, pull
+request, or discussion. Email [security@tempo.xyz](mailto:security@tempo.xyz) instead. We acknowledge
+reports within 5 days and follow up in more detail within 10 days.
+
+machine-fetch is pre-1.0 and has not been audited, and it has no active bug bounty. Include the
+affected version, entry point, and a reproduction, but never a live private key or credential.
 
 ## Trust model
 
@@ -18,10 +23,19 @@ funder's is rejected too. A custom funder must list only fields it took from tru
 configuration, never from the challenge; a bare requirement vouches for nothing. Policy bounds one
 charge, so sessions, subscriptions, and other intents are rejected.
 
-Without `allowRepay`, a wrapper signs at most one payment per operation ID, and Mppx clients make
+Without `allowRepay`, a wrapper signs at most one payment per operation ID, and mppx clients make
 one paid attempt per request. An ID whose credential was never produced, because signing failed or
 was cancelled, may pay again; one that produced a credential may not. `operationId` is never sent
 to the paid server: funding is idempotent under it, but payment idempotency needs server support.
+
+A `Budget` with a currency total trusts only the currency and decimals that the matching funder
+vouches for from integrator configuration, the same rule as a currency `maxPayment`, so a server
+cannot shrink what a payment counts against the budget. Budgets and `authorize` commit
+conservatively: any payment whose credential may have reached the server counts as spent, including
+a paid request that later fails or returns `402`.
+
+Receipts from `MachineFetch.receipt` and `onPaymentComplete` are decoded server data: evidence, not
+proof of settlement. Do not credit a payment on them without checking the chain.
 
 Policy cannot be bypassed after validation. Funder resolution may only add missing metadata, and
 `Payment.fund` accepts only plans issued by `Payment.plan`, so a copied or edited plan cannot carry a
@@ -44,8 +58,12 @@ queued payment cannot buy the same shortfall twice. Nothing reserves a balance b
 and payment, so concurrent payments from one account can count the same balance.
 
 The built-in Tempo funder vouches only for its configured tokens, and only on charges. Every
-auto-swap input it offers has the requested token's decimals, so Mppx's cap keeps each swap's input
-within the missing amount plus `maxSlippageBps` at parity, whatever the DEX quotes.
+auto-swap input it offers has the requested token's decimals, so mppx's cap keeps each swap's input
+within the missing amount plus `maxSlippageBps` at parity, whatever the DEX quotes. Tempo auto-swap
+enforces `maxFundingSpend`: it offers an input only when that input's ceiling covers parity plus
+slippage, and passes that bound to mppx as `maxAmountIn`, which caps the DEX approve and pull
+whatever the quote. mppx only swaps from the inputs machine-fetch lists (`fallback: false`). mppx's
+machine-token route is still marked `unboundedFunding` and is rejected under any ceiling.
 
 Cross-chain funders contact and execute only routes supplied by the application. Named adapters
 are opt-in convenience integrations, not an endorsement or automatic trust grant. Relay quotes are
@@ -63,9 +81,19 @@ provider after ambiguous submission; reconcile the operation first.
   parity, beyond the provider fees they declare; an over-spend a bounded route reports is surfaced
   for reconciliation.
 - Relay orders must refund only to the sender and keep refunds open at least as long as the order;
-  with the default `submit`, the request ID is saved before signing, and a request with no deposit
-  settles as `refunded` after its order deadline. A custom `submit`'s reference is saved after it
-  returns.
+  with the default `submit` or the default `status`, the request ID is saved before signing and
+  names the submission, so the default status never polls Relay with a custody or other foreign
+  reference, and a request with no deposit settles as `refunded` after its order deadline. Only a
+  custom `submit` with a custom `status` has its own reference saved, after it returns.
+
+Access keys with cross-chain funding: set the Tempo source `from.owner` to the root account, and
+sign with a source client whose account is an access key for that root. Give the route a
+`spendLimit` reader (for example Viem's `Actions.accessKey.getRemainingLimit`) so a key whose limit
+cannot cover the approve and the pull is refused before signing. On the destination, the x402 payer
+on Base must be `to.owner`: funds are delivered only to the account that signs the payment. Any
+amount delivered beyond the payment (slippage, rounding, a later failed payment) stays in the
+custody of that Base payer key; Relay refunds go to `from.owner` (the root) on the source chain.
+Sweep or cap the payer's balance accordingly; machine-fetch never moves leftovers back.
 
 ## Payment operations and recovery
 
@@ -96,10 +124,11 @@ evidence in place of the destination balance.
 Funding caps are per-operation, asset-denominated maximum debits, including all gas and approval
 costs. A route must validate those maxima against the transactions it signs; an estimate is not
 a bound. Missing accounting fails closed when caps are enabled. A payment client that can fund a
-payment itself with debits it cannot bound, such as Mppx's Tempo machine-token route and its fee
+payment itself with debits it cannot bound, such as mppx's Tempo machine-token route and its fee
 token, marks the requirement `unboundedFunding`; any funding cap then rejects it before signing,
 whichever funder matches. Payment price limits do not cap
-bridge fees. Replenishment leaves wallet inventory, and separate operation IDs do not reserve
+bridge fees. `Funder.quote` is read-only, and `Payment.quote` re-checks every quote against
+`maxFundingSpend`. Replenishment leaves wallet inventory, and separate operation IDs do not reserve
 that inventory or provide a cumulative spending budget.
 
 Provider-managed routes, including Privy wallet actions, do not enforce machine-fetch's quoted
@@ -123,10 +152,11 @@ Credential context crosses from funders into credential creation, so its type is
 time and adapters reject context they cannot use. x402 credentials are built entirely by the
 registered scheme and accept no funder context.
 
-A polyfilled `globalThis.fetch` pays without policy, so `MppxFetch.client` rejects one; create
-Mppx clients with `polyfill: false`. A host that drives Mppx itself must sign through
-`MppxFetch.createCredential`, never from `onChallengeReceived` or another Mppx event listener,
-whose errors Mppx ignores.
+A polyfilled `globalThis.fetch` pays without policy, so `MppxFetch.client` rejects one, and
+`X402Fetch` rejects an x402 transport that is an mppx payment wrapper; create mppx clients with
+`polyfill: false`. A host that drives mppx itself must sign through
+`MppxFetch.createCredential`, never from `onChallengeReceived` or another mppx event listener,
+whose errors mppx ignores.
 
 A bound x402 client creates credentials only for requests sent through its binding; any other
 credential creation on that client fails closed instead of skipping policy. After `dispose()`, a
@@ -146,6 +176,12 @@ compile Uniswap Solidity sources. Scoped pnpm overrides remove the unused OpenZe
 dependencies from `@uniswap/swap-router-contracts` and `@uniswap/v3-periphery`. Revisit these
 overrides if tests begin compiling those packages. Security scanning remains enabled.
 
+## Runtimes
+
+Every entry except `machine-fetch/stores/file` runs in browsers and Cloudflare Workers (workerd).
+`FileStore` needs Node.js filesystem access and throws a configuration error elsewhere instead of
+falling back to another store.
+
 ## Built-in operation storage
 
 Choose persistence explicitly. `MemoryStore.create` is disposable and cannot prevent duplicate submissions
@@ -156,6 +192,15 @@ anyone who can write it can forge or erase claims; it rejects any other. It uses
 modes and atomic immutable publication, creates at most 100 generations per operation ID while
 still reading later ones that earlier versions wrote, and is not
 intended for network filesystems or multiple hosts. Storage and quota errors stop funding;
-there is no automatic volatile fallback. Store public operation metadata only, never credentials
-or keys. Keep operation IDs and records until reconciliation and application retention
-requirements allow removal; clearing a store cannot establish that a transfer failed.
+there is no automatic volatile fallback. Operation `metadata` is stored in plain text alongside the
+operation; never put keys, credentials, or other secrets in it. Keep operation IDs and records until
+reconciliation and application retention requirements allow removal; clearing a store cannot
+establish that a transfer failed.
+
+Pruning deletes the claim that blocks a second funding under the same operation ID: after `prune`,
+a claim for a pruned ID succeeds again. Never reuse an operation ID, and prune only operations old
+enough that no retry or recovery for them can still arrive. `FileStore` publishes a prune marker
+before deleting anything, and every read and claim checks it, so a worker racing a prune never sees
+a submitted operation as unsubmitted or attaches a stale reference or release to a later claim.
+Workers on 0.4 do not check prune markers: prune a shared directory only once every worker runs
+this version.

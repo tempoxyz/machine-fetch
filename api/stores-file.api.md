@@ -7,20 +7,24 @@
 import type { Address } from 'viem';
 
 // @public
-const create: (directory: string) => CrossChainOperationStore;
+const create: (options: create.Options) => FileStore_2;
 
-// @public (undocumented)
+// @public
 namespace create {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.OperationStoreErrorType | Errors.GlobalErrorType;
+    type Options = FileStoreOptions;
 }
 
 declare namespace FileStore {
     export {
+        FileStore_2 as FileStore,
         create
     }
 }
 export { FileStore }
 
-// (No @packageDocumentation comment for this package)
+// @public
+interface FileStore_2 extends CrossChainOperationStore {
+}
 
 ```

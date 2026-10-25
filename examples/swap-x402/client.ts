@@ -33,7 +33,7 @@ export async function run(
         client: (chainId) => (chainId === wallet.chain.id ? wallet : undefined),
       }),
     ],
-    maxPayment: { amount: '0.25', currency: 'USD' },
+    maxPayment: { value: '0.25', currency: 'USD' },
     maxSlippageBps: 50,
   })
   try {

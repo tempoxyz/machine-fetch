@@ -20,14 +20,14 @@ const sourceCurrency = { address: source.asset, chainId: source.chainId }
 const destinationCurrency = { address: destination.asset, chainId: destination.chainId }
 const request: CrossChainRequest = {
   amountOut: 100n,
-  deadline: 2_000_000_000,
+  deadlineAt: 2_000_000_000_000,
   from: source,
   maxSlippageBps: 50,
   operationId: 'operation',
   signal: new AbortController().signal,
   to: destination,
 }
-const limits: RelayProtocolLimits = { maxAmountIn: 105n, fees: [], expiresAt: request.deadline }
+const limits: RelayProtocolLimits = { maxAmountIn: 105n, fees: [], expiresAt: request.deadlineAt }
 
 /** A valid quote whose steps set every typed field, plus provider-specific extras. */
 function providerQuote(): RelayApiQuote {
@@ -349,7 +349,7 @@ describe('relayProtocolRoute', () => {
       },
     ]
     const { relay, guarantees } = route()
-    guarantees.mockReturnValue({ maxAmountIn: 106n, fees, expiresAt: 1_999_999_999 })
+    guarantees.mockReturnValue({ maxAmountIn: 106n, fees, expiresAt: 1_999_999_999_000 })
     const quoted = await relay.quote(request)
     expect(quoted).toStrictEqual({
       amountIn: 105n,
@@ -359,7 +359,7 @@ describe('relayProtocolRoute', () => {
       minAmountOut: 100n,
       maxAmountIn: 106n,
       fees,
-      expiresAt: 1_999_999_999,
+      expiresAt: 1_999_999_999_000,
     })
     expect(Object.isFrozen(quoted)).toBe(true)
     expect(Object.isFrozen(quoted.data)).toBe(true)
@@ -385,7 +385,33 @@ describe('relayProtocolRoute', () => {
     expect(Object.isFrozen(data)).toBe(false)
   })
 
-  test('leaves the reference a custom submit returns for the funder to save', async () => {
+  test.each([
+    { name: 'a saved', save: true },
+    { name: 'no', save: false },
+  ])(
+    'names a custom submission by Relay request ID for the default status, with $name reference callback',
+    async ({ save }) => {
+      const saved: string[] = []
+      const saveReference = vi.fn(async (reference: string) => {
+        saved.push(reference)
+      })
+      const submit = vi.fn<NonNullable<RelayProtocolRouteOptions['submit']>>(() => {
+        if (save) expect(saved).toHaveLength(1)
+        return { reference: 'custody-transfer' }
+      })
+      const { relay } = route(providerQuote(), { submit, status: undefined })
+      const result = await relay.submit({
+        quote: savedQuote(),
+        request,
+        ...(save ? { saveReference } : {}),
+      })
+      expect(result.reference).not.toBe('custody-transfer')
+      expect(submit).toHaveBeenCalledOnce()
+      if (save) expect(saved).toStrictEqual([result.reference])
+    },
+  )
+
+  test('leaves the reference a custom submit returns for a custom status', async () => {
     const saveReference = vi.fn(async () => undefined)
     const submit = vi.fn<NonNullable<RelayProtocolRouteOptions['submit']>>(() => ({
       reference: 'custody-transfer',
@@ -421,7 +447,7 @@ describe('relayProtocolRoute', () => {
     { fees: { length: 0 } },
     { expiresAt: undefined },
     { expiresAt: 1.5 },
-    { expiresAt: 2_000_000_000n },
+    { expiresAt: 2_000_000_000_000n },
   ]
 
   test.each<unknown>([
@@ -833,6 +859,11 @@ describe('provider fees', () => {
       expected: [],
     },
     {
+      name: 'a negative relayer fee, a rebate, dropped like zero',
+      fees: { relayer: fee('-3'), app: fee('2') },
+      expected: [2n],
+    },
+    {
       name: 'fees taking the whole input, in a differently cased address',
       fees: {
         relayer: fee('105', { ...sourceCurrency, address: ousd.toUpperCase().replace('0X', '0x') }),
@@ -858,7 +889,9 @@ describe('provider fees', () => {
       { amount: '5' },
       { amount: '5', currency: 'ousd' },
       fee('05'),
-      fee('-1'),
+      fee('-0'),
+      fee('-01'),
+      fee('--1'),
       fee('1.5'),
       fee(''),
       { amount: 5, currency: sourceCurrency },

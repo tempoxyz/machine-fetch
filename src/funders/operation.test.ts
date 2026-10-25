@@ -58,7 +58,7 @@ function harness() {
   }
   const store = {
     get: vi.fn(),
-    list: vi.fn(() => []),
+    list: vi.fn(() => ({ operations: [], errors: [] })),
     claim: vi.fn(() => true),
     setReference: vi.fn(),
     release: vi.fn(),
@@ -143,7 +143,7 @@ describe('settleOperation', () => {
 
   test.each<{
     name: string
-    executionMode?: 'bounded' | 'provider-managed'
+    executionMode?: 'bounded' | 'providerManaged'
     amountIn: bigint
     overspent: boolean
   }>([
@@ -157,7 +157,7 @@ describe('settleOperation', () => {
     { name: 'a bounded spend at the maximum input', amountIn: 101n, overspent: false },
     {
       name: 'a provider-managed spend above an estimated maximum',
-      executionMode: 'provider-managed',
+      executionMode: 'providerManaged',
       amountIn: 102n,
       overspent: false,
     },

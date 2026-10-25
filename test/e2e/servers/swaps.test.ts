@@ -5,7 +5,7 @@ import { createWalletClient, decodeFunctionData, getAddress, http, parseAbi } fr
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { simulateContract, waitForTransactionReceipt, writeContract } from 'viem/actions'
 import { base, tempo as tempoChain } from 'viem/chains'
-import { defineToken, usdc, usdce } from 'viem/tokens'
+import { defineToken, usdc, usdce, ousd as viemOusd } from 'viem/tokens'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { uniswap } from '../../../examples/swap-x402/uniswap.js'
 import { mppxFetch } from '../../../src/adapters/mppx.js'
@@ -121,7 +121,7 @@ describe('runnable paid servers', () => {
           defineToken({ addresses: { [tempoChain.id]: ousd }, currency: 'USD', decimals: 6 }),
         ],
       },
-      maxPayment: { amount: '0.25', currency: 'USD' },
+      maxPayment: { value: '0.25', currency: 'USD' },
       maxSlippageBps: 50,
     })
     try {
@@ -134,9 +134,16 @@ describe('runnable paid servers', () => {
         expect(createCredential).toHaveBeenCalledWith(
           expect.objectContaining({
             context: expect.objectContaining({
+              // The configured token first, then the trusted defaults other than the requested
+              // pathUSD; Mppx swaps only from these (`fallback: false`).
               autoSwap: {
-                tokenIn: [getAddress(ousd), getAddress(usdce.addresses[tempoChain.id])],
+                tokenIn: [
+                  getAddress(ousd),
+                  getAddress(usdce.addresses[tempoChain.id]),
+                  getAddress(viemOusd.addresses[tempoChain.id]),
+                ],
                 slippage: 0.5,
+                fallback: false,
               },
             }),
           }),
@@ -216,7 +223,7 @@ function swapInput(): EvmExecuteRequest {
     maxSlippageBps: 50,
     maxAmountIn: 100_500n,
     quote: { amountIn: 100_000n },
-    deadline: Math.floor(Date.now() / 1_000) + 120,
+    deadlineAt: Date.now() + 120_000,
     signal: new AbortController().signal,
   }
 }
@@ -226,7 +233,7 @@ describe('Uniswap example executor', () => {
     const input = { ...swapInput(), signal: new AbortController().signal }
     expect(await uniswap(fee, deployment).quote(input)).toEqual({
       amountIn: 100_000n,
-      expiresAt: input.deadline,
+      expiresAt: input.deadlineAt,
     })
     expect(simulateContract).toHaveBeenCalledWith(
       baseWallet,
@@ -248,7 +255,7 @@ describe('Uniswap example executor', () => {
       args: [expect.any(String), 100_500n],
     })
     const transaction = writes[1]?.[1] as unknown as { args: [bigint, [`0x${string}`]] }
-    expect(transaction.args[0]).toBe(BigInt(input.deadline))
+    expect(transaction.args[0]).toBe(BigInt(Math.floor(input.deadlineAt / 1_000)))
     const call = decodeFunctionData({
       abi: parseAbi([
         'function exactOutputSingle((address tokenIn,address tokenOut,uint24 fee,address recipient,uint256 amountOut,uint256 amountInMaximum,uint160 sqrtPriceLimitX96) params) payable returns (uint256 amountIn)',
@@ -272,7 +279,7 @@ describe('Uniswap example executor', () => {
         ...(invalid === 'input' ? { tokenIn: input.tokenOut } : {}),
         ...(invalid === 'output' ? { tokenOut: input.tokenIn } : {}),
         ...(invalid === 'wallet' ? { account: depositAddress } : {}),
-        ...(invalid === 'expired' ? { deadline: 0 } : {}),
+        ...(invalid === 'expired' ? { deadlineAt: 0 } : {}),
         ...(invalid === 'aborted' ? { signal: AbortSignal.abort() } : {}),
       }
       await expect(uniswap(100, deployment).execute(modified)).rejects.toThrow()

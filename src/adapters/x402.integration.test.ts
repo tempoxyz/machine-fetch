@@ -139,7 +139,7 @@ describe('official x402 live HTTP integration', () => {
             amountOut: _request.amountOut,
             minAmountOut: _request.amountOut,
             fees: [],
-            expiresAt: _request.deadline,
+            expiresAt: _request.deadlineAt,
             amountIn: 101n,
 
             reference: 'quote-1',
@@ -190,7 +190,7 @@ describe('official x402 live HTTP integration', () => {
       },
       amountOut: '100',
       maxSlippageBps: 50,
-      deadline: expect.any(Number),
+      deadlineAt: expect.any(Number),
     })
     expect(tempoOusdBalance).toBe(0n)
     expect(steps).toEqual(['balance:0', 'relay', 'balance:100', 'credential'])
@@ -275,7 +275,7 @@ describe('official x402 live HTTP integration', () => {
             amountOut: _request.amountOut,
             minAmountOut: _request.amountOut,
             fees: [],
-            expiresAt: _request.deadline,
+            expiresAt: _request.deadlineAt,
             amountIn: 101n,
 
             reference: 'quote-1',
@@ -292,7 +292,7 @@ describe('official x402 live HTTP integration', () => {
       maxPayment: [{ network: `eip155:${base.id}`, asset: baseUsdcc, amount: 100n }],
       funders: [source],
       // An under-delivered balance is polled until the deadline before it demands reconciliation.
-      deadlineSeconds: 1,
+      deadlineMs: 1_000,
     })
 
     const result = fetch(`${origin}/base-usdc`, { operationId: 'failed-attempt' })

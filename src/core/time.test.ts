@@ -1,6 +1,6 @@
 import { getEventListeners } from 'node:events'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { neverAborted, nowSeconds, sleep, untilDeadline, withTimeout } from './time.js'
+import { neverAborted, sleep, untilDeadline, withTimeout } from './time.js'
 
 afterEach(() => {
   vi.useRealTimers()
@@ -146,29 +146,37 @@ describe('sleep', () => {
 
 describe('neverAborted', () => {
   test('is a shared signal that never aborts', () => {
-    expect(neverAborted).toBeInstanceOf(AbortSignal)
-    expect(neverAborted.aborted).toBe(false)
-    expect(() => neverAborted.throwIfAborted()).not.toThrow()
+    const signal = neverAborted()
+    expect(signal).toBeInstanceOf(AbortSignal)
+    expect(signal.aborted).toBe(false)
+    expect(() => signal.throwIfAborted()).not.toThrow()
+    expect(neverAborted()).toBe(signal)
+  })
+
+  test('is created on first use, not on import', async () => {
+    vi.resetModules()
+    const created = vi.spyOn(globalThis, 'AbortController')
+    try {
+      const time = await import('./time.js')
+      expect(created).not.toHaveBeenCalled()
+      const signal = time.neverAborted()
+      expect(time.neverAborted()).toBe(signal)
+      expect(created).toHaveBeenCalledTimes(1)
+    } finally {
+      created.mockRestore()
+    }
   })
 })
 
 describe('clock', () => {
   test.each([
-    { now: 1_000, expected: 1 },
-    { now: 1_999, expected: 1 },
-    { now: 2_000, expected: 2 },
-  ])('reads $now ms as $expected whole seconds', ({ now, expected }) => {
-    vi.useFakeTimers({ now })
-    expect(nowSeconds()).toBe(expected)
-  })
-
-  test.each([
-    { deadline: 0, expected: 0 },
-    { deadline: 1, expected: 0 },
-    { deadline: 2, expected: 500 },
-    { deadline: 3, expected: 1_500 },
-  ])('waits $expected ms for deadline $deadline at 1500 ms', ({ deadline, expected }) => {
+    { deadlineAt: 0, expected: 0 },
+    { deadlineAt: 1_000, expected: 0 },
+    { deadlineAt: 1_500, expected: 0 },
+    { deadlineAt: 2_000, expected: 500 },
+    { deadlineAt: 3_000, expected: 1_500 },
+  ])('waits $expected ms for deadline $deadlineAt at 1500 ms', ({ deadlineAt, expected }) => {
     vi.useFakeTimers({ now: 1_500 })
-    expect(untilDeadline(deadline)).toBe(expected)
+    expect(untilDeadline(deadlineAt)).toBe(expected)
   })
 })

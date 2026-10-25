@@ -52,7 +52,7 @@ MPP / x402 payment client
     |
     | selected Payment.Requirement + Payment.Context
     v
-MachineFetch.create
+MppxFetch.create
     |
     +--> policy
     |
@@ -74,7 +74,7 @@ Implementation layout:
 
 - `src/interfaces/`: shared payment, policy, funding, route, and operation contracts.
 - `src/core/`: protocol- and chain-neutral orchestration, policy, validation, and errors.
-- `src/adapters/`: Mppx and x402 integrations.
+- `src/adapters/`: mppx and x402 integrations.
 - `src/funders/`: EVM, Tempo, and cross-chain funding implementations, and Viem token helpers.
 - `src/routes/`: provider implementations, including Relay Protocol and Privy.
 - `src/stores/`: operation stores.
@@ -89,23 +89,31 @@ are package entry points.
 ## Package surface
 
 ```text
-machine-fetch                      MachineFetch, Payment, Policy, Funder, Errors
-machine-fetch/mppx                 MppxFetch: existing Mppx clients, the CLI extension, challenges
+machine-fetch                      MachineFetch, Payment, Policy, Funder, Budget, Errors
+machine-fetch/mppx                 MppxFetch: existing mppx clients, the CLI extension, challenges
 machine-fetch/x402                 X402Fetch: official x402 client adapter
 machine-fetch/evm                  Evm, EvmFunder, EvmRoute: Viem tokens and exact-output routes
-machine-fetch/cross-chain          CrossChain, CrossChainFunder: exact-output relay orchestration
+machine-fetch/cross-chain          CrossChain, CrossChainFunder, OperationStore: exact-output relay
+                                   orchestration and the stores' record format
 machine-fetch/relay                RelayProtocolRoute: Relay Protocol route
 machine-fetch/stargate             StargateRoute: Stargate OFT route from Tempo
 machine-fetch/privy                PrivyRoute: Privy wallet-action swap and relay routes
 machine-fetch/stores/*             MemoryStore, LocalStorageStore, FileStore operation stores
 ```
 
-The root entry loads Mppx, so `mppx` and `viem` are required peer dependencies. x402, Privy, Relay
+`viem` is a required peer dependency. The root entry `machine-fetch` and every entry except
+`machine-fetch/mppx` must load without the `mppx` package installed, at runtime and in their
+declarations; `mppx` is an optional peer needed only by `machine-fetch/mppx`. x402, Privy, Relay
 Protocol, Stargate, and the stores load only from their own subpaths.
+
+No entry may run timers, random values, I/O, or `new AbortController()` at module scope, so every
+entry except `machine-fetch/stores/file` loads in workerd. Outside Node.js (no `node` export
+condition), `machine-fetch/stores/file` resolves to a stand-in whose `FileStore.create` throws
+`Errors.InvalidConfigurationError` ("FileStore needs Node.js filesystem access").
 
 ### Naming
 
-Every export belongs to a PascalCase module, in the style of ox and Mppx, named for what it
+Every export belongs to a PascalCase module, in the style of ox and mppx, named for what it
 returns or groups: `MachineFetch`, `X402Fetch`, `EvmFunder`, `RelayProtocolRoute`,
 `FileStore`. A module's type of the same name is its main type (`Funder.Funder`,
 `MachineFetch.MachineFetch`). Functions are `create` when they build something new and `from` when
@@ -115,22 +123,27 @@ protocol client into a `Payment.Client`. Types specific to one function attach t
 namespace: `create.Options` and `create.ErrorType`. Error classes live in the module whose
 operation raises them, and their `name` is namespaced (`Policy.LimitExceededError`). Optional fields
 accept an explicit `undefined`, and defaults are documented with `@default`. `operationId` is the
-only name for the identity of a paid request and its funding work.
+only name for the identity of a paid request and its funding work. String literal members of public
+unions are camelCase (`'providerManaged'`); a function's options are one object (`create.Options`,
+never `Parameters`), such as `FileStore.create({ directory })`; durations are milliseconds named
+with an `Ms` suffix (`deadlineMs`, `timeoutMs`), and points in time are Unix milliseconds named
+with an `At` suffix (`deadlineAt`, `expiresAt`, `completedAt`), converted at the boundary where a
+chain or provider uses seconds.
 
 ## Core interface
 
 Type signatures live in [docs/API.md](./docs/API.md). This section states the behavior every
 implementation must preserve.
 
-### `MachineFetch.create` and `MachineFetch.from`
+### `MppxFetch.create` and `MachineFetch.from`
 
-`MachineFetch.create(options)` builds an Mppx client from `options.methods` and is the default
-entry point; see [Mppx](#mppx). `MachineFetch.from(client, options?)` wraps any `Payment.Client`,
-such as an existing Mppx client (`MppxFetch.client`), an official x402 client (`X402Fetch.client`),
+`MppxFetch.create(options)`, from `machine-fetch/mppx`, builds an mppx client from
+`options.methods` and is the default entry point; see [mppx](#mppx). `MachineFetch.from(client, options?)` wraps any `Payment.Client`,
+such as an existing mppx client (`MppxFetch.client`), an official x402 client (`X402Fetch.client`),
 or a custom one. Both return the same paid Fetch function and run the same pipeline.
 
 The returned function follows the Fetch call shape; each call is one payment operation. Its init
-accepts every `RequestInit` field plus `operationId`, the caller-chosen operation ID, the way Mppx
+accepts every `RequestInit` field plus `operationId`, the caller-chosen operation ID, the way mppx
 adds `context`. An init without `operationId` reaches the payment client unchanged. Otherwise the
 client receives a plain copy without it, made by reading every standard `RequestInit` member by
 property access, as Fetch does, plus the init's other own fields; a `Request` or class-instance
@@ -138,7 +151,7 @@ init keeps its method, headers, body, and signal. `raw` exposes
 the unwrapped Fetch implementation and bypasses all payment handling and policy.
 
 Policy fields (`maxPayment`, `maxFundingSpend`, `sameCurrencyOnly`, `maxSlippageBps`,
-`deadlineSeconds`) sit directly in the options, beside `funders` and `payer`. Policy is resolved and
+`deadlineMs`) sit directly in the options, beside `funders`, `payer`, and `authorize`. Policy is resolved and
 validated once, when the wrapper is created and before the payment client is bound. Invalid policy
 throws. Options that still carry the removed nested `policy` key, even `policy: undefined`, are
 rejected with `Errors.InvalidConfigurationError` rather than ignored, so a caller migrating from the
@@ -159,7 +172,7 @@ resolved policy as `Funder.Context`, and every lifecycle event carries its `oper
 - `signal` is `init.signal` when one is given. An explicit `init.signal: null` opts out and yields a
   signal that never aborts, even when a `Request` input carries its own. Otherwise it is the
   `Request` input's signal, or a signal that never aborts.
-- `payer` is optional: the account that will sign the payment credential. `MachineFetch.create`,
+- `payer` is optional: the account that will sign the payment credential. `MppxFetch.create`,
   `MachineFetch.from`, and the adapter wrappers take it as the `payer` option and put it in every request's context;
   `Payment.fund` and `MppxFetch.extension` also accept it per call. Each rejects an empty, blank, or
   non-string value with `Errors.InvalidConfigurationError`, the wrappers and `MppxFetch.extension` when they are
@@ -179,9 +192,10 @@ operation funds one payment: never reuse an operation ID for a different payment
 Unless `allowRepay` is `true`, each paid Fetch function and `MppxFetch.extension` prepares at most
 one payment per operation ID: a later preparation under an ID whose payment already passed
 preparation, such as a protocol client's paid retry or a repeated call, rejects with
-`Policy.LimitExceededError` before signing. A failed preparation does not count, nor, in the Mppx
-and x402 Fetch adapters, one whose credential creation then fails or is cancelled, so the request
-may be retried under the same ID; a produced credential counts. Tracking is in memory, per wrapper,
+`Policy.LimitExceededError` before signing. A failed preparation does not count, nor one whose
+credential creation then fails or is cancelled, which the client reports with `paymentFailed` (the
+mppx and x402 adapters do), so the request may be retried under the same ID; a produced credential
+counts. Tracking is in memory, per wrapper,
 and keeps the latest 10,000 IDs whose payment passed preparation; only a preparation that succeeds
 forgets the oldest, never one that fails. A non-boolean `allowRepay` throws
 `Errors.InvalidConfigurationError`. `operationId` is never sent to the paid server, so funding never
@@ -209,10 +223,14 @@ networks compare case-insensitively and every other identifier compares exactly.
 
 ### `Payment.Client`
 
-`bind` receives `beforePayment` and returns a bound client. Its `fetch(input, init, context)` must
+`bind` receives `beforePayment` and `paymentFailed` and returns a bound client. Its `fetch(input, init, context)` must
 pass that exact `context` to every `beforePayment` call it makes for the request, after selecting a
 challenge and immediately before creating a credential. Adapters must not derive their own signal or
 operation ID. Rejection from the hook must abort credential creation and propagate through Fetch.
+When creating a credential fails or is cancelled after `beforePayment` resolved, the adapter calls
+`paymentFailed(error, context)` once for that payment and propagates the error; that payment's
+authorization is released and its operation ID may pay again, unless a later payment under the ID
+has since passed preparation.
 After `dispose()`, the bound `fetch` must reject without creating credentials.
 
 The adapter owns protocol negotiation, challenge ordering, credential creation, retry behavior, and
@@ -221,14 +239,14 @@ selected payment.
 
 ### Credential context
 
-A funder may return credential context for the payment client, such as Mppx auto-swap settings.
+A funder may return credential context for the payment client, such as mppx auto-swap settings.
 The context type is part of the contract: a payment client declares the context it accepts, and
 every configured funder must return a compatible type. A client that accepts none, the default,
 cannot be combined with a funder that returns context; TypeScript rejects that configuration.
 Funders that never return context fit every client. Adapters still reject context they cannot use
 at run time.
 
-The Mppx adapter accepts any context. The x402 adapter accepts none.
+The mppx adapter accepts any context. The x402 adapter accepts none.
 
 ### `Funder.Funder`
 
@@ -256,14 +274,14 @@ No funder is required. Without a match, policy still runs and the payment client
 normal credential flow.
 
 A `Payment.Client` may supply its own `funders` for payments it knows how to fund. They are tried
-after the configured funders, under the same rules. The Mppx client supplies
+after the configured funders, under the same rules. The mppx client supplies
 [Tempo auto-swap](#tempo-atomic-auto-swap) this way.
 
 ### `Payment.Plan`
 
 `Payment.plan` resolves funders, selects at most one, validates the normalized requirement, and
 applies policy without moving funds. Its options take `funders` and the same flat policy fields as
-`MachineFetch.create`; omitted policy fields receive the standard defaults.
+`MppxFetch.create`; omitted policy fields receive the standard defaults.
 `Payment.fund(plan, context?)` performs the selected plan's funding work under `context.operationId`
 (default: a random UUID) and `context.signal` (default: never aborts). A supplied operation ID follows
 the same rule as a request's `operationId`. A plan without `funder` proceeds directly.
@@ -294,7 +312,7 @@ protocol challenge selection
   -> immutable Payment.Requirement and Payment.Context
   -> Payment.plan       no funds move: funder resolution and policy validation
   -> Payment.fund       funds may move: the selected funder's prepare
-  -> credential creation (owned by Mppx or x402)
+  -> credential creation (owned by mppx or x402)
   -> authenticated retry
 ```
 
@@ -308,12 +326,16 @@ For each selected payment, the paid Fetch function performs these steps:
    metadata, and freeze the resolved requirement.
 5. Validate the resolved requirement and enforce `maxPayment`, trusting `currency` and
    `decimals` only when the matching funder vouched for them.
-6. Reject if the signal has aborted, or if `maxFundingSpend` is set and the funder does not enforce
+6. Call `authorize`, when configured; see [Authorization](#authorization).
+7. Reject if the signal has aborted, or if `maxFundingSpend` is set and the funder does not enforce
    it. Call the selected funder's `prepare`, if any, then reject if the signal aborted meanwhile.
-7. Call `onFundingComplete` when preparation returns a funding receipt.
-8. Call `onPaymentReady`.
-9. Reject if the signal has aborted; otherwise return preparation data so the payment client may
-   create the credential.
+8. Call `onFundingComplete` when preparation returns a funding receipt.
+9. Call `onPaymentReady`.
+10. Reject if the signal has aborted; otherwise return preparation data so the payment client may
+    create the credential.
+
+After the paid request settles, the paid Fetch function calls `onPaymentComplete` or
+`onPaymentFailed`; see [Completion](#completion).
 
 Every callback receives the operation ID. If any step fails, `machine-fetch` calls `onPaymentFailed` and
 rejects the hook with the original `Error`; a non-Error failure becomes a generic `Error`. It never
@@ -322,12 +344,65 @@ creates a fallback credential or skips policy.
 Observer failures are ignored. Callback payloads are frozen and delivered asynchronously, so a
 callback can neither delay nor change payment control flow.
 
+### Authorization
+
+After metadata resolution and policy validation, and before funding, machine-fetch calls
+`authorize(plan, context)` if it is configured. A throw blocks the payment: nothing is funded or
+signed. The hook may return `{ commit, release }`, and machine-fetch calls exactly one of them, at
+most once. `release` runs when funding or signing fails, so nothing was sent. `commit` runs when a
+credential may have reached the server: the paid request returned a response or failed after
+signing, or `MppxFetch` handed the credential to the host (`MppxFetch.extension` commits when
+`preparePayment` returns; `MppxFetch.createCredential` commits after signing).
+
+### Budget
+
+`Budget.create({ total })` returns an `authorize` hook shared by every payment it approves. It
+reserves each payment's amount synchronously when it authorizes the payment, so concurrent payments
+cannot together exceed `total`. A payment that does not fit the remaining amount fails with
+`Policy.LimitExceededError` before funding. A currency total counts a payment only when its funder's
+resolution trusts both `currency` and `decimals`; otherwise it fails with
+`Policy.InvalidPaymentError`. An asset total accepts only that asset; a payment in another fails
+with `Policy.LimitExceededError`. `remaining()` is `total` minus `spent()` and `reserved()`.
+
+### Completion
+
+`onPaymentComplete` fires once per Fetch call that sent at least one credential and received a
+response, whatever its status. It carries the amount of the last payment signed, the number of
+credentials sent (more than one only with `allowRepay`), the response status, and the decoded
+receipt with its transaction hash. `onPaymentFailed` also fires when signing fails after
+preparation, and when the paid request fails after signing. It fires at most once per Fetch call:
+a retry whose preparation or signing fails after an earlier credential reports that failure, and
+the request's settlement then reports nothing more, while the earlier payments' authorizations
+still commit. Its `credentials` counts the credentials already sent: at zero the operation ID may
+pay again, and above zero funds may have moved.
+
+### Receipts
+
+`MachineFetch.receipt(response)` decodes an MPP `Payment-Receipt` header (base64url JSON with
+`status: "success"`) or an x402 `PAYMENT-RESPONSE` header (base64 JSON with `success: true`);
+MPP wins when both are present. It returns undefined when neither header is present, or the header
+is malformed, longer than 8 KiB, or reports failure. `transactionHash` is set only when the
+reference is a 32-byte hex hash.
+
+### Quotes
+
+`Payment.quote(plan)` calls the plan funder's optional `quote(requirement, { policy, signal, payer? })`,
+which must not claim an operation, write stores, sign, or move funds. It drops quotes that are
+expired (`expiresAt` at or before now, in milliseconds) or exceed `maxFundingSpend`, and ranks the
+rest: quotes that debit nothing first, then groups by the asset of each quote's first debit, in the
+order the groups first appear, cheapest first within a group. Plans without a funder, or funders
+without `quote`, yield `[]`.
+
 ## Policy
 
 Policy fields are flat options of every wrapper, `Payment.plan`, and `MppxFetch.extension`. Policy is
 resolved once, when the wrapper or plan is created, into a frozen snapshot with defaults applied,
-which funders receive as `Funder.Context['policy']`. Any invalid value, or a leftover nested
-`policy` option, throws `Errors.InvalidConfigurationError`; `ensureBalance` rejects it too.
+which funders receive as `Funder.Context['policy']`. Any invalid value, a leftover nested
+`policy` option, or the renamed `deadlineSeconds` (now `deadlineMs`), throws
+`Errors.InvalidConfigurationError`; `ensureBalance` rejects them too. Every option that a
+millisecond one replaced is rejected the same way, naming its replacement: `deadlineSeconds` in
+`CrossChainFunder.create` and `recover`, a custom funder's `defaultDeadlineSeconds`, and
+Stargate's `quoteTtlSeconds`, so an untyped caller never silently falls back to a default.
 
 | Field | Accepted values | Default |
 | --- | --- | --- |
@@ -335,9 +410,9 @@ which funders receive as `Funder.Context['policy']`. Any invalid value, or a lef
 | `maxFundingSpend` | a list of per-asset `Policy.AssetAmount` ceilings | none |
 | `sameCurrencyOnly` | a boolean | `true` |
 | `maxSlippageBps` | an integer from 0 to 10000 | `100` |
-| `deadlineSeconds` | an integer from 1 to 86400 | `30`, or the matching funder's `defaultDeadlineSeconds` |
+| `deadlineMs` | an integer from 1 to 86400000 (milliseconds) | `30000`, or the matching funder's `defaultDeadlineMs` |
 
-A `Policy.Money` ceiling needs a non-empty `currency` and an `amount` in the display grammar below. Every
+A `Policy.Money` ceiling needs a non-empty `currency` and a `value` in the display grammar below. Every
 `Policy.AssetAmount` entry needs a non-empty `network` and `asset` and a non-negative bigint `amount`; two
 entries for the same asset on the same network are rejected. A bare bigint `maxPayment` is invalid.
 
@@ -355,7 +430,7 @@ total cannot be bounded before signing: any payment whose intent is not `charge`
   known, otherwise `Policy.InvalidPaymentError`; a ceiling with more fractional digits than the payment's
   `decimals` is also `Policy.InvalidPaymentError`.
 - An asset list needs no metadata and applies to every payment, so it is the cap to use when no
-  funder resolves the payment, such as direct Mppx or Stripe payments. It applies the entry for the
+  funder resolves the payment, such as direct mppx or Stripe payments. It applies the entry for the
   payment's network and asset. A payment in an unlisted asset is rejected with `Policy.LimitExceededError`;
   an empty list therefore rejects every payment.
 - A payment above its ceiling is rejected with `Policy.LimitExceededError`.
@@ -363,31 +438,33 @@ total cannot be bounded before signing: any payment whose intent is not `charge`
 Every payment, with or without a ceiling, must have a non-negative `amount` and, when present,
 `decimals` that is an integer from 0 to 255; otherwise it is rejected with `Policy.InvalidPaymentError`.
 
-A funder may declare `defaultDeadlineSeconds`, an integer from 1 to 86400; any other value throws
-`Errors.InvalidConfigurationError` when funders are captured. When policy leaves `deadlineSeconds`
-unset, that funder receives its own default in `Funder.Context['policy']` instead of 30; an explicit
+A funder may declare `defaultDeadlineMs`, an integer from 1 to 86400000; any other value throws
+`Errors.InvalidConfigurationError` when funders are captured. When policy leaves `deadlineMs`
+unset, that funder receives its own default in `Funder.Context['policy']` instead of 30000; an explicit
 policy deadline always wins. `Payment.plan` still reports the resolved policy. `CrossChainFunder`
-declares 300 seconds, because bridges routinely outlast 30.
+declares 300000 (five minutes), because bridges routinely outlast 30 seconds.
 
-`maxFundingSpend`, `sameCurrencyOnly`, `maxSlippageBps`, and `deadlineSeconds` are funding controls
+`maxFundingSpend`, `sameCurrencyOnly`, `maxSlippageBps`, and `deadlineMs` are funding controls
 passed to funders. The included EVM funder enforces all four, `maxFundingSpend` on bounded
 routes' source-asset input; custom funders are responsible for the controls they receive. `Policy.Funding` is the same set without `maxPayment`.
 
 ### Amount grammar
 
-- Display amounts (`Policy.Money.amount`) are base-10 digits with an optional `.` and fractional digits, at
+- Display amounts (`Policy.Money.value`) are base-10 digits with an optional `.` and fractional digits, at
   most 1,024 characters. Leading zeros are allowed; signs, exponents, whitespace, and separators are
   not. They are converted with exact integer arithmetic.
-- Atomic amounts read from payment challenges and provider quotes (x402, native Mppx, and Relay
+- Atomic amounts read from payment challenges and provider quotes (x402, native mppx, and Relay
   Protocol) must be canonical non-negative decimal integer strings: `0`, or a nonzero digit
-  followed by digits. Signs, leading zeros, whitespace, exponents, fractions, and hex are rejected,
+  followed by digits. Relay's relayer and app fees may also be canonical negative integers (a
+  rebate, such as `-3`): a negative fee is dropped like a zero one, since declared fees only raise
+  the same-currency cap. Signs, leading zeros, whitespace, exponents, fractions, and hex are rejected,
   so one amount has exactly one spelling. Adapters reject a violating challenge with
   `Policy.InvalidPaymentError`.
 
 ## Errors
 
 ```text
-MachineFetchError
+BaseError
 ├── DisposedError
 ├── InvalidConfigurationError
 ├── PaymentPolicyError (abstract)
@@ -399,6 +476,7 @@ MachineFetchError
 │   │   └── SourceBalanceError
 │   ├── FundingLimitError
 │   └── FundingRecoveryError
+├── OperationMismatchError
 └── OperationStoreError
 ```
 
@@ -408,8 +486,9 @@ error codes. Branch with `instanceof` or on `name`; messages are for people and 
 and event types; consumers must tolerate unknown values.
 
 Errors follow the wevm convention. `shortMessage` is the one-line summary. `message` renders it,
-then any `metaMessages` context lines, a `hint` with the next step, a `Docs:` link to the error
-reference, and `details` when the thrower supplied bounded detail. The `cause` is preserved but its
+then any `metaMessages` context lines, a `hint` with the next step, `details` when the thrower
+supplied bounded detail, a `Docs:` link to the class's own heading in the API reference
+(`docsUrl`), and a `Version: machine-fetch@x.y.z` line (`version`). The `cause` is preserved but its
 message is never copied into `message`, so upstream data does not leak into logs through it.
 `walk()` returns the deepest error in the `cause` chain, and `walk(match)` the first error, starting
 with the error itself, that `match` accepts.
@@ -418,14 +497,15 @@ with the error itself, that `match` accepts.
 | --- | --- |
 | `MachineFetch.DisposedError` | A disposed wrapper or x402 binding is called. |
 | `Errors.InvalidConfigurationError` | Policy, funder, route, store, or adapter options are invalid, or an API is misused, such as an empty operation ID, a forged plan, or a second x402 binding. |
-| `Policy.InvalidPaymentError` | A challenge is malformed (amount, network, chain ID, decimals, or x402 requirement fields), its intent is not `charge`, its currency or decimals conflict with the matching funder's, or a currency `maxPayment` lacks `currency` and `decimals` vouched for by a matching funder. |
-| `Policy.LimitExceededError` | The payment exceeds `maxPayment`, its asset has no `maxPayment` entry, or, without `allowRepay`, its operation ID already prepared a payment. Funding over `maxFundingSpend` makes quotes ineligible and raises `Funder.NoRouteError` instead, with a `Funder.FundingLimitError` for each refused quote among its causes. |
+| `Policy.InvalidPaymentError` | A challenge is malformed (amount, network, chain ID, decimals, or x402 requirement fields), its intent is not `charge`, its currency or decimals conflict with the matching funder's, or a currency `maxPayment` or `Budget` total lacks `currency` and `decimals` vouched for by a matching funder. |
+| `Policy.LimitExceededError` | The payment exceeds `maxPayment` or what remains of a `Budget`, its asset has no `maxPayment` entry or is outside an asset `Budget`, the official x402 client's spend controls or policies reject every requirement, or, without `allowRepay`, its operation ID already prepared a payment. Its `hint` names the limit to change: `maxPayment`, the budget, or `allowRepay`. Funding over `maxFundingSpend` makes quotes ineligible and raises `Funder.NoRouteError` instead, with a `Funder.FundingLimitError` for each refused quote among its causes. |
 | `Funder.FundingError` | Funding failed before any funds could have moved. |
 | `Funder.NoRouteError` | No trusted route can acquire the payment asset; `cause` preserves one quote failure or aggregates several. |
 | `Funder.InsufficientFundsError` | `EvmFunder.create` finds no configured input with spendable balance. Cross-chain funders do not read the source balance; a route that cannot fund fails its quote. |
 | `Funder.SourceBalanceError` | A route refused a quote because the funding account holds less of the source asset than it debits, before signing. Carries `network`, `asset`, `required` (the debit the route checked, which includes gas only when the route pays gas in that asset), and `held`. Raised by routes and reported among `Funder.NoRouteError` causes. |
-| `Funder.FundingLimitError` | A quote's maximum debit of one asset exceeds its `maxFundingSpend` ceiling (`setting: 'maxFundingSpend'`), or a Tempo auto-swap input's signer spending limit is below the swap's budget (`setting: 'spendLimit'`), so it was refused before signing. Carries `network`, `asset`, `required`, and `limit` (zero for an asset with no `maxFundingSpend` entry). Reported among `Funder.NoRouteError` causes. |
+| `Funder.FundingLimitError` | A quote's maximum debit of one asset exceeds its `maxFundingSpend` ceiling (`setting: 'maxFundingSpend'`), or the signer's spending limit on a Tempo auto-swap or a Relay or Stargate route is below what it needs (`setting: 'spendLimit'`), so it was refused before signing. Carries `network`, `asset`, `required`, and `limit` (zero for an asset with no `maxFundingSpend` entry). Reported among `Funder.NoRouteError` causes. |
 | `Funder.FundingRecoveryError` | Funds may have moved; reconcile `operationId` before retrying. |
+| `CrossChainFunder.OperationMismatchError` | An operation ID already holds a record for different payment terms or accounts. Carries the saved `operation` and its route's `status`. |
 | `Errors.OperationStoreError` | A store could not be created, or a read or write failed, such as a corrupt record, a conflicting reference, or an I/O or quota error; `cause` is the original error. |
 
 `Funder.cheapestRefusal(error, type?, asset?)` searches an error and its causes, breadth first
@@ -447,48 +527,48 @@ explicit ID of a balance replenishment. Its `reference` carries the provider ref
 submitted operation when one is known, such as a Privy wallet-action ID.
 
 Protocol-client and route errors propagate unchanged when they are already `Error` values. Both
-Mppx and official x402 preserve preparation `Error` identity, including `Funder.FundingRecoveryError` and
+mppx and official x402 preserve preparation `Error` identity, including `Funder.FundingRecoveryError` and
 its fields. The x402 pre-credential hook throws outside upstream credential recovery, so recovery
 hooks cannot bypass preparation failures. Non-Error preparation failures are replaced with a
 bounded generic error.
 
 ## Protocol integrations
 
-### Mppx
+### mppx
 
-`MachineFetch.create(options)` creates a paid Fetch function from Mppx methods plus machine-fetch
-funders, policy, and lifecycle callbacks. Mppx pays both MPP and x402 challenges. `MppxFetch.client(client, options?)` adapts an existing Mppx client, reusing its
-methods, transport, and raw Fetch implementation; create-time Mppx settings that the client does not
-expose must be supplied again through `options`. Omitted settings take Mppx's defaults for an
+`MppxFetch.create(options)` creates a paid Fetch function from mppx methods plus machine-fetch
+funders, policy, and lifecycle callbacks. mppx pays both MPP and x402 challenges. `MppxFetch.client(client, options?)` adapts an existing mppx client, reusing its
+methods, transport, and raw Fetch implementation; create-time mppx settings that the client does not
+expose must be supplied again through `options`. Omitted settings take mppx's defaults for an
 unpolyfilled client; in particular `acceptPaymentPolicy` defaults to `'always'`, paying challenges
 from any origin. `maxPaymentRetries` defaults to 1 for both, so one request signs at most once.
-Funders for either may return any Mppx credential context. Both take `autoSwap`;
+Funders for either may return any mppx credential context. Both take `autoSwap`;
 see [Tempo atomic auto-swap](#tempo-atomic-auto-swap).
 
 A polyfilled `globalThis.fetch` pays without machine-fetch's limits. `MppxFetch.client` throws
 `Errors.InvalidConfigurationError` when it is created, and its requests reject the same way, while
-any Mppx payment wrapper replaces `globalThis.fetch` or is the client's raw Fetch. Create the Mppx
-client with `polyfill: false`. `MppxFetch.create` builds its own Mppx client, which unwraps any
-Mppx payment wrapper, the polyfill included, into the Fetch beneath it, so a polyfill never answers
-its challenges.
+any mppx payment wrapper replaces `globalThis.fetch` or is the client's raw Fetch. Create the mppx
+client with `polyfill: false`. `MppxFetch.create` builds its own mppx client, which unwraps any
+mppx payment wrapper, the polyfill included, into the Fetch beneath it, so a polyfill never answers
+its challenges; every supported mppx release (0.13.6 and later) unwraps it.
 
-Mppx selects native MPP or x402 challenges, creates their credentials, and retries requests. Mppx
+mppx selects native MPP or x402 challenges, creates their credentials, and retries requests. mppx
 event listeners are observational and swallow errors, so each request runs through a request-local
-Mppx wrapper whose `onChallenge` hook calls `beforePayment` with that request's payment context and
+mppx wrapper whose `onChallenge` hook calls `beforePayment` with that request's payment context and
 lets policy or funding failures stop credential creation.
 
-`MppxFetch.extension(options?)` exposes the same policy and funder pipeline as a method-agnostic Mppx CLI
-extension. Mppx selects and displays the challenge, obtains optional user confirmation, then calls
+`MppxFetch.extension(options?)` exposes the same policy and funder pipeline as a method-agnostic mppx CLI
+extension. mppx selects and displays the challenge, obtains optional user confirmation, then calls
 the extension immediately before credential creation. Each payment is its own operation, with the
 host's operation ID and signal when it supplies them, otherwise a random ID and a signal that never
-aborts. The Mppx CLI supplies neither, so CLI-driven funding cannot resume after a crash. Hosts
+aborts. The mppx CLI supplies neither, so CLI-driven funding cannot resume after a crash. Hosts
 that supply an operation ID must persist it before preparation and use one ID per payment;
 preparation then reconciles funding interrupted by a crash, exactly as a request's `operationId`
 does. The
 result also carries the funder's funding receipt, when it reported one. Extensions run only when
 explicitly listed in `mppx.config.ts`; `machine-fetch` does not install a separate CLI. It takes
 `autoSwap` and tries Tempo auto-swap after its configured funders. Rejection aborts signing. When
-both Mppx and a funder provide object credential contexts, they are shallow-merged with funder
+both mppx and a funder provide object credential contexts, they are shallow-merged with funder
 fields taking precedence. `compose(current, prepared)` defines the combination for non-object
 contexts or custom merge semantics; without it, non-object contexts are rejected with
 `Errors.InvalidConfigurationError`. A funder's undefined context counts as none; `null` is a context and reaches `compose`. `compose` sees only
@@ -496,24 +576,27 @@ the configured funders' contexts: the built-in Tempo context sets only `autoSwap
 object context, and a non-object host context for a Tempo payment is rejected with
 `Errors.InvalidConfigurationError`.
 
-A host that drives an Mppx client itself calls `MppxFetch.createCredential(mppx, response, options)`
-with the 402 response and an extension. Mppx selects the challenge; the extension resolves, checks
-policy, and funds it; only then does Mppx sign. Any rejection, or cancellation observed before
+A host that drives an mppx client itself calls `MppxFetch.createCredential(mppx, response, options)`
+with the 402 response and an extension. mppx selects the challenge; the extension resolves, checks
+policy, and funds it; only then does mppx sign. Any rejection, or cancellation observed before
 signing, stops signing, and a credential that answers a different challenge than the one checked
-rejects with `Errors.InvalidConfigurationError`. Running the extension from Mppx's
-`onChallengeReceived` or another event listener is unsupported: Mppx ignores listener errors, so a
+rejects with `Errors.InvalidConfigurationError`. Running the extension from mppx's
+`onChallengeReceived` or another event listener is unsupported: mppx ignores listener errors, so a
 policy rejection there would not stop signing.
 
 Native MPP request bodies are method-defined. The adapter normalizes their common amount, asset,
 network, recipient, currency, and decimal fields. The amount must follow the atomic grammar, chain
 IDs must be positive safe integers, every network a challenge names must agree, and EVM networks
-must be canonical. Mppx x402 challenges are parsed through Mppx's public x402 schema. A challenge
+must be canonical. mppx x402 challenges are parsed through mppx's public x402 schema. A challenge
 that fails any of these checks, or names no asset, is rejected with `Policy.InvalidPaymentError`.
 
 ### Official x402 client
 
 `X402Fetch.from(client, options?)` creates a paid Fetch function from an existing official x402 client.
-Its optional `fetch` transport is used for initial requests and paid retries and exposed as `raw`.
+Its optional `fetch` transport, `globalThis.fetch` by default, is used for initial requests and
+paid retries and exposed as `raw`. A transport that is an mppx payment wrapper, such as the
+polyfill `Mppx.create` installs by default, would pay mppx challenges without machine-fetch's
+limits, so it throws `Errors.InvalidConfigurationError` when the client is created.
 `X402Fetch.client(client, options?)` exposes that client as a `Payment.Client` for the core constructor.
 
 Existing scheme registrations, extensions, selection policy, spend controls, and hooks remain
@@ -529,7 +612,9 @@ One active binding is allowed per x402 client; a second `bind` throws `Errors.In
 The upstream hook has no request context. The adapter matches each hook call to the request that
 started it by the identity of its parsed challenge and hands the hook that request's whole payment
 context. Requests and their funding run concurrently; only signing is serialized per client, and a
-request cancelled or disposed while waiting to sign never signs. The hook fails closed: credential creation that the current binding did not start
+request cancelled or disposed while waiting to sign never signs. It stops waiting as soon as it is
+cancelled or disposed, even while an earlier signer hangs, so it rejects and releases its
+preparation; its place in the queue passes on only once the signer before it finishes. The hook fails closed: credential creation that the current binding did not start
 through its `fetch`, such as direct use of a bound client or a request whose binding was disposed or
 replaced, is rejected rather than allowed to skip policy. A request never runs under another
 binding's hook. Only x402 version 2 challenges are supported, amounts must follow the atomic
@@ -537,109 +622,106 @@ grammar, and EVM networks must be canonical. The selected requirement needs non-
 `scheme`, `network`, `asset`, and `payTo`, and an object or absent `extra`. Otherwise the
 challenge is rejected with `Policy.InvalidPaymentError`.
 
+When the official x402 client's `spendControls` or `policies` reject every requirement, the request
+fails with `Policy.LimitExceededError`, with the upstream error as `cause`.
+
 ## Stablecoin funding
 
 ### Tempo atomic auto-swap
 
-Every Mppx entry point (`MachineFetch.create`, `MppxFetch.client`, and `MppxFetch.extension`) funds
-MPP `tempo` payments through Mppx's canonical Tempo Stablecoin DEX auto-swap, with no funder to
-configure. Mppx checks the requested TIP-20 balance and may batch an exact-output swap with the
+Every mppx entry point (`MppxFetch.create`, `MppxFetch.client`, and `MppxFetch.extension`) funds
+MPP `tempo` payments through mppx's canonical Tempo Stablecoin DEX auto-swap, with no funder to
+configure. mppx checks the requested TIP-20 balance and may batch an exact-output swap with the
 payment in one transaction. Machine-fetch adds a built-in funder after the configured funders, so a
 configured funder that matches a payment takes precedence.
 
-The built-in funder knows pathUSD and USDC on every chain Viem lists them for (Tempo mainnet and
-Moderato), plus any tokens configured through `autoSwap`. It matches only `tempo` charges in a
-known token on that token's network, and vouches for the token's configured currency and decimals
-through a `Funder.Resolution`, never the challenge's. Only these tokens get trusted metadata.
-Sessions, subscriptions, and other intents are declined, with no auto-swap context and no trusted
-metadata. Any other Tempo payment is declined, so a currency `maxPayment` rejects it with
+The built-in funder knows pathUSD, USDC.e, and OUSD on every Tempo chain Viem lists them for, plus
+any tokens configured through `autoSwap`. It matches only `tempo` charges in a known token on that
+token's network, and vouches for the token's configured currency and decimals through a
+`Funder.Resolution`, never the challenge's. Only these tokens get trusted metadata. Sessions,
+subscriptions, and other intents are declined, with no auto-swap context and no trusted metadata.
+Any other Tempo payment is declined, so a currency `maxPayment` rejects it with
 `Policy.InvalidPaymentError`.
 
-`autoSwap` takes one of three forms:
+`autoSwap` takes one of four forms:
 
-- `true`, the default: swap from Mppx's default inputs, pathUSD, USDC, and OUSD.
+- `true`, the default: swap from pathUSD, USDC.e, and OUSD.
 - `{ tokens }`: Viem tokens (`viem/tokens`, or `defineToken`) to trust and swap from first, in
-  order, on each chain in their `addresses`. Each must declare a non-empty `currency` and valid
-  `decimals`; chain IDs must be positive safe integers and addresses EVM addresses. Otherwise the
-  entry point throws `Errors.InvalidConfigurationError` when it is created. When two tokens declare the same
-  address on a network, the first wins. Local chains have no canonical tokens, so declare both the
-  payment token and its inputs.
+  order, before the defaults. Only a token's TIP-20 addresses (prefix
+  `0x20c000000000000000000000`) are used; a configured token with none is rejected. Each must
+  declare a non-empty `currency` and valid `decimals`; chain IDs must be positive safe integers
+  and addresses EVM addresses. Otherwise the entry point throws `Errors.InvalidConfigurationError`
+  when it is created. When two tokens declare the same address on a network, the first wins. Local
+  chains have no canonical tokens, so declare both the payment token and its inputs.
+- `{ tokens, only: true }`: swap only from `tokens`, which must not be empty. The defaults stay
+  trusted payment tokens.
 - `false`: never swap. The funder still vouches for known tokens' metadata.
 
-The object form also takes `spendLimit`, a function or `Errors.InvalidConfigurationError` at
-creation. It reads how much of each eligible input the signer may still spend, such as an access
-key's remaining limit, given the payment's `network`, the input `token`, and the `payer` when the
-host supplied one; `undefined` means unrestricted. An access key's limit pays for both the swap's
-`approve` of the DEX and the DEX's pull of the input, so a key that covers the input only once
-passes a single-spend check and then reverts in simulation. An input is therefore offered only when
-its limit covers twice the payment amount plus `maxSlippageBps`, rounded up. Every offered input has the
-requested token's decimals, so no conversion applies. An input in another currency, eligible only
-without `sameCurrencyOnly`, has no exchange rate to bound it, so neither reader is called for it and
-it is offered unchecked; a swap it cannot fund fails in Mppx's simulation before signing. The funder bounds limits on the
-whole payment amount, an upper bound on what Mppx buys, so the payer's balance of the requested
-token does not lower it. Limits are read
-concurrently, after the eligibility rules below and only when some input is eligible. A value that
-is neither undefined nor a non-negative bigint rejects with `Funder.FundingError`, and a rejected
-read rejects the payment before signing. The context then sets `fallback: false`, so Mppx 0.13.6
-and later swap only from the inputs offered; earlier versions ignore it and may still try pathUSD
-or USDC after them. When no input qualifies, auto-swap is disabled for the payment. Fees the signer
-pays in an input token count against its limit too and are not included.
-
-The object form also takes `balance`, a function or `Errors.InvalidConfigurationError` at creation.
-It reads the payer's balance of a Tempo token, given the payment's `network`, the `token`, and the
-`payer` when the host supplied one. It is read only when some input is eligible, starting with the
-requested token. When the payer holds at least the payment amount, swapping is disabled and the
-preparation carries an `available` receipt for the payment. Otherwise the inputs' balances are read
-concurrently with their limits, and an input is offered only when the payer holds at least the
-swap's maximum input, the payment amount plus `maxSlippageBps`, in the requested token's atomic units. The context sets
-`fallback: false`. A value that is not a non-negative bigint rejects with `Funder.FundingError`. With
-`balance`, a payment that no input can fund is refused before signing with `Funder.NoRouteError`.
-Its `cause` holds one refusal per input, or the refusal itself for a single input: a
-`Funder.SourceBalanceError` when the payer holds less than the maximum input, otherwise a
-`Funder.FundingLimitError` with `setting: 'spendLimit'`, `limit` the remaining limit, and `required`
-twice the maximum input. Without `balance`, a `spendLimit` that rules out every input still
-disables the swap, because the payer may hold the requested token.
-
-The object form also takes `defer`, a function or `Errors.InvalidConfigurationError` at creation.
-It receives the payment requirement and `{ payer }`, and runs before any other reader, only when
-some input is eligible. `true` leaves the payment to another settlement the method supports, such
-as a machine token Mppx tries first: swapping is disabled and nothing else is read. `false`
-continues as configured. Cancellation while it runs rejects with the signal's reason, whatever it
-returns; any other value rejects with `Funder.FundingError`. A rejected read from
-any reader rejects the payment before signing, and cancellation during a read rejects with the
-signal's reason.
-
-Mppx appends its default inputs, pathUSD, USDC, and OUSD, to every auto-swap list, so configured
-tokens set priority and do not form an allowlist. When the requested token's decimals differ from
-those defaults' six, the context sets `fallback: false`, so only the offered inputs are tried.
-
-Machine-fetch supplies the auto-swap context immediately before signing, so its policy overrides the
+Machine-fetch passes mppx an exact input list (`fallback: false`), so mppx never adds its own
+defaults. It supplies the auto-swap context immediately before signing, so its policy overrides the
 Tempo method's own `autoSwap` setting:
 
-- `maxSlippageBps` is converted to Mppx's percent unit.
+- `maxSlippageBps` is converted to mppx's percent unit.
 - The requested token is never offered as its own input.
-- Only inputs with the requested token's decimals are offered. Mppx 0.13.6 and later cap each
-  swap's input at the missing amount plus `maxSlippageBps`, in the requested token's atomic units,
-  whatever the DEX quotes, so every swap is bounded at parity plus slippage.
-- With `sameCurrencyOnly`, only inputs in the requested token's currency are offered. Swaps into a
-  non-USD token are disabled, because the defaults Mppx appends are USD.
+- Only inputs with the requested token's decimals are offered, so mppx's cap on each swap's input,
+  in the requested token's atomic units, is a parity bound whatever the DEX quotes.
+- With `sameCurrencyOnly`, only inputs in the requested token's currency are offered.
 - When no input is eligible, or `autoSwap` is `false`, auto-swap is disabled for the payment.
 
-Payment then uses the existing balance, and Mppx rejects a shortfall. A `tempo` payment that no
+A swap's maximum input is parity plus `maxSlippageBps`, rounded up, on the shortfall, or on the
+whole payment amount when the balance is unknown. Under `maxFundingSpend`, an input is offered only
+when its ceiling (zero without an entry) covers that maximum, and mppx enforces it as
+`maxAmountIn`. When `autoSwap` is passed explicitly and no input has a ceiling, creating the entry
+point throws `Errors.InvalidConfigurationError`.
+
+The object form also takes three readers, each a function or `Errors.InvalidConfigurationError` at
+creation. They run only when some input is eligible. `spendLimit` and `balance` receive the
+payment's `network`, the `token`, and the `payer` when the host supplied one.
+
+- `defer` receives the requirement and `{ payer }`, before any other reader. `true` leaves the
+  payment to another settlement the method supports, such as a machine token mppx tries first:
+  swapping is disabled and nothing else is read. A value that is not a boolean rejects with
+  `Funder.FundingError`.
+- `spendLimit` reads how much of a token the signer may still spend, such as an access key's
+  remaining limit; `undefined` means unrestricted. The requested token's limit must cover the
+  payment amount, otherwise the payment is rejected with `Funder.FundingLimitError` (`setting:
+  'spendLimit'`). An access key's limit pays for both the swap's `approve` of the DEX and the
+  DEX's pull of the input, so an input's limit must cover twice its maximum input.
+- `balance` reads the payer's balance of a token. When the payer already holds the payment amount
+  of the requested token, swapping is disabled and the payment gets an `available` receipt.
+  Otherwise an input must hold at least its maximum input. The swap uses the first eligible input,
+  with `maxAmountIn` set, and the payment gets an `acquired` receipt: route `tempo`,
+  `input.quotedAmount` the maximum input, and `output.amount` the shortfall. When no input
+  qualifies, the payment is rejected before signing with `Funder.NoRouteError`, whose `cause` holds
+  one refusal per input: a `Funder.FundingLimitError` for a `maxFundingSpend` ceiling or a spending
+  limit, a `Funder.SourceBalanceError` for a balance below the maximum input, or a
+  `Funder.FundingError` for a failed read. Without `balance`, a payment no input qualifies for runs
+  with auto-swap disabled, because the payer may already hold the requested token.
+
+The requested token's balance and limit are read first, then every input's, concurrently. If the
+requested token's can't be read, the payment is rejected; if an input's can't be read, only that
+input is skipped. A value that is neither `undefined` (for a limit) nor a non-negative bigint
+rejects with `Funder.FundingError`, and cancellation during a read rejects with the signal's
+reason. An input in another currency, eligible only without `sameCurrencyOnly`, has no exchange
+rate to bound it, so no reader is called for it and it is offered unchecked; a swap it cannot fund
+fails in mppx's simulation before signing. Fees the signer pays in an input token count against its
+limit too and are not included.
+
+Payment then uses the existing balance, and mppx rejects a shortfall. A `tempo` payment that no
 funder supplies context for also runs with auto-swap disabled, so the method's own setting never
 swaps outside machine-fetch policy. This covers unknown tokens and configured funders that return
 no context or an undefined one.
 
-The funder declares `enforcesFundingSpend`, and holds to it on every Mppx route:
+The funder's `quote` returns one quote per eligible input, with `maxDebit` that input's maximum
+input. When the payer holds the payment, it returns one quote with an empty `maxDebit`; when
+swapping is disabled or no input qualifies, it returns `[]`.
 
-- The auto-swap context carries no per-asset ceiling, so a Tempo charge the funder matches while
-  `maxFundingSpend` is set rejects with `Errors.InvalidConfigurationError` unless `autoSwap` is
-  `false`. Swaps are never silently turned off.
-- A nonzero `tempo` charge with `machineTokenEnabled` lets Mppx pay by swapping its machine token,
-  whatever the auto-swap context says, and debit the transaction fee in a pathUSD or USDC fee token
-  it selects. Neither debit is known before signing. The Mppx adapter marks such a payment
-  `unboundedFunding`, unless it is in the machine token itself, so every `maxFundingSpend` policy
-  rejects it whichever funder matches. A zero-amount challenge is a signed proof and is not marked.
+The funder declares `enforcesFundingSpend`. A nonzero `tempo` charge with `machineTokenEnabled`
+lets mppx pay by swapping its machine token, whatever the auto-swap context says, and debit the
+transaction fee in a pathUSD or USDC.e fee token it selects. Neither debit is known before signing.
+The mppx adapter marks such a payment `unboundedFunding`, unless it is in the machine token itself,
+so every `maxFundingSpend` policy rejects it whichever funder matches. A zero-amount challenge is a
+signed proof and is not marked.
 
 ### Viem-backed EVM funding
 
@@ -691,7 +773,7 @@ Quotes and execution receive the payer `account` and the request's `operationId`
 idempotency key for one acquisition. Acquisitions are serialized per chain and payer address to
 reduce concurrent balance races. Funding and payment remain separate operations unless the
 upstream payment client provides atomic batching. The funding deadline is fixed when preparation
-starts; the whole acquisition, lock wait included, must settle within `deadlineSeconds` plus
+starts; the whole acquisition, lock wait included, must settle within `deadlineMs` plus
 `timeoutMs`, otherwise it fails with `Funder.FundingError` before execution or
 `Funder.FundingRecoveryError` after it. Cancelling the request's signal likewise rejects with
 `Funder.FundingRecoveryError` once a route has started executing. A timeout or cancellation before
@@ -704,7 +786,7 @@ count the same balance. `EvmFunder.create` declares `enforcesFundingSpend` and c
 
 ### EVM route shape
 
-`EvmRoute.from(route)` validates a route (a non-empty `name`, a known `executionMode`, and `quote` and
+`EvmRoute.from(route)` validates a route (a non-empty `name`, a known `executionMode`, rejecting the renamed `'provider-managed'` by name, and `quote` and
 `execute` functions, otherwise `Errors.InvalidConfigurationError`) and returns a frozen `EvmRoute.EvmRoute` whose
 methods are bound to the original route. It does not preserve other members of the input. The
 route implementation owns router allowlisting, allowance strategy, quote validation, simulation,
@@ -712,7 +794,7 @@ transaction construction, submission, and confirmation.
 
 The execution parameters include the quoted exact output, the slippage-adjusted `maxAmountIn`,
 `maxSlippageBps`, and a deadline bounded by both local policy and quote expiry. Routes default to
-bounded execution and must enforce `maxAmountIn`. An explicitly `provider-managed` route may
+bounded execution and must enforce `maxAmountIn`. An explicitly `providerManaged` route may
 instead execute a fresh exact-output request using `maxSlippageBps`; its quote is an estimate, it
 reports actual spend after confirmation, and it is ineligible when `maxFundingSpend` requires a
 hard budget.
@@ -759,16 +841,26 @@ routes receive exact output, slippage, deadline, `from`, `to`, abort signal, and
 
 All routes are quoted independently with at most `concurrency` active calls (default four) and a
 per-route timeout (default ten seconds). A route rejection, timeout, or malformed quote affects only
-that route. Quotes are revalidated after collection and immediately before execution. Routes are ranked by
-cost in the source asset: a quote's `amountIn` plus every `provider` fee in the source asset that
-is not `includedInAmountIn`. Gas fees are maxima rather than estimates, and fees in other assets
-have no exchange rate, so neither counts; the first configured route wins a tie. The cheapest live
-quote is executed once; execution never falls through to another route because submission can
+that route. Quotes are revalidated after collection and immediately before execution. `CrossChainFunder.create` takes one source account or a list (`from`). It quotes every route from
+every eligible source (with `sameCurrencyOnly`, only sources in the destination currency). Quotes
+are grouped by source currency, in the order each currency first appears in `from`; within a group,
+they compare by source cost, scaled to the largest source decimals: a quote's `amountIn` plus every
+`provider` fee in the source asset that is not `includedInAmountIn`. Gas fees are maxima rather
+than estimates, and fees in other assets have no exchange rate, so neither counts. Ties keep source
+order, then route order. The first live
+quote in that order is executed once; execution never falls through to another route because submission can
 be ambiguous. The destination balance is then independently verified.
 
-The whole operation is bounded by the policy's `deadlineSeconds` when it sets one, else by the
-funder's `deadlineSeconds` option, an integer from 1 to 86400 that defaults to 300 seconds; an
+The whole operation is bounded by the policy's `deadlineMs` when it sets one, else by the
+funder's `deadlineMs` option, an integer from 1 to 86400000 that defaults to 300000 (five minutes); an
 invalid value throws `Errors.InvalidConfigurationError` at creation.
+
+`quote(requirement, context)` returns the same ranking as read-only `Funder.Quote` entries, one per
+eligible route and source, with `maxDebit` the maximum input plus every fee outside it, per asset.
+It never claims an operation, writes to the store, or signs. It uses a fresh `quote:` operation ID,
+returns `[]` for another destination or no eligible source, and returns one entry with an empty
+`maxDebit` when the destination already holds the payment. Quotes over `maxFundingSpend` are
+returned for `Payment.quote` to drop.
 
 ### Resumable relay funding
 
@@ -778,10 +870,19 @@ funder's `balance` option or, when it is omitted, from the first route that has 
 with neither, creation fails with `Errors.InvalidConfigurationError`. Payment funding uses the request's operation
 ID; `ensureBalance` takes an explicit one. Each operation records a requirement
 key encoding the payment's protocol, method, intent, network, asset, amount, recipient, and
-resource. An operation ID that already holds a record for different terms or accounts is rejected
-with `Errors.InvalidConfigurationError` ("Operation ID belongs to a different funding
-intent"): one operation funds one payment. Keys
+resource, and the saved operation records the source it used. An operation ID is bound to one
+payment's terms and the funder's accounts: reusing it for other terms rejects with
+`CrossChainFunder.OperationMismatchError` before anything is quoted. The error carries the saved
+`operation` and its route's `status` (undefined when unreadable). To proceed, reconcile the saved
+operation with `recover(error.operation.id)`, then retry the payment under a new operation ID. Keys
 written by earlier versions are not reconciled by payment funding.
+
+Operations may carry caller `metadata` (a JSON object of at most 4096 bytes), set per funder
+(`metadata`, an object or a function of `{ operationId, requirement }`) or per `ensureBalance`.
+Invalid metadata rejects with `Errors.InvalidConfigurationError` before quoting. After an
+operation is confirmed, the funder calls the store's `complete(id)` when present, including for an
+operation recovered without a submission reference, so it can be pruned; a failing `complete` does
+not fail the payment.
 
 `CrossChain.BoundedQuote` requires `amountOut`, `minAmountOut`, `maxAmountIn`, `expiresAt`, and
 complete itemized `fees`. Minimum delivery must cover the requested shortfall; overdelivery is
@@ -792,7 +893,7 @@ amount is both its maximum and what ranks the route; a route whose provider fee 
 in `amountIn` and `maxAmountIn` instead, where slippage bounds it. Gas fees are maxima. The route
 must validate these guarantees against executable actions.
 
-An explicitly `provider-managed` resumable route instead returns `amountOut`, `minAmountOut`, and
+An explicitly `providerManaged` resumable route instead returns `amountOut`, `minAmountOut`, and
 `expiresAt` with an estimated `amountIn`. It remains exact-output and durable but is eligible only
 without `maxFundingSpend`. Terminal status may report actual input and output amounts.
 
@@ -810,12 +911,30 @@ the returned provider reference even if cancellation arrived during submission. 
 existing operation is reconciled before checking balance or requesting quotes. A lost claim never
 authorizes another submission.
 
+Operation stores validate every operation on `claim` exactly as they validate stored records, and
+reject an operation that carries `completedAt`. An operation's `metadata` is a plain JSON object of
+at most 4096 bytes of UTF-8 JSON, with finite numbers and at most 32 levels of nesting. Stores
+persist it unchanged and return it from `get` and `list`. `list()` returns `{ operations, errors }`:
+each record that cannot be read is reported in `errors` with its backend `key` (localStorage key or
+file name) and an `Errors.OperationStoreError`, and the other operations are still listed. Stores
+may implement `complete(id)`, which records `completedAt` (Unix milliseconds, store clock) once,
+for an operation with or without a reference (recovery may confirm a submission that saved none);
+`release` and `setReference` then reject a completed operation without a reference, and `prune({ completedBefore })`, which
+deletes operations whose `completedAt` is before the given `Date` and returns their IDs. Prune never
+deletes unreadable records, and an invalid cutoff throws `Errors.InvalidConfigurationError`.
+`OperationStore.serialize` and `OperationStore.deserialize` expose the built-in record format for
+custom stores.
+
 When the source and destination currencies match (case-insensitively), a quote's `maxAmountIn`
 must not exceed the output plus `maxSlippageBps`, rounded up, converted to the source decimals at
 parity and rounded up again, plus the `provider` fees it declares inside `amountIn` in the source
 asset; otherwise the quote is ineligible. This applies to provider-managed estimates that name a
 `maxAmountIn` too. A bounded route that reports a completed `amountIn` above the saved
-`maxAmountIn` raises `Funder.FundingRecoveryError`. `resolve` vouches for the destination's
+`maxAmountIn` raises `Funder.FundingRecoveryError`. An EVM route that reports an `amountIn` that
+is not a non-negative bigint raises it too, whatever its execution mode. `CrossChainFunder.create`
+rejects a route whose `executionMode` is neither `'bounded'`, `'providerManaged'`, nor absent with
+`Errors.InvalidConfigurationError`, naming the rename for `'provider-managed'`, so an old route
+never reads as bounded. `resolve` vouches for the destination's
 configured `currency` and `decimals`.
 
 A crash between broadcast and the saved reference would otherwise leave `status` only the
@@ -870,16 +989,16 @@ from an arbitrary external provider.
 `CrossChainFunder.create(...).ensureBalance(options)` explicitly replenishes the configured `to` account.
 With no existing operation and a balance at least `minimum`, it does nothing. Otherwise it obtains
 the shortfall to `target`, using the same funding machinery and its own flat `Policy.Funding` fields,
-with the funder's `deadlineSeconds` when they set none; a
+with the funder's `deadlineMs` when they set none; a
 `maxPayment` key is rejected with `Errors.InvalidConfigurationError`. Callers
 schedule it; the library starts no background worker. Reuse its ID for recovery only; each new
 replenishment needs a new ID. Limits apply per operation, not as a cumulative wallet budget.
 Separate operations do not reserve wallet balances.
 
 `CrossChainFunder.create(...).recover(operationId, options?)` reconciles a saved operation without a payment
-challenge. It validates the configured endpoints, polls the saved route, and independently verifies
+challenge, from any configured source. It validates the configured endpoints, polls the saved route, and independently verifies
 destination balance. It never quotes, claims, submits, or creates a payment credential. The default
-recovery deadline is the funder's `deadlineSeconds` and includes storage lookup. Cancellation is checked before lookup
+recovery deadline is the funder's `deadlineMs` and includes storage lookup. Cancellation is checked before lookup
 and after it completes; a late storage response cannot restart provider polling. Unknown IDs fail
 explicitly. Recovery confirms the balance the same way, polling until its deadline, and also
 accepts named destination transactions that delivered the operation's output. Destination
@@ -940,6 +1059,14 @@ Tempo gas paid in the source token, or the quote is refused the same way with th
 `Funder.FundingError`. `balance` must be a boolean or a function, and `true` needs `clients`;
 otherwise creation throws `Errors.InvalidConfigurationError`. It defaults to `false`.
 
+With `spendLimit`, the route reads the source signer's remaining spending limit per token before
+estimating gas, and refuses with `Funder.FundingLimitError` (`setting: 'spendLimit'`) when it is
+below what the source transactions approve and pull: the quoted input once per step transaction
+(twice for an approval and deposit, once for a deposit-address transfer). `undefined` means
+unrestricted. A gas estimation that fails because the funding account cannot pay (insufficient funds
+for gas, or a token transfer that exceeds the balance) is reported as `Funder.SourceBalanceError`
+with the balance read again.
+
 Any mismatch rejects the quote with `Funder.FundingError`. The limits are the quoted input as
 `maxAmountIn`, an expiry, and one `gas` fee, not included in `maxAmountIn`. The quote never outlives the request deadline or the
 verified order's deadline, which must be an integer. On Tempo it also expires after at most 25
@@ -959,10 +1086,13 @@ Elsewhere it sends each call in order and waits for its receipt. Before each sig
 gas limit times its maximum fee per gas must be positive and fit in what remains of the saved gas
 fee, and the request must not be cancelled. The quote must not have expired before the first
 signature; once an approval is broadcast, its deposit follows. A reverted source transaction fails
-the submission. It returns Relay's request ID as the reference. With the default `submit`, the
-route awaits `saveReference` with that request ID first, so nothing is signed until the reference
-is saved; a failed save submits nothing. A custom `submit` keeps its own reference: the route does
-not save the request ID, and the funder saves the reference the callback returns once it settles.
+the submission. It returns Relay's request ID as the reference. With the default `submit` or the
+default `status`, the route awaits `saveReference` with that request ID first, so nothing is signed
+until the reference is saved; a failed save submits nothing. The default `status` polls Relay by
+that request ID, so with it the route returns the request ID whatever a custom `submit` returns,
+and never polls Relay with another reference. Only a custom `submit` with a custom `status` keeps
+its own reference: the route does not save the request ID, and the funder saves the reference the
+callback returns once it settles.
 
 The default `status` polls Relay's `/intents/status/v3` by the saved reference, or else the quoted
 request ID. `refund` is `refunded`, `failure` is `actionRequired`, `waiting`, which means Relay
@@ -1015,8 +1145,8 @@ Stargate's OFT, delivering the exact output, as the Relay route's sibling: it si
 source chain's Viem client in `clients` and builds every call locally from checked values.
 `oft`, `token`, and `feeWrapper` (LZEndpointDollar) are EVM addresses; `endpointIds` maps each
 destination chain ID to its LayerZero endpoint ID, a positive uint32, and `destinationTokens` maps
-it to the token Stargate delivers there. Both must be plain objects. `quoteTtlSeconds` is an integer
-from 1 to 25 and defaults to 25, the longest an expiring nonce allows; `name` defaults to
+it to the token Stargate delivers there. Both must be plain objects. `quoteTtlMs` is an integer
+from 1000 to 25000 and defaults to 25000, the longest an expiring nonce allows; `name` defaults to
 `stargate` and `scanUrl`, an absolute HTTP(S) URL, to `https://scan.layerzero-api.com`. Any invalid option throws
 `Errors.InvalidConfigurationError` at creation. `StargateRoute.tempoUsdce` configures Stargate's
 USDC.e OFT on Tempo mainnet (`0x8c76e2F6C5ceDA9AA7772e7efF30280226c44392`), its LZEndpointDollar
@@ -1040,8 +1170,13 @@ before gas is estimated, and a balance below that plus the declared gas fee reje
 after it. The quote's `amountIn` and `maxAmountIn` are the amount plus the messaging fee, which is
 listed as an included `provider` fee, as is the pool's fee, the amount beyond the exact output, when
 positive; the `gas` fee, outside the input, is twice the estimated gas
-of the five calls together at the client's maximum fee per gas, in the source token. The quote
-expires after `quoteTtlSeconds`, or at the request deadline when that comes first, and saves the
+of the five calls together at the client's maximum fee per gas, in the source token. With
+`spendLimit`, the signer's remaining limit must cover twice the amount plus messaging fee of
+`token`, and twice the fee of `feeWrapper` (LZD), before gas is estimated, otherwise the quote is
+refused with `Funder.FundingLimitError` (`setting: 'spendLimit'`); `undefined` means
+unrestricted. A failed gas estimation is reported as for the Relay route. The quote
+expires after `quoteTtlMs`, or at the request deadline when that comes first, rounded down to the
+whole second the transaction's `validBefore` names, and saves the
 endpoint ID, amount, fee, and expiry as its data.
 
 `submit` checks the saved data against the quote and needs a source client that signs as the `from`
@@ -1074,7 +1209,7 @@ successful receipt like a Relay delivery. The route reads balances and delivered
 ### Cancellation
 
 `Payment.Context.signal` is the request's only cancellation source: adapters pass it through, and
-funders receive it in `Funder.Context`. Mppx uses request-local challenge hooks. The x402 adapter
+funders receive it in `Funder.Context`. mppx uses request-local challenge hooks. The x402 adapter
 matches hooks to their request by challenge identity and serializes only signing for its shared
 client; HTTP requests and funding remain concurrent. CLI extensions forward a signal when their host supplies one.
 
@@ -1089,7 +1224,8 @@ operations remain available for reconciliation.
 
 The paid Fetch function calls `onPaymentRequired`, `onFundingComplete`, `onPaymentReady`, and
 `onPaymentFailed`, each with the operation ID and the requirement; `onFundingComplete` adds the
-funder name and receipt, and `onPaymentFailed` the error. Callbacks are observability signals, not
+funder name and receipt, and `onPaymentFailed` the error and the credentials sent. It calls
+`onPaymentComplete` after a paid response; see [Completion](#completion). Callbacks are observability signals, not
 an authorization interface. Applications must not place credentials, signatures, authorization
 headers, or private keys in callback data.
 
@@ -1129,7 +1265,7 @@ headers, or private keys in callback data.
   route.
 - A completed route that fails the post-balance check raises `Funder.FundingRecoveryError`.
 - Payment failure after funding does not reverse the funding operation.
-- `deadlineSeconds` bounds route execution data and quote timeouts. It is not a general HTTP or RPC
+- `deadlineMs` bounds route execution data and quote timeouts. It is not a general HTTP or RPC
   execution timeout.
 
 ## Security model
@@ -1155,7 +1291,7 @@ An implementation conforms to this specification when:
   funder, and per-asset limits reject unlisted assets.
 - Only `charge` payments pass policy, and without `allowRepay` one wrapper prepares at most one
   payment per operation ID.
-- Mppx and x402 adapters preserve their upstream clients' payment responsibilities.
+- mppx and x402 adapters preserve their upstream clients' payment responsibilities.
 - A disposed wrapper rejects with `MachineFetch.DisposedError`; the x402 adapter prevents simultaneous bindings to one
   client, and a disposed binding rejects before any upstream call.
 - EVM acquisition uses exact output, bounded input, a bounded deadline, and post-balance
@@ -1170,40 +1306,59 @@ Operation persistence is explicitly selected; `CrossChainFunder.create` never de
 `stores/memory` exports `MemoryStore.create()` for tests and demos, isolated per factory call.
 `stores/local-storage` exports `LocalStorageStore.create({ prefix?, storage?, locks? })`, using browser
 localStorage plus required origin-scoped exclusive Web Locks for claims and reference attachment.
-`stores/file` exports `FileStore.create(directory)` for small Node applications on local POSIX filesystems;
+`stores/file` exports `FileStore.create({ directory })` for small Node applications on local POSIX filesystems;
 it throws `Errors.OperationStoreError` when it cannot create the directory, and
 `Errors.InvalidConfigurationError` when the directory is not owned by the current user, is writable
 by group or others, or the platform has no user IDs.
 It publishes flushed immutable files with atomic hard links; filenames hash IDs, directories default
 to `0700`, and records to `0600`. Existing directory modes are retained. It syncs the directory
-before returning publication success. A claim creates at most 100 numbered generations per ID; a
-claim past the last throws `Errors.OperationStoreError`. Reads walk every existing generation, so
-an operation that an earlier, unbounded version claimed beyond the limit stays visible to `get` and
-`list`; a generation's single
-reference file records either its reference or a release marker, so a release and a reference can
-never both succeed, and releasing lets the next claim start a new generation. Records are never
-deleted.
-Generation 0 keeps the original file names, so stores and workers from earlier versions contend for
-the same claims. Concurrent claim losers never submit; a reference cannot overwrite a different
-winner. Temporary files older than one hour, left by interrupted writes, are removed when the store
-is created; newer ones are ignored.
+before returning publication success. A claim creates at most 100 numbered generations per ID
+since its last prune; a claim past the last throws `Errors.OperationStoreError`. Reads walk every
+existing generation, so an operation that an earlier, unbounded version claimed beyond the limit
+stays visible to `get` and `list`; a generation's single reference file records either its
+reference, a release marker, or the completion of an operation recovered without a reference, so a
+release and a reference can never both succeed, and releasing lets the next claim start a new
+generation. Records are deleted only by `prune`.
+`prune` first publishes a marker naming the generation after the pruned one, then deletes the
+pruned generations' files, newest first. Reads start past every marker, so a pruned ID reads as
+absent at once and its next claim starts a new generation that no leftover file can reach. Every
+read checks that no marker appeared while it read, and reads again otherwise, so concurrent workers
+never see a half-deleted generation, such as a submitted one without its reference; a claim that a
+prune overtakes claims again past it, and a reference, release, or completion that a prune
+overtakes throws `Errors.OperationStoreError` (`Unknown operation`). A prune interrupted while
+deleting leaves files no read reaches, and the next `prune` finishes deleting them. Markers stay, a
+few bytes per pruned ID.
+Generation 0 keeps the original file names and records stay in the format 0.4 reads, so workers on
+0.4 and on this version can share a store during a rolling upgrade or a rollback and contend for
+the same claims. Workers on 0.4 know neither prune markers nor completions without a reference:
+call `prune` only once every worker sharing the directory runs this version. Concurrent claim
+losers never submit; a reference cannot overwrite a different winner. Temporary files older than
+one hour, left by interrupted writes, are removed when the store is created; newer ones are
+ignored.
 
-All stores implement `get`, `list`, `claim`, `setReference`, and `release`. `list` returns every
-claimed, unreleased operation with its reference when attached; completed operations are retained,
-so applications reconcile listed operations with `recover`. The file store derives listed IDs from
-generation-0 records and rejects a record whose ID does not hash to its file name. `release` removes
+All stores implement `get`, `list`, `claim`, `setReference`, `release`, `complete`, and `prune`.
+`list` returns every claimed, unreleased, unpruned operation with its reference when attached;
+operations are retained until pruned, so applications reconcile listed operations without
+`completedAt` with `recover`. The file store derives listed IDs from
+generation-0 records and prune markers and rejects a record whose ID does not hash to its file name. `release` removes
 only an operation without a reference. Returned snapshots cannot mutate stored state. Same-reference
 retries are idempotent; missing operations, conflicting references, and empty or NUL-containing
 references fail, whether written or loaded. Persistent stores use versioned JSON with
 collision-safe bigint encoding and require otherwise JSON-serializable quote data.
 
 Persistent stores validate every loaded record against the operation schema: non-empty `id`,
-`route`, and `requirementKey`; a `request` whose `operationId` is the same ID, a bigint `amountOut`, integer deadline
+`route`, and `requirementKey`; a `request` whose `operationId` is the same ID, a bigint `amountOut`, integer `deadlineAt`
 and slippage, and complete EVM accounts; a `quote` with bigint amounts, a non-empty `reference`, an
 integer `expiresAt`, and bigint `maxAmountIn` and fees when present; and a valid optional
 `reference`. Anything else throws `Errors.OperationStoreError`. Invalid records and I/O or quota errors are
-never interpreted as missing operations. There is no automatic deletion, migration, retry
-submission, or memory fallback.
+never interpreted as missing operations. Records are format version 1, which machine-fetch 0.4
+reads, so a store shared with 0.4 workers, including localStorage shared with tabs running an older
+bundle, stays readable by both: `request.deadline` and `quote.expiresAt` are in Unix seconds,
+rounded so a 0.4 reader never sees a deadline pass early or a quote outlive its expiry, and a
+top-level `milliseconds` object, which 0.4 ignores, holds the exact `deadlineAt` and `expiresAt`.
+Readers use `milliseconds` when it matches the seconds, the seconds otherwise (0.4 drops it when it
+rewrites a record), and reject a mismatched one. There is no automatic deletion, other migration,
+retry submission, or memory fallback; `prune` deletes only when called.
 
 Browser retention depends on browser storage policy and user clearing; the memory implementation
 has no restart durability. File storage is not a distributed database or network-filesystem lock.

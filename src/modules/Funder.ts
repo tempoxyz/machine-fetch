@@ -31,7 +31,9 @@ export type {
   FundContext as Context,
   Funder,
   FunderResolution as Resolution,
+  FundingQuote as Quote,
   FundingReceipt as Receipt,
+  QuoteContext,
   TrustedField,
 } from '../interfaces/funder.js'
 

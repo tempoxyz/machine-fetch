@@ -16,7 +16,7 @@ export async function run(
     .register(network, new ExactEvmScheme(account))
   const fetchPaid = X402Fetch.from(client, {
     funders: [CrossChainFunder.create(funding)],
-    maxPayment: { amount: '0.25', currency: 'USD' },
+    maxPayment: { value: '0.25', currency: 'USD' },
     maxSlippageBps: 50,
   })
   try {

@@ -3,7 +3,7 @@
   "version": "0.4.1",
   "description": "Fetch with automatic machine-payment funding for MPP and x402 clients.",
   "type": "module",
-  "license": "MIT",
+  "license": "MIT OR Apache-2.0",
   "homepage": "https://github.com/tempoxyz/machine-fetch#readme",
   "repository": {
     "type": "git",
@@ -23,15 +23,20 @@
   "sideEffects": false,
   "files": [
     "dist",
+    "src",
+    "!src/**/*.test.ts",
+    "CHANGELOG.md",
     "docs/API.md",
     "docs/INTEGRATIONS.md",
-    "LICENSE",
+    "LICENSE-APACHE",
+    "LICENSE-MIT",
     "README.md",
     "SECURITY.md",
     "SPEC.md"
   ],
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "provenance": true
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -78,7 +83,8 @@
     },
     "./stores/file": {
       "types": "./dist/entries/stores/file.d.ts",
-      "default": "./dist/entries/stores/file.js"
+      "node": "./dist/entries/stores/file.js",
+      "default": "./dist/entries/stores/file-unsupported.js"
     }
   },
   "scripts": {
@@ -87,14 +93,15 @@
     "build": "node scripts/clean-build.mjs && tsc -p tsconfig.build.json",
     "changeset": "changeset",
     "changeset:publish": "pnpm build && changeset publish",
-    "changeset:version": "changeset version && pnpm install --lockfile-only && pnpm format",
+    "changeset:version": "changeset version && node scripts/version.mjs && pnpm install --lockfile-only && pnpm format",
     "docs:api": "pnpm build && node scripts/docs/api.mjs",
     "docs:diagrams": "tsx scripts/docs/diagrams.ts",
     "check": "pnpm run \"/^(check:examples|check:format|check:types|check:tests)$/\"",
     "check:examples": "tsc -p examples/tsconfig.json",
     "check:api": "node scripts/api-report.mjs",
-    "check:docs": "node scripts/docs/api.mjs --check && tsx scripts/docs/diagrams.ts --check",
+    "check:docs": "node scripts/docs/api.mjs --check && tsx scripts/docs/diagrams.ts --check && node scripts/docs/snippets.mjs && node scripts/docs/links.mjs",
     "check:package": "node scripts/check-package.mjs",
+    "check:size": "node scripts/check-size.mjs",
     "check:format": "biome check .",
     "check:tests": "tsc -p test/tsconfig.json",
     "check:types": "tsc --noEmit",
@@ -111,6 +118,7 @@
     "test:integration": "vitest run --project integration",
     "test:mutation": "stryker run",
     "test:unit": "vitest run --project unit --coverage",
+    "test:workerd": "node test/runtime/workerd.mjs",
     "test:verification": "vitest run --project verification",
     "testnet": "tsx --tsconfig examples/tsconfig.json examples/tempo-testnet-mpp-x402/e2e.ts",
     "testnet:client": "tsx --tsconfig examples/tsconfig.json examples/tempo-testnet-mpp-x402/client.ts",
@@ -132,6 +140,9 @@
       "optional": true
     },
     "@x402/fetch": {
+      "optional": true
+    },
+    "mppx": {
       "optional": true
     }
   },
@@ -156,7 +167,9 @@
     "@x402/core": "2.28.0",
     "@x402/evm": "2.28.0",
     "@x402/fetch": "2.28.0",
+    "esbuild": "0.28.2",
     "fast-check": "4.10.2",
+    "miniflare": "4.20260730.0",
     "mppx": "0.15.0",
     "opentype.js": "2.0.0",
     "pkg-pr-new": "0.0.88",
@@ -188,7 +201,9 @@
       "body-parser@>=2.0.0 <2.4.0": "2.4.0",
       "fast-uri@>=3.0.0 <3.1.9": "3.1.9",
       "ip-address@<=10.7.3": "10.7.4",
-      "zod@>=4.0.0 <4.6.6": "4.6.7"
+      "zod@>=4.0.0 <4.6.6": "4.6.7",
+      "miniflare>sharp": "-",
+      "miniflare>undici": "7.30.1"
     },
     "patchedDependencies": {
       "@stryker-mutator/vitest-runner@10.0.0": "patches/@stryker-mutator__vitest-runner@10.0.0.patch"

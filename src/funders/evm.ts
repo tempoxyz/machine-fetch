@@ -13,7 +13,7 @@ import {
 import { addSlippage } from '../core/policy.js'
 import { readWithoutSender } from '../core/read.js'
 import { acquiredReceipt, availableReceipt } from '../core/receipt.js'
-import { nowSeconds, untilDeadline, withTimeout } from '../core/time.js'
+import { untilDeadline, withTimeout } from '../core/time.js'
 import {
   assertQuoteOptions,
   assetKey,
@@ -40,7 +40,7 @@ import type { PaymentRequirement } from '../interfaces/payment.js'
 
 const defaultConcurrency = 4
 const defaultTimeoutMs = 10_000
-const executionModes: readonly unknown[] = ['bounded', 'provider-managed']
+const executionModes: readonly unknown[] = ['bounded', 'providerManaged']
 
 type Resolved = Readonly<{
   chainId: number
@@ -55,8 +55,8 @@ type Acquisition = Readonly<{
   account: Address
   requirement: PaymentRequirement
   resolved: Resolved
-  /** Unix seconds by which route execution must land, fixed before waiting for the account lock. */
-  deadline: number
+  /** Unix milliseconds by which route execution must land, fixed before waiting for the lock. */
+  deadlineAt: number
   /** Marks the moment a route may move funds, so a later timeout reports recovery. */
   onExecute(): void
 }>
@@ -72,9 +72,13 @@ type Candidate = Readonly<{
 export function evmRoute(route: EvmRoute): EvmRoute {
   if (typeof route.name !== 'string' || !route.name.trim())
     throw new InvalidConfigurationError('EVM route name must be a non-empty string')
+  if ((route.executionMode as unknown) === 'provider-managed')
+    throw new InvalidConfigurationError(
+      "EVM route executionMode 'provider-managed' was renamed 'providerManaged'",
+    )
   if (route.executionMode !== undefined && !executionModes.includes(route.executionMode))
     throw new InvalidConfigurationError(
-      'EVM route executionMode must be bounded or provider-managed',
+      'EVM route executionMode must be bounded or providerManaged',
     )
   if (typeof route.quote !== 'function' || typeof route.execute !== 'function')
     throw new InvalidConfigurationError('EVM route quote and execute must be functions')
@@ -139,8 +143,8 @@ export function evmFunder(options: EvmFunderOptions): Funder {
         throw new InvalidConfigurationError('EVM funding account is not the payer')
       // Stryker disable next-line MethodExpression: any consistent case fold yields equal lock keys
       const key = `${resolved.chainId}:${account.toLowerCase()}`
-      const { deadlineSeconds } = context.policy
-      const deadline = nowSeconds() + deadlineSeconds
+      const { deadlineMs } = context.policy
+      const deadlineAt = Date.now() + deadlineMs
       let executing = false
       // Funds may be moving once a route executes: cancellation and timeout then report recovery.
       const recovery = (cause: unknown) =>
@@ -168,14 +172,14 @@ export function evmFunder(options: EvmFunderOptions): Funder {
                 account,
                 requirement,
                 resolved,
-                deadline,
+                deadlineAt,
                 onExecute: () => {
                   executing = true
                 },
               }),
           ),
         {
-          milliseconds: deadlineSeconds * 1_000 + (configured.timeoutMs ?? defaultTimeoutMs),
+          milliseconds: deadlineMs + (configured.timeoutMs ?? defaultTimeoutMs),
           signal: context.signal,
           abortError: (reason) => (executing ? recovery(reason) : reason),
           timeoutError: () =>
@@ -192,7 +196,7 @@ export function evmFunder(options: EvmFunderOptions): Funder {
 
 /** Checks the target balance, then acquires only the shortfall through the cheapest live route. */
 async function acquire(acquisition: Acquisition): Promise<PaymentPreparation> {
-  const { options, context, client, account, requirement, resolved, deadline } = acquisition
+  const { options, context, client, account, requirement, resolved, deadlineAt } = acquisition
   context.signal.throwIfAborted()
   const targetBalance = await balanceOf(options, client, account, resolved.token)
   if (targetBalance >= requirement.amount)
@@ -216,7 +220,7 @@ async function acquire(acquisition: Acquisition): Promise<PaymentPreparation> {
       maxSlippageBps: context.policy.maxSlippageBps,
       quote: selected.quote,
       maxAmountIn: selected.maxAmountIn,
-      deadline: Math.min(deadline, selected.quote.expiresAt ?? Number.POSITIVE_INFINITY),
+      deadlineAt: Math.min(deadlineAt, selected.quote.expiresAt ?? Number.POSITIVE_INFINITY),
       signal: context.signal,
     }),
   )
@@ -227,12 +231,17 @@ async function acquire(acquisition: Acquisition): Promise<PaymentPreparation> {
       ...(result?.reference ? { reference: result.reference } : {}),
     })
   const amountIn = result?.amountIn
-  // A bounded route that spent more than its bound broke its contract after funds moved. A
-  // provider-managed route's maxAmountIn comes from an estimate, so its actual spend may differ.
+  // A reported spend that is not a non-negative amount, or a bounded route's spend above its
+  // bound, broke the route's contract after funds moved. A provider-managed route's maxAmountIn
+  // comes from an estimate, so its actual spend may exceed it.
+  if (amountIn !== undefined && (typeof amountIn !== 'bigint' || amountIn < 0n))
+    throw recovery({
+      message: `Route ${selected.route.name} reported an invalid amountIn; reconcile operation ${context.operationId} before retrying`,
+    })
   if (
     selected.route.executionMode === 'bounded' &&
     amountIn !== undefined &&
-    !(typeof amountIn === 'bigint' && amountIn <= selected.maxAmountIn)
+    amountIn > selected.maxAmountIn
   )
     throw recovery({
       message: `Route ${selected.route.name} reported spending more than maxAmountIn; reconcile operation ${context.operationId} before retrying`,
@@ -263,7 +272,7 @@ async function acquire(acquisition: Acquisition): Promise<PaymentPreparation> {
 
 /** Quotes every funded input against every route and returns the cheapest live candidate. */
 async function selectCandidate(acquisition: Acquisition, amountOut: bigint): Promise<Candidate> {
-  const { options, context, client, account, requirement, resolved, deadline } = acquisition
+  const { options, context, client, account, requirement, resolved, deadlineAt } = acquisition
   const slippageBps = context.policy.maxSlippageBps
   const limits = context.policy.maxFundingSpend
   const jobs = (await fundedInputs(acquisition)).flatMap(({ balance, tokenIn }) =>
@@ -274,7 +283,7 @@ async function selectCandidate(acquisition: Acquisition, amountOut: bigint): Pro
     options.concurrency ?? defaultConcurrency,
     async ({ balance, route, tokenIn }): Promise<Candidate | undefined> => {
       // A provider-managed quote is an estimate, so it cannot meet a hard spending ceiling.
-      if (limits && route.executionMode === 'provider-managed')
+      if (limits && route.executionMode === 'providerManaged')
         throw new FundingError(
           `EVM route ${route.name} is provider-managed and cannot enforce maxFundingSpend`,
         )
@@ -286,7 +295,7 @@ async function selectCandidate(acquisition: Acquisition, amountOut: bigint): Pro
           amountOut,
           chainId: resolved.chainId,
           client,
-          deadline,
+          deadlineAt,
           maxSlippageBps: slippageBps,
           tokenIn,
           tokenOut: resolved.token,
@@ -331,7 +340,7 @@ async function selectCandidate(acquisition: Acquisition, amountOut: bigint): Pro
     throw new NoRouteError('No trusted route can acquire the required payment asset', {
       cause: failureCause(failures, 'Route quote failures'),
     })
-  if (deadline <= nowSeconds())
+  if (deadlineAt <= Date.now())
     throw new FundingError('EVM funding deadline expired before route execution')
   return selected
 }
@@ -372,7 +381,7 @@ function quoteRoute(
   return withTimeout(
     async (routeSignal) => route.quote(Object.freeze({ ...parameters, signal: routeSignal })),
     {
-      milliseconds: Math.min(timeoutMs, untilDeadline(parameters.deadline)),
+      milliseconds: Math.min(timeoutMs, untilDeadline(parameters.deadlineAt)),
       signal,
       timeoutError: () => new FundingError(`EVM route ${route.name} quote timed out`),
     },
@@ -380,7 +389,7 @@ function quoteRoute(
 }
 
 function isLive(quote: EvmQuote): boolean {
-  return quote.expiresAt === undefined || quote.expiresAt > nowSeconds()
+  return quote.expiresAt === undefined || quote.expiresAt > Date.now()
 }
 
 async function balanceOf(

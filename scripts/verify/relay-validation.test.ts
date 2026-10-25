@@ -14,7 +14,7 @@ const address = '0x0000000000000000000000000000000000000005'
 const request: CrossChain.Request = {
   operationId: 'test',
   amountOut: 100n,
-  deadline: 2_000_000_000,
+  deadlineAt: 2_000_000_000_000,
   maxSlippageBps: 50,
   signal: new AbortController().signal,
   from: {

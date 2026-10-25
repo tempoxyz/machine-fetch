@@ -4,12 +4,13 @@ import { join } from 'node:path'
 import fc from 'fast-check'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { browserStorage, storedOperation as operation } from '../../test/fixtures/store.js'
+import { deserialize as deserializeVersion04 } from '../../test/fixtures/store-v0-4.js'
 import { OperationStoreError } from '../core/errors.js'
 import type { BoundedCrossChainQuote, CrossChainOperation } from '../interfaces/cross-chain.js'
 import { fileStore } from './file.js'
 import { localStorageStore } from './local-storage.js'
 import { memoryStore } from './memory.js'
-import { deserialize, recordId, serialize } from './serialization.js'
+import { deserialize, encode, recordId, serialize } from './serialization.js'
 
 const directories: string[] = []
 function directory() {
@@ -42,7 +43,7 @@ describe.each([
     name: 'file',
     create: () => {
       const path = directory()
-      return () => fileStore(path)
+      return () => fileStore({ directory: path })
     },
   },
 ])('$name operation store', ({ create }) => {
@@ -112,13 +113,14 @@ describe.each([
       id: 'released',
       request: { ...operation.request, operationId: 'released' },
     }
-    expect(await store.list()).toEqual([])
+    expect(await store.list()).toEqual({ operations: [], errors: [] })
     await store.claim(operation)
     await store.claim(second)
     await store.claim(released)
     await store.setReference(second.id, 'transaction')
     await store.release?.(released.id)
-    const listed = await open().list()
+    const { operations: listed, errors } = await open().list()
+    expect(errors).toEqual([])
     expect([...listed].sort((left, right) => left.id.localeCompare(right.id))).toEqual([
       operation,
       { ...second, reference: 'transaction' },
@@ -131,7 +133,7 @@ describe.each([
     await store.claim(operation)
     await store.release?.(operation.id)
     await store.claim(operation)
-    expect(await store.list()).toEqual([operation])
+    expect(await store.list()).toEqual({ operations: [operation], errors: [] })
   })
   test('conflicting concurrent references never overwrite the winner', async () => {
     const open = create()
@@ -183,13 +185,19 @@ test('browser list ignores keys outside its prefix', async () => {
     options.values.set(key, 'unrelated')
   options.values.set(JSON.stringify(['machine-fetch:operations', 1]), 'unrelated')
   options.values.set(JSON.stringify(['machine-fetch:operations', 'x', 'y']), 'unrelated')
-  expect(await store.list()).toEqual([operation])
+  expect(await store.list()).toEqual({ operations: [operation], errors: [] })
 })
 
-test('browser list rejects a corrupt record under its prefix', async () => {
+test('browser list reports a corrupt record under its prefix and lists the rest', async () => {
   const options = browserStorage()
-  options.values.set(JSON.stringify(['machine-fetch:operations', 'corrupt']), '{}')
-  await expect(localStorageStore(options).list()).rejects.toStrictEqual(invalidRecord)
+  const store = localStorageStore(options)
+  await store.claim(operation)
+  const key = JSON.stringify(['machine-fetch:operations', 'corrupt'])
+  options.values.set(key, '{}')
+  expect(await store.list()).toStrictEqual({
+    operations: [operation],
+    errors: [{ key, error: invalidRecord }],
+  })
 })
 
 test('browser list skips keys removed while it enumerates', async () => {
@@ -204,7 +212,10 @@ test('browser list skips keys removed while it enumerates', async () => {
     },
     getItem: () => null,
   }
-  expect(await localStorageStore({ ...options, storage }).list()).toEqual([])
+  expect(await localStorageStore({ ...options, storage }).list()).toEqual({
+    operations: [],
+    errors: [],
+  })
 })
 
 test.each(['1', 'null', '{}', '{"version":1}', '{"operation":[]}', '{"operation":{"id":""}}'])(
@@ -221,7 +232,7 @@ test('reads the operation ID a record claims to hold', () => {
 test('file store creation reports an unusable directory as a store failure', () => {
   const path = join(directory(), 'file')
   writeFileSync(path, '')
-  const error = thrown(() => fileStore(join(path, 'store')))
+  const error = thrown(() => fileStore({ directory: join(path, 'store') }))
   expect(error).toStrictEqual(
     new OperationStoreError('Cannot create the operation store directory'),
   )
@@ -230,7 +241,7 @@ test('file store creation reports an unusable directory as a store failure', () 
 
 test('file list ignores unrelated and later-generation files', async () => {
   const path = directory()
-  const store = fileStore(path)
+  const store = fileStore({ directory: path })
   await store.claim(operation)
   await store.release?.(operation.id)
   await store.claim(operation)
@@ -239,22 +250,32 @@ test('file list ignores unrelated and later-generation files', async () => {
   writeFileSync(join(path, `${'A'.repeat(64)}.json`), '{}')
   writeFileSync(join(path, `x${'a'.repeat(64)}.json`), '{}')
   writeFileSync(join(path, `${'a'.repeat(64)}.json.bak`), '{}')
-  expect(await store.list()).toEqual([operation])
+  expect(await store.list()).toEqual({ operations: [operation], errors: [] })
 })
 
-test('file list rejects a record stored under another ID', async () => {
+test('file list reports a record stored under another ID', async () => {
   const path = directory()
-  const store = fileStore(path)
+  const store = fileStore({ directory: path })
   await store.claim(operation)
   const [name] = readdirSync(path).filter((file) => file.endsWith('.json'))
-  renameSync(join(path, name ?? ''), join(path, `${'b'.repeat(64)}.json`))
-  await expect(store.list()).rejects.toStrictEqual(invalidRecord)
+  const key = `${'b'.repeat(64)}.json`
+  renameSync(join(path, name ?? ''), join(path, key))
+  expect(await store.list()).toStrictEqual({
+    operations: [],
+    errors: [{ key, error: invalidRecord }],
+  })
 })
 
-test('file list rejects a record without an operation ID', async () => {
+test('file list reports a record without an operation ID and lists the rest', async () => {
   const path = directory()
-  writeFileSync(join(path, `${'c'.repeat(64)}.json`), JSON.stringify({ version: 1, operation: {} }))
-  await expect(fileStore(path).list()).rejects.toStrictEqual(invalidRecord)
+  const store = fileStore({ directory: path })
+  await store.claim(operation)
+  const key = `${'c'.repeat(64)}.json`
+  writeFileSync(join(path, key), JSON.stringify({ version: 1, operation: {} }))
+  expect(await store.list()).toStrictEqual({
+    operations: [operation],
+    errors: [{ key, error: invalidRecord }],
+  })
 })
 
 test('browser storage failures stop claims and preserve existing state on reference failure', async () => {
@@ -295,7 +316,7 @@ function corrupt(path: readonly (string | number)[], value: unknown): string {
   const last = path.at(-1) as string | number
   if (value === undefined) delete parent[last]
   else parent[last] = value
-  return serialize(copy as unknown as CrossChainOperation)
+  return encode(copy as unknown as CrossChainOperation)
 }
 
 const address = operation.request.from.owner
@@ -350,7 +371,7 @@ test.each<{ path: readonly (string | number)[]; value: unknown }>([
   { path: ['request', 'operationId'], value: undefined },
   ...[undefined, 100, '100'].map((value) => ({ path: ['request', 'amountOut'], value })),
   ...[undefined, 1.5, '2000000000', 2 ** 53].map((value) => ({
-    path: ['request', 'deadline'],
+    path: ['request', 'deadlineAt'],
     value,
   })),
   ...[undefined, 1.5, '50'].map((value) => ({ path: ['request', 'maxSlippageBps'], value })),
@@ -391,13 +412,15 @@ test.each([
   '"operation"',
   '{}',
   '[1,{}]',
+  '{"version":3}',
+  '{"version":"2"}',
   '{"version":2}',
-  '{"version":"1"}',
   '{"version":1}',
+  '{"version":"1"}',
   '{"version":1,"operation":null}',
   '{"version":1,"operation":[]}',
   '{"version":1,"operation":{"id":"other"}}',
-  serialize(operation).replace('"version":1', '"version":2'),
+  serialize(operation).replace('"version":1', '"version":3'),
 ])('rejects an incompatible record: %s', (value) => {
   expect(thrown(() => deserialize(value, operation.id))).toStrictEqual(invalidRecord)
 })
@@ -418,7 +441,7 @@ test.each([
 
 test('rejects every record for an empty ID', () => {
   const empty = { ...operation, id: '', request: { ...operation.request, operationId: '' } }
-  expect(thrown(() => deserialize(serialize(empty), ''))).toStrictEqual(invalidRecord)
+  expect(thrown(() => deserialize(encode(empty), ''))).toStrictEqual(invalidRecord)
 })
 
 test.each<{ name: string; changes: Readonly<Record<string, unknown>> }>([
@@ -463,8 +486,9 @@ test('reads and writes the versioned, tagged record format', () => {
   expect(record).toMatchObject({
     version: 1,
     operation: {
-      request: { amountOut: '~machine-fetch:bigint:100' },
+      request: { amountOut: '~machine-fetch:bigint:100', deadline: 2_000_000_000 },
       quote: {
+        expiresAt: 2_000_000_000,
         amountIn: '~machine-fetch:bigint:101',
         data: {
           amount: '~machine-fetch:bigint:-5',
@@ -475,6 +499,95 @@ test('reads and writes the versioned, tagged record format', () => {
     },
   })
   expect(deserialize(serialize(tagged), tagged.id)).toStrictEqual(tagged)
+})
+
+/** A parsed record, edited freely to corrupt it. */
+// biome-ignore lint/suspicious/noExplicitAny: tests reach into arbitrary record fields.
+type Json = Record<string, any>
+
+/** `operation` as machine-fetch 0.4 wrote it: format 1, with times only in Unix seconds. */
+function version1(change: (record: Json) => void = () => {}): string {
+  const record = JSON.parse(serialize(operation))
+  delete record.milliseconds
+  change(record)
+  return JSON.stringify(record)
+}
+
+test('a record from 0.4 reads with its times in milliseconds', () => {
+  expect(deserialize(version1(), operation.id)).toStrictEqual(operation)
+})
+
+/** `operation` with sub-second times, which format 1 holds only in `milliseconds`. */
+const precise: CrossChainOperation = {
+  ...operation,
+  request: { ...operation.request, deadlineAt: 2_000_000_000_001 },
+  quote: { ...operation.quote, expiresAt: 2_000_000_000_999 },
+}
+
+test('records keep exact milliseconds and round seconds safely for 0.4 readers', () => {
+  const record = JSON.parse(serialize(precise))
+  expect(record.operation.request.deadline).toBe(2_000_000_001)
+  expect(record.operation.request.deadlineAt).toBeUndefined()
+  expect(record.operation.quote.expiresAt).toBe(2_000_000_000)
+  expect(record.milliseconds).toStrictEqual({
+    deadlineAt: 2_000_000_000_001,
+    expiresAt: 2_000_000_000_999,
+  })
+  expect(deserialize(serialize(precise), operation.id)).toStrictEqual(precise)
+})
+
+test.each([
+  { name: 'an exact operation', value: operation },
+  { name: 'sub-second times', value: precise },
+  {
+    name: 'a completed operation with metadata',
+    value: { ...operation, reference: 'tx', completedAt: 5, metadata: { order: 1 } },
+  },
+])('0.4 reads a record with $name', ({ value }) => {
+  const read = deserializeVersion04(serialize(value), operation.id) as unknown as Json
+  expect(read.request.deadline).toBe(Math.ceil(value.request.deadlineAt / 1_000))
+  expect(read.quote.expiresAt).toBe(Math.floor(value.quote.expiresAt / 1_000))
+  expect(read.quote.amountIn).toBe(value.quote.amountIn)
+})
+
+test('a record 0.4 rewrote, dropping the milliseconds, reads in whole seconds', () => {
+  const rewritten = JSON.parse(serialize(precise))
+  delete rewritten.milliseconds
+  expect(deserialize(JSON.stringify(rewritten), operation.id)).toMatchObject({
+    request: { deadlineAt: 2_000_000_001_000 },
+    quote: { expiresAt: 2_000_000_000_000 },
+  })
+})
+
+test.each<{ name: string; change: (record: Json) => void }>([
+  { name: 'no operation', change: (record) => (record.operation = null) },
+  { name: 'no request', change: (record) => (record.operation.request = 'request') },
+  { name: 'no quote', change: (record) => (record.operation.quote = null) },
+  { name: 'a string deadline', change: (record) => (record.operation.request.deadline = '1') },
+  { name: 'a string expiry', change: (record) => (record.operation.quote.expiresAt = '1') },
+  { name: 'an unsafe deadline', change: (record) => (record.operation.request.deadline = 2 ** 50) },
+  { name: 'an unknown version', change: (record) => (record.version = 3) },
+  { name: 'non-object milliseconds', change: (record) => (record.milliseconds = 'exact') },
+  {
+    name: 'a string exact deadline',
+    change: (record) => (record.milliseconds = { deadlineAt: '1', expiresAt: 2_000_000_000_000 }),
+  },
+  {
+    name: 'a missing exact expiry',
+    change: (record) => (record.milliseconds = { deadlineAt: 2_000_000_000_000 }),
+  },
+  {
+    name: 'an exact deadline in another second',
+    change: (record) =>
+      (record.milliseconds = { deadlineAt: 2_000_000_001_000, expiresAt: 2_000_000_000_000 }),
+  },
+  {
+    name: 'an exact expiry in another second',
+    change: (record) =>
+      (record.milliseconds = { deadlineAt: 2_000_000_000_000, expiresAt: 1_999_999_999_999 }),
+  },
+])('a format 1 record with $name is invalid', ({ change }) => {
+  expect(() => deserialize(version1(change), operation.id)).toThrow(invalidRecord)
 })
 
 test.each([
@@ -520,7 +633,7 @@ const { data } = fc.letrec<{ data: unknown }>((tie) => ({
     fc.dictionary(text, tie('data'), { maxKeys: 4, noNullPrototype: true }),
   ),
 }))
-const nonEmpty = text.filter((value) => value !== '')
+const nonEmpty = text.filter((value) => value.trim() !== '')
 const reference = text.filter((value) => value.trim() !== '' && !value.includes('\u0000'))
 const fees = fc.array(
   fc.record(
@@ -543,7 +656,7 @@ const operations = fc
     requirementKey: nonEmpty,
     reference: fc.option(reference, { nil: undefined }),
     amountOut: fc.bigInt(),
-    deadline: fc.maxSafeInteger(),
+    deadlineAt: fc.maxSafeInteger(),
     maxSlippageBps: fc.integer(),
     amountIn: fc.bigInt(),
     quoteReference: nonEmpty,
@@ -554,7 +667,7 @@ const operations = fc
     data,
   })
   .map(
-    ({ id, reference, amountOut, deadline, maxSlippageBps, quoteReference, bounds, ...rest }) => {
+    ({ id, reference, amountOut, deadlineAt, maxSlippageBps, quoteReference, bounds, ...rest }) => {
       const {
         maxAmountIn: _max,
         fees: _fees,
@@ -564,7 +677,7 @@ const operations = fc
         id,
         route: rest.route,
         requirementKey: rest.requirementKey,
-        request: { ...operation.request, operationId: id, amountOut, deadline, maxSlippageBps },
+        request: { ...operation.request, operationId: id, amountOut, deadlineAt, maxSlippageBps },
         quote: {
           ...estimate,
           amountIn: rest.amountIn,

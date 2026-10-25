@@ -1,68 +1,38 @@
 /**
- * The paid Fetch function. `create` pays MPP and x402 challenges through Mppx; `from` wraps any
- * other protocol client.
+ * The paid Fetch function. `from` wraps any protocol client; `MppxFetch.create` in
+ * `machine-fetch/mppx` builds one from mppx methods.
  * @module
  */
-import type { Mppx, Transport } from 'mppx/client'
-import { type MppxFetchOptions, mppxFetch } from '../adapters/mppx.js'
 import { machineFetchFrom } from '../core/machine-fetch.js'
-import type { MachineFetch, MachineFetchOptions, PaymentClient } from '../interfaces/payment.js'
+import { readReceipt } from '../core/receipt.js'
+import type {
+  MachineFetch,
+  MachineFetchFromOptions,
+  PaymentClient,
+  PaymentReceipt,
+} from '../interfaces/payment.js'
 import type * as Errors from './Errors.js'
 
 export type { DisposedErrorType } from '../core/errors.js'
 export { DisposedError } from '../core/errors.js'
 export type {
-  DeferSwap as AutoSwapDefer,
-  SpendLimit as AutoSwapSpendLimit,
-  TempoAutoSwap as AutoSwap,
-  TokenBalance as AutoSwapBalance,
-} from '../funders/tempo.js'
-export type {
+  Authorize,
   FundingCompleteEvent,
   MachineFetch,
   MachineFetchRequestInit as RequestInit,
+  PaymentAuthorization as Authorization,
+  PaymentCompleteEvent,
   PaymentEvent,
   PaymentFailedEvent,
   PaymentObservers as Observers,
+  PaymentReceipt as Receipt,
 } from '../interfaces/payment.js'
 
-/**
- * Creates a paid Fetch function from Mppx methods plus machine-fetch funders and policy. Mppx pays
- * both MPP and x402 challenges: add the `evm` method for x402 offers on EVM chains. Tempo payments
- * in pathUSD or USDC swap from the other atomically when the wallet lacks the requested token; see
- * `autoSwap`.
- *
- * @example
- * ```ts
- * import { MachineFetch } from 'machine-fetch'
- * import { evm, tempo } from 'mppx/client'
- *
- * const fetchPaid = MachineFetch.create({
- *   methods: [tempo({ account }), evm({ account })],
- *   maxPayment: { amount: '0.25', currency: 'USD' },
- * })
- * const response = await fetchPaid('https://api.example.com/data')
- * ```
- */
-export const create: <
-  const methods extends Mppx.Methods,
-  const transport extends Transport.AnyTransport = Transport.Transport,
->(
-  options: create.Options<methods, transport>,
-) => MachineFetch = mppxFetch
-
-export declare namespace create {
-  /** Options for {@link create}: Mppx's own options, minus `onChallenge` and `polyfill`, plus machine-fetch's. */
-  type Options<
-    methods extends Mppx.Methods = Mppx.Methods,
-    transport extends Transport.AnyTransport = Transport.Transport,
-  > = MppxFetchOptions<methods, transport>
-  /** Errors {@link create} can throw while validating options. */
-  type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType
-}
+/** Options for {@link from}: funders, policy, payer, and lifecycle callbacks. */
+export type Options<context = never> = MachineFetchFromOptions<context>
 
 /**
- * Creates a paid Fetch function from any protocol client, such as an existing Mppx client
+ * Creates a paid Fetch function from any protocol client, such as an existing mppx client
  * (`MppxFetch.client`) or a custom one.
  *
  * @example
@@ -72,15 +42,28 @@ export declare namespace create {
  */
 export const from: <context = never>(
   client: PaymentClient<context>,
-  options?: from.Options<context>,
+  options?: Options<context>,
 ) => MachineFetch = machineFetchFrom
 
+/** Types attached to {@link from}. */
 export declare namespace from {
-  /** Options for {@link from}: funders, policy, payer, and lifecycle callbacks. */
-  type Options<context = never> = Omit<MachineFetchOptions<context>, 'client'>
   /** Errors {@link from} can throw while validating options. */
   type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType
 }
+
+/**
+ * Decodes the protocol receipt of a paid response: an MPP `Payment-Receipt` or x402
+ * `PAYMENT-RESPONSE` header that reports success. Returns undefined for a response without one or
+ * with a malformed one. The receipt is server data: evidence, not proof of settlement.
+ *
+ * @example
+ * ```ts
+ * const response = await fetchPaid(url)
+ * const receipt = MachineFetch.receipt(response)
+ * if (receipt?.transactionHash) console.log(receipt.transactionHash)
+ * ```
+ */
+export const receipt: (response: Response) => PaymentReceipt | undefined = readReceipt
 
 /**
  * Errors a paid request can reject with: any machine-fetch error, or an upstream error from Fetch,

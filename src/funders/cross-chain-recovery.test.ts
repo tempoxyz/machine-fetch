@@ -15,7 +15,7 @@ import type {
   CrossChainRoute,
 } from '../interfaces/cross-chain.js'
 import type { FundContext } from '../interfaces/funder.js'
-import { crossChainFunder } from './cross-chain.js'
+import { crossChainFunder, OperationMismatchError } from './cross-chain.js'
 
 const signal = new AbortController().signal
 
@@ -80,7 +80,7 @@ function quote(request: CrossChainRequest): BoundedCrossChainQuote {
     amountOut: request.amountOut,
     minAmountOut: request.amountOut,
     reference: 'quote-id',
-    expiresAt: request.deadline,
+    expiresAt: request.deadlineAt,
     fees: [gasFee(3n)],
   }
 }
@@ -99,7 +99,7 @@ function memoryStore() {
   const entries = new Map<string, CrossChainOperation>()
   const store: CrossChainOperationStore = {
     get: (id) => entries.get(id),
-    list: () => [...entries.values()],
+    list: () => ({ operations: [...entries.values()], errors: [] }),
     claim: (operation) => {
       if (entries.has(operation.id)) return false
       entries.set(operation.id, structuredClone(operation))
@@ -157,9 +157,9 @@ function setup(overrides: Partial<CrossChainRoute<BoundedCrossChainQuote>> = {})
 const slowPoll = 1_000
 
 /** The deadline a cross-chain funder applies when the policy leaves it unset. */
-const crossChainDeadlineSeconds = 300
+const crossChainDeadlineMs = 300_000
 
-/** Fake timers on a whole second, so a deadline in seconds is exactly that many seconds away. */
+/** Fake timers on a whole second, so deadlines fall on exact instants. */
 function fakeClock(): void {
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-10-08T00:00:00Z'))
@@ -173,11 +173,11 @@ function fakeClock(): void {
 async function rejectsAtDeadline(
   work: () => unknown,
   expected: unknown,
-  seconds = crossChainDeadlineSeconds,
+  deadlineMs = crossChainDeadlineMs,
 ): Promise<void> {
   const settled = vi.fn()
   const result = rejectionOf(work()).finally(settled)
-  await vi.advanceTimersByTimeAsync(seconds * 1000 - slowPoll - 1)
+  await vi.advanceTimersByTimeAsync(deadlineMs - slowPoll - 1)
   expect(settled).not.toHaveBeenCalled()
   await vi.advanceTimersByTimeAsync(slowPoll + 1)
   const error = await result
@@ -443,7 +443,7 @@ describe('resumable funding', () => {
       claim: async (operation) => {
         const result = await claim(operation)
         vi.useFakeTimers()
-        vi.setSystemTime(new Date(operation.quote.expiresAt * 1000 + 1))
+        vi.setSystemTime(new Date(operation.quote.expiresAt + 1))
         return result
       },
     }
@@ -475,7 +475,7 @@ describe('resumable funding', () => {
 
   const expire = (operation: CrossChainOperation) => {
     vi.useFakeTimers()
-    vi.setSystemTime(new Date(operation.quote.expiresAt * 1000 + 1))
+    vi.setSystemTime(new Date(operation.quote.expiresAt + 1))
   }
 
   test('releases a claim whose quote expired before submission so it can be retried', async () => {
@@ -761,7 +761,7 @@ describe('resumable funding', () => {
     const failure = rejectionOf(
       crossChainFunder(f.options).prepare(
         requirement,
-        context({ policy: resolvePolicy({ ...policy, deadlineSeconds: 1 }) }),
+        context({ policy: resolvePolicy({ ...policy, deadlineMs: 1_000 }) }),
       ),
     )
     await vi.advanceTimersByTimeAsync(1_000)
@@ -782,7 +782,7 @@ describe('resumable funding', () => {
     const failure = rejectionOf(
       crossChainFunder({ ...f.options, timeoutMs: 10_000 }).prepare(
         requirement,
-        context({ policy: resolvePolicy({ ...policy, deadlineSeconds: 1 }) }),
+        context({ policy: resolvePolicy({ ...policy, deadlineMs: 1_000 }) }),
       ),
     )
     await vi.advanceTimersByTimeAsync(1_000)
@@ -849,11 +849,12 @@ describe('explicit recovery', () => {
     const f = setup()
     await crossChainFunder(f.options).prepare(requirement, context())
     f.status.mockClear()
-    await rejectsExactly(
-      crossChainFunder({ ...f.options, ...endpoints }).recover('operation'),
-      new InvalidConfigurationError('Operation ID belongs to a different funding intent'),
-    )
-    expect(f.status).not.toHaveBeenCalled()
+    const error = await crossChainFunder({ ...f.options, ...endpoints })
+      .recover('operation')
+      .catch((failure: unknown) => failure)
+    expect(error).toBeInstanceOf(OperationMismatchError)
+    expect(error).toMatchObject({ operation: f.entries.get('operation') })
+    expect(f.status).toHaveBeenCalledOnce()
   })
 
   test('accepts endpoints configured with different address letter case', async () => {
@@ -883,7 +884,7 @@ describe('explicit recovery', () => {
     )
     const saved = f.entries.get('operation') as CrossChainOperation
     vi.useFakeTimers()
-    vi.setSystemTime(new Date((saved.quote.expiresAt + 1) * 1000))
+    vi.setSystemTime(new Date(saved.quote.expiresAt + 1_000))
     await expect(funder.recover('operation')).resolves.toStrictEqual(receipt())
     expect(release).not.toHaveBeenCalled()
     expect(f.entries.has('operation')).toBe(true)
@@ -899,10 +900,10 @@ describe('explicit recovery', () => {
     await rejectsAtDeadline(
       () =>
         crossChainFunder({ ...f.options, pollIntervalMs: slowPoll }).recover('operation', {
-          deadlineSeconds: 5,
+          deadlineMs: 5_000,
         }),
       undelivered('transfer-id'),
-      5,
+      5_000,
     )
     vi.useRealTimers()
     const cause = new Error('cancelled')
@@ -917,13 +918,16 @@ describe('explicit recovery', () => {
     expect(f.submit).toHaveBeenCalledOnce()
   })
 
-  test.each([0, 86_401, 1.5])('rejects an invalid recovery deadline of %s', async (deadline) => {
-    const f = setup()
-    await rejectsExactly(
-      crossChainFunder(f.options).recover('operation', { deadlineSeconds: deadline }),
-      new InvalidConfigurationError('deadlineSeconds must be an integer from 1 to 86400'),
-    )
-  })
+  test.each([0, 86_400_001, 1.5])(
+    'rejects an invalid recovery deadline of %s',
+    async (deadline) => {
+      const f = setup()
+      await rejectsExactly(
+        crossChainFunder(f.options).recover('operation', { deadlineMs: deadline }),
+        new InvalidConfigurationError('deadlineMs must be an integer from 1 to 86400000'),
+      )
+    },
+  )
 
   test('retains estimated spend separately from provider-reported actual spend', async () => {
     const f = setup()
@@ -933,7 +937,7 @@ describe('explicit recovery', () => {
       routes: [
         {
           name: f.route.name,
-          executionMode: 'provider-managed',
+          executionMode: 'providerManaged',
           quote,
           submit: () => {
             throw new Error('must not submit')
@@ -974,7 +978,7 @@ describe('a reference saved before broadcasting', () => {
         requirement,
         context({
           signal: process.signal,
-          policy: resolvePolicy({ ...policy, deadlineSeconds: 1 }),
+          policy: resolvePolicy({ ...policy, deadlineMs: 1_000 }),
         }),
       ),
     ).catch((error: unknown) => error)
@@ -1017,7 +1021,7 @@ describe('recovery failures', () => {
             : funder.prepare(requirement, context()),
         )
         // A failing read is retried until the cross-chain default deadline.
-        await vi.advanceTimersByTimeAsync(crossChainDeadlineSeconds * 1000)
+        await vi.advanceTimersByTimeAsync(crossChainDeadlineMs)
         await rejectsExactly(result, reconcile(cause, 'transfer-id'))
       }
       expect(f.submit).toHaveBeenCalledOnce()
@@ -1025,15 +1029,20 @@ describe('recovery failures', () => {
   )
 
   test.each([
-    { name: 'the default deadline', recovery: {}, options: {}, seconds: 300 },
-    { name: "the funder's deadline", recovery: {}, options: { deadlineSeconds: 45 }, seconds: 45 },
+    { name: 'the default deadline', recovery: {}, options: {}, deadlineMs: 300_000 },
+    {
+      name: "the funder's deadline",
+      recovery: {},
+      options: { deadlineMs: 45_000 },
+      deadlineMs: 45_000,
+    },
     {
       name: 'an explicit deadline',
-      recovery: { deadlineSeconds: 2 },
-      options: { deadlineSeconds: 45 },
-      seconds: 2,
+      recovery: { deadlineMs: 2_000 },
+      options: { deadlineMs: 45_000 },
+      deadlineMs: 2_000,
     },
-  ])('bounds hung storage reads with $name', async ({ recovery, options, seconds }) => {
+  ])('bounds hung storage reads with $name', async ({ recovery, options, deadlineMs }) => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-10-08T00:00:00Z'))
     const f = setup()
@@ -1041,7 +1050,7 @@ describe('recovery failures', () => {
     const funder = crossChainFunder({ ...f.options, ...options, operations: { ...f.store, get } })
     const settled = vi.fn()
     const failure = rejectionOf(funder.recover('operation', recovery)).finally(settled)
-    await vi.advanceTimersByTimeAsync(seconds * 1000 - 1)
+    await vi.advanceTimersByTimeAsync(deadlineMs - 1)
     expect(settled).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
     const error = await failure

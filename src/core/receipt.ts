@@ -1,4 +1,54 @@
 import type { AcquiredReceipt, AvailableReceipt } from '../interfaces/funder.js'
+import type { PaymentReceipt } from '../interfaces/payment.js'
+import { isRecord } from './validate.js'
+
+/** Longest receipt header decoded; a receipt is a small JSON object. */
+const maxReceiptHeaderLength = 8_192
+
+const transactionHashPattern = /^0x[\da-fA-F]{64}$/
+
+/**
+ * Decodes the protocol receipt a paid response carries: an MPP `Payment-Receipt` header (base64url
+ * JSON whose `status` is `success`) or an x402 `PAYMENT-RESPONSE` header (base64 JSON whose
+ * `success` is true). MPP wins when both are present. Plain decoding keeps the root entry free of
+ * protocol SDKs; a missing, oversized, malformed, or unsuccessful receipt yields undefined.
+ */
+export function readReceipt(response: Response): PaymentReceipt | undefined {
+  const mpp = decodeHeader(response.headers.get('Payment-Receipt'))
+  if (mpp) return mpp.status === 'success' ? receipt('mpp', mpp.reference, mpp) : undefined
+  const x402 = decodeHeader(response.headers.get('PAYMENT-RESPONSE'))
+  if (x402?.success === true) return receipt('x402', x402.transaction, x402)
+  return undefined
+}
+
+function receipt(
+  protocol: PaymentReceipt['protocol'],
+  reference: unknown,
+  raw: Readonly<Record<string, unknown>>,
+): PaymentReceipt {
+  const known = typeof reference === 'string' && reference !== '' ? reference : undefined
+  return Object.freeze({
+    protocol,
+    ...(known === undefined ? {} : { reference: known }),
+    ...(known !== undefined && transactionHashPattern.test(known)
+      ? { transactionHash: known as `0x${string}` }
+      : {}),
+    raw: Object.freeze(raw),
+  })
+}
+
+/** Base64 or base64url JSON object, or undefined. */
+function decodeHeader(value: string | null): Readonly<Record<string, unknown>> | undefined {
+  if (value === null || value.length > maxReceiptHeaderLength) return undefined
+  try {
+    const binary = atob(value.trim().replaceAll('-', '+').replaceAll('_', '/'))
+    const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0))
+    const decoded: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+    return isRecord(decoded) ? decoded : undefined
+  } catch {
+    return undefined
+  }
+}
 
 /** Receipt for a payment asset that was already held. */
 export function availableReceipt(network: string, asset: string, amount: bigint): AvailableReceipt {

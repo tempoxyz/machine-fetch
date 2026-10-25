@@ -1,5 +1,8 @@
 import { failureCause, settleConcurrent } from '../core/concurrent.js'
 import {
+  BaseError,
+  docsPath,
+  type ErrorOptions,
   FundingError,
   FundingLimitError,
   InvalidConfigurationError,
@@ -8,12 +11,13 @@ import {
 import { immutableSnapshot } from '../core/immutable.js'
 import {
   addSlippage,
-  assertDeadlineSeconds,
+  assertDeadlineMs,
+  assertRenamed,
   resolvePolicy,
   withDefaultDeadline,
 } from '../core/policy.js'
 import { acquiredReceipt, availableReceipt } from '../core/receipt.js'
-import { neverAborted, nowSeconds, sleep, untilDeadline, withTimeout } from '../core/time.js'
+import { neverAborted, sleep, untilDeadline, withTimeout } from '../core/time.js'
 import {
   assertQuoteOptions,
   assetKey,
@@ -22,6 +26,7 @@ import {
   isPayer,
   isPositive,
   isRecord,
+  isText,
   isTokenDecimals,
 } from '../core/validate.js'
 import type {
@@ -30,27 +35,32 @@ import type {
   CrossChainFunder,
   CrossChainFunderOptions,
   CrossChainOperation,
+  CrossChainOperationMetadata,
   CrossChainQuote,
   CrossChainRequest,
   CrossChainRoute,
+  CrossChainStatus,
   DeliveredReader,
   EvmTokenAccount,
 } from '../interfaces/cross-chain.js'
-import type { AcquiredReceipt, PaymentPreparation } from '../interfaces/funder.js'
+import type { AcquiredReceipt, FundingQuote, PaymentPreparation } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
 import type { AssetAmount, ResolvedPaymentPolicy } from '../interfaces/policy.js'
+import { checkMetadata } from '../stores/serialization.js'
 import { recoveryError, type Settlement, settleOperation } from './operation.js'
 
 const defaultConcurrency = 4
 const defaultTimeoutMs = 10_000
 const defaultPollIntervalMs = 1_000
 /** Bridges routinely take tens of seconds to deliver, well past the 30-second policy default. */
-const defaultDeadlineSeconds = 300
+const defaultDeadlineMs = 300_000
 
 /** Validated, frozen configuration shared by every operation of one funder. */
 type Settings = Readonly<{
-  from: EvmTokenAccount
+  /** Source accounts, in priority order. */
+  sources: readonly EvmTokenAccount[]
   to: EvmTokenAccount
+  metadata: CrossChainFunderOptions['metadata']
   routes: readonly CrossChainRoute[]
   store: CrossChainFunderOptions['operations']
   balance(account: EvmTokenAccount): bigint | Promise<bigint>
@@ -58,7 +68,7 @@ type Settings = Readonly<{
   concurrency: number
   timeoutMs: number
   pollIntervalMs: number
-  deadlineSeconds: number
+  deadlineMs: number
 }>
 
 /** One funding operation after its identity and policy are fixed. */
@@ -67,9 +77,13 @@ type Attempt = Readonly<{
   requirementKey: string
   operationId: string
   policy: ResolvedPaymentPolicy
+  /** Unix milliseconds by which funding must finish. */
   deadline: number
   signal: AbortSignal
   deferral: Deferral
+  /** Sources eligible under the policy, in priority order. */
+  sources: readonly EvmTokenAccount[]
+  metadata: CrossChainOperationMetadata | undefined
 }>
 
 /**
@@ -94,7 +108,48 @@ type Confirmation = Readonly<{
   acceptDelivery: boolean
 }>
 
-type Candidate = Readonly<{ quote: CrossChainQuote; route: CrossChainRoute }>
+/** A validated quote, with the request, from one source, that it answers. */
+type Candidate = Readonly<{
+  quote: CrossChainQuote
+  route: CrossChainRoute
+  request: CrossChainRequest
+}>
+
+/**
+ * An operation ID was reused for a different payment, or a different funder configuration: the
+ * operation saved under it funds other terms. Nothing was quoted or submitted for this call.
+ * `operation` is the saved operation and `status` its route's report, when it could be read.
+ *
+ * Recipe: reconcile the saved operation with `recover(error.operation.id)` (its funds may have
+ * moved), then retry this payment under a new operation ID. Never reuse an ID for other terms.
+ */
+export class OperationMismatchError extends BaseError {
+  /** The error's literal name, for narrowing without `instanceof`. */
+  override readonly name = 'CrossChainFunder.OperationMismatchError' as const
+  /** The operation saved under the reused ID. */
+  readonly operation: CrossChainOperation
+  /** What the saved operation's route reports, when it could be read. */
+  readonly status: CrossChainStatus | undefined
+
+  constructor(
+    operation: CrossChainOperation,
+    status: CrossChainStatus | undefined,
+    options: ErrorOptions = {},
+  ) {
+    super(`Operation ID ${operation.id} belongs to a different funding intent`, {
+      ...options,
+      docsPath: docsPath('CrossChainFunder.OperationMismatchError'),
+      hint: 'Reconcile `error.operation.id` with `recover`, then retry under a new operation ID.',
+    })
+    this.operation = operation
+    this.status = status
+  }
+}
+
+/** {@link OperationMismatchError} narrowed by `name`. */
+export type OperationMismatchErrorType = OperationMismatchError & {
+  name: 'CrossChainFunder.OperationMismatchError'
+}
 
 /**
  * Creates a funder that obtains an exact payment shortfall through trusted cross-chain routes.
@@ -102,24 +157,26 @@ type Candidate = Readonly<{ quote: CrossChainQuote; route: CrossChainRoute }>
  */
 export function crossChainFunder(options: CrossChainFunderOptions): CrossChainFunder {
   const settings = settingsOf(options)
-  const { from, to } = settings
+  const { to } = settings
 
   const fund = async (
     requirement: PaymentRequirement,
     policy: ResolvedPaymentPolicy,
     operationId: string,
     outerSignal: AbortSignal,
+    metadata: CrossChainOperationMetadata | undefined,
   ): Promise<PaymentPreparation> => {
     outerSignal.throwIfAborted()
     if (!matchesDestination(requirement, to))
       throw new InvalidConfigurationError(
         'Cross-chain destination does not match the selected payment',
       )
-    if (policy.sameCurrencyOnly && from.currency.toUpperCase() !== to.currency.toUpperCase())
+    const sources = eligibleSources(settings, policy)
+    if (sources.length === 0)
       throw new NoRouteError('Cross-chain source and destination currencies do not match')
     assertOperationId(operationId)
     const requirementKey = requirementKeyOf(requirement)
-    const deadline = nowSeconds() + policy.deadlineSeconds
+    const deadline = Date.now() + policy.deadlineMs
     // Once funding work starts, another worker sharing this ID may claim and submit it at any time,
     // so expiry and cancellation always require reconciliation.
     return beforeDeadline(deadline, operationId, outerSignal, async (signal, deferral) => {
@@ -141,6 +198,8 @@ export function crossChainFunder(options: CrossChainFunderOptions): CrossChainFu
         deadline,
         signal,
         deferral,
+        sources,
+        metadata,
       })
     })
   }
@@ -148,13 +207,14 @@ export function crossChainFunder(options: CrossChainFunderOptions): CrossChainFu
   return Object.freeze({
     name: 'cross-chain',
     enforcesFundingSpend: true,
-    defaultDeadlineSeconds: settings.deadlineSeconds,
+    defaultDeadlineMs: settings.deadlineMs,
     async recover(operationId, recovery = {}) {
       assertOperationId(operationId)
-      const { deadlineSeconds } = resolvePolicy({
-        deadlineSeconds: recovery.deadlineSeconds ?? settings.deadlineSeconds,
+      assertRenamed(recovery, { deadlineSeconds: 'deadlineMs' })
+      const { deadlineMs } = resolvePolicy({
+        deadlineMs: recovery.deadlineMs ?? settings.deadlineMs,
       })
-      const deadline = nowSeconds() + deadlineSeconds
+      const deadline = Date.now() + deadlineMs
       return beforeDeadline(deadline, operationId, recovery.signal, async (signal) => {
         const operation = await lookup(settings, operationId, signal)
         if (!operation) throw new FundingError('Unknown funding operation')
@@ -179,8 +239,8 @@ export function crossChainFunder(options: CrossChainFunderOptions): CrossChainFu
       // Replenishment is not a payment, so a payment ceiling here would be silently meaningless.
       if (Object.hasOwn(topUp, 'maxPayment'))
         throw new InvalidConfigurationError('ensureBalance cannot include maxPayment')
-      const policy = withDefaultDeadline(resolvePolicy(topUp), settings.deadlineSeconds)
-      const signal = topUp.signal ?? neverAborted
+      const policy = withDefaultDeadline(resolvePolicy(topUp), settings.deadlineMs)
+      const signal = topUp.signal ?? neverAborted()
       signal.throwIfAborted()
       // An existing operation must be reconciled even if an unrelated deposit raised the balance.
       const existing = await settings.store.get(operationId)
@@ -197,6 +257,7 @@ export function crossChainFunder(options: CrossChainFunderOptions): CrossChainFu
         policy,
         operationId,
         signal,
+        metadataOf(topUp.metadata),
       )
       return prepared.funding
     },
@@ -218,8 +279,48 @@ export function crossChainFunder(options: CrossChainFunderOptions): CrossChainFu
       if (!isPayer(context.payer, to.owner))
         throw new InvalidConfigurationError('Cross-chain destination account is not the payer')
       // Core applies the funder's default deadline too; a direct call with resolved policy gets it here.
-      const policy = withDefaultDeadline(context.policy, settings.deadlineSeconds)
-      return fund(requirement, policy, context.operationId, context.signal)
+      const policy = withDefaultDeadline(context.policy, settings.deadlineMs)
+      const { metadata } = settings
+      return fund(
+        requirement,
+        policy,
+        context.operationId,
+        context.signal,
+        metadataOf(
+          typeof metadata === 'function'
+            ? metadata({ operationId: context.operationId, requirement })
+            : metadata,
+        ),
+      )
+    },
+    async quote(requirement, context) {
+      if (!matchesDestination(requirement, to)) return []
+      if (!isPayer(context.payer, to.owner))
+        throw new InvalidConfigurationError('Cross-chain destination account is not the payer')
+      const policy = withDefaultDeadline(context.policy, settings.deadlineMs)
+      const sources = eligibleSources(settings, policy)
+      const { signal } = context
+      signal.throwIfAborted()
+      if (sources.length === 0) return []
+      const balance = await readBalance(settings.balance, to)
+      if (balance >= requirement.amount)
+        return [Object.freeze({ route: 'cross-chain', maxDebit: Object.freeze([]) })]
+      const deadline = Date.now() + policy.deadlineMs
+      // Routes may key provider state by the ID, so each quote gets a fresh one no operation uses.
+      const operationId = `quote:${globalThis.crypto.randomUUID()}`
+      const requests = sources.map((from) =>
+        Object.freeze({
+          amountOut: requirement.amount - balance,
+          deadlineAt: deadline,
+          from,
+          maxSlippageBps: policy.maxSlippageBps,
+          operationId,
+          signal,
+          to,
+        }),
+      )
+      const { ranked } = await rankedQuotes(settings, requests, policy.maxFundingSpend, false)
+      return ranked.map(fundingQuoteOf)
     },
   })
 }
@@ -246,8 +347,9 @@ async function reconcile(
   bounds: Omit<Confirmation, 'operation' | 'settlement'>,
 ): Promise<AcquiredReceipt> {
   const { signal } = bounds
-  assertOperation(operation, requirementKey, settings)
   const route = settings.routes.find((route) => route.name === operation.route)
+  if (!matchesIntent(operation, requirementKey, settings))
+    throw new OperationMismatchError(operation, await statusOf(route, operation, signal))
   if (!route) throw recoveryError(operation.id, operation.reference)
   const settlement = await settleOperation({
     operation,
@@ -257,34 +359,102 @@ async function reconcile(
     submit: false,
     pollIntervalMs: settings.pollIntervalMs,
   })
-  return confirm(settings, { ...bounds, operation, settlement })
+  const receipt = await confirm(settings, { ...bounds, operation, settlement })
+  await markComplete(settings, operation.id)
+  return receipt
+}
+
+/** What a saved operation's route reports, or undefined when it cannot be read now. */
+async function statusOf(
+  route: CrossChainRoute | undefined,
+  operation: CrossChainOperation,
+  signal: AbortSignal,
+): Promise<CrossChainStatus | undefined> {
+  try {
+    const status: unknown = await route?.status(operation, { signal })
+    return isRecord(status) ? immutableSnapshot(status as CrossChainStatus) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Records a confirmed operation as settled so the store can prune it, including one recovered
+ * without a submission reference. The funds are already confirmed, so a store that fails to
+ * record it loses nothing: the operation stays listed for `recover`, which confirms it again.
+ */
+async function markComplete(settings: Settings, operationId: string): Promise<void> {
+  if (!settings.store.complete) return
+  try {
+    await settings.store.complete(operationId)
+  } catch {
+    // Kept for reconciliation, as above.
+  }
+}
+
+/** Validated metadata to save, or an InvalidConfigurationError before anything is quoted. */
+function metadataOf(metadata: unknown): CrossChainOperationMetadata | undefined {
+  if (metadata === undefined) return undefined
+  try {
+    checkMetadata(metadata)
+  } catch (cause) {
+    throw new InvalidConfigurationError('Cross-chain operation metadata is invalid', { cause })
+  }
+  return immutableSnapshot(metadata)
+}
+
+/** Sources the policy allows, in priority order: same-currency ones only when it requires that. */
+function eligibleSources(
+  settings: Settings,
+  policy: Pick<ResolvedPaymentPolicy, 'sameCurrencyOnly'>,
+): readonly EvmTokenAccount[] {
+  const currency = settings.to.currency.toUpperCase()
+  return policy.sameCurrencyOnly
+    ? settings.sources.filter((source) => source.currency.toUpperCase() === currency)
+    : settings.sources
+}
+
+/** A ranked candidate as a read-only funding quote. */
+function fundingQuoteOf({ quote, request, route }: Candidate): FundingQuote {
+  const fees = ((quote as Partial<BoundedCrossChainQuote>).fees ?? []).map(
+    ({ network, asset, amount }) => Object.freeze({ network, asset, amount }),
+  )
+  return Object.freeze({
+    route: route.name,
+    maxDebit: Object.freeze(debitsOf(quote, request)),
+    fees: Object.freeze(fees),
+    expiresAt: Math.min(quote.expiresAt as number, request.deadlineAt),
+  })
 }
 
 /** Quotes every route for the destination shortfall, then claims and settles the cheapest. */
 async function acquire(settings: Settings, attempt: Attempt): Promise<PaymentPreparation> {
-  const { from, to } = settings
+  const { to } = settings
   const { requirement, operationId, policy, signal, deferral } = attempt
   const balance = await readBalance(settings.balance, to)
   if (balance >= requirement.amount)
     return Object.freeze({ funding: availableReceipt(to.network, to.asset, requirement.amount) })
-  const request: CrossChainRequest = Object.freeze({
-    amountOut: requirement.amount - balance,
-    deadline: attempt.deadline,
-    from,
-    maxSlippageBps: policy.maxSlippageBps,
-    operationId,
-    signal,
-    to,
-  })
-  const selected = await selectQuote(settings, request, policy.maxFundingSpend)
+  const requests: readonly CrossChainRequest[] = attempt.sources.map((from) =>
+    Object.freeze({
+      amountOut: requirement.amount - balance,
+      deadlineAt: attempt.deadline,
+      from,
+      maxSlippageBps: policy.maxSlippageBps,
+      operationId,
+      signal,
+      to,
+    }),
+  )
+  const selected = await selectQuote(settings, requests, policy.maxFundingSpend)
   signal.throwIfAborted()
-  const { signal: _signal, ...savedRequest } = request
+  const { signal: _signal, ...savedRequest } = selected.request
   const operation: CrossChainOperation = immutableSnapshot({
     id: operationId,
     route: selected.route.name,
     requirementKey: attempt.requirementKey,
     request: savedRequest,
     quote: selected.quote,
+    ...(attempt.metadata === undefined ? {} : { metadata: attempt.metadata }),
   })
   let claimed: boolean
   // From here until submission or release, cancellation must not abandon a claim that may land.
@@ -306,16 +476,16 @@ async function acquire(settings: Settings, attempt: Attempt): Promise<PaymentPre
     cancel: deferral.cancel,
     onSubmit: deferral.resume,
   })
-  return Object.freeze({
-    funding: await confirm(settings, {
-      operation,
-      settlement,
-      requiredBalance: requirement.amount,
-      deadline: attempt.deadline,
-      signal,
-      acceptDelivery: false,
-    }),
+  const funding = await confirm(settings, {
+    operation,
+    settlement,
+    requiredBalance: requirement.amount,
+    deadline: attempt.deadline,
+    signal,
+    acceptDelivery: false,
   })
+  await markComplete(settings, operation.id)
+  return Object.freeze({ funding })
 }
 
 /**
@@ -328,8 +498,9 @@ async function acquire(settings: Settings, attempt: Attempt): Promise<PaymentPre
  * delivered balance. Payment funding still needs the balance itself.
  */
 async function confirm(settings: Settings, confirmation: Confirmation): Promise<AcquiredReceipt> {
-  const { from, to } = settings
+  const { to } = settings
   const { operation, settlement, requiredBalance, deadline, signal } = confirmation
+  const { from } = operation.request
   const { reference, destinationTxs } = settlement
   const read = (what: string, work: () => unknown) =>
     readAmount(what, work, operation.id, reference)
@@ -413,38 +584,67 @@ async function deliveredBy(
   return { amount: total }
 }
 
+/** The cheapest eligible candidate across every source and route, or a NoRouteError. */
 async function selectQuote(
   settings: Settings,
-  request: CrossChainRequest,
+  requests: readonly CrossChainRequest[],
   limits: readonly AssetAmount[] | undefined,
 ): Promise<Candidate> {
-  const { results, failures } = await settleConcurrent(
-    settings.routes,
-    settings.concurrency,
-    async (route): Promise<Candidate | undefined> => {
-      const quote: unknown = immutableSnapshot(await quoteRoute(route, request, settings.timeoutMs))
-      if (!validQuote(quote, request) || !validGuarantees(quote, request, route, limits))
-        return undefined
-      // A quote over a ceiling is reported, so the caller can learn what raising it would allow.
-      const refusal =
-        limits && fundingLimitRefusal(quote as BoundedCrossChainQuote, request, limits)
-      if (refusal) throw refusal
-      return { quote, route }
-    },
-  )
-  // Quotes may expire while slower routes finish. The first configured route wins ties.
-  const selected = results
-    .filter(({ quote }) => validQuote(quote, request))
-    .map((candidate) => ({ candidate, cost: sourceCost(candidate.quote, request) }))
-    .reduce<{ candidate: Candidate; cost: bigint } | undefined>(
-      (best, next) => (!best || next.cost < best.cost ? next : best),
-      undefined,
-    )?.candidate
+  const { ranked, failures } = await rankedQuotes(settings, requests, limits, true)
+  const [selected] = ranked
   if (!selected)
     throw new NoRouteError('No trusted cross-chain route can fund the payment', {
       cause: failureCause(failures, 'Cross-chain quote failures'),
     })
   return selected
+}
+
+/**
+ * Quotes every route from every source and ranks the valid, eligible quotes, cheapest first. With
+ * `refuse`, a quote over a `maxFundingSpend` ceiling becomes a failure that reports it; without,
+ * it is kept for the caller to weigh. Sources rank by currency group, in the order each currency
+ * first appears, then by source cost scaled to the largest source decimals; ties keep source
+ * order, then route order.
+ */
+async function rankedQuotes(
+  settings: Settings,
+  requests: readonly CrossChainRequest[],
+  limits: readonly AssetAmount[] | undefined,
+  refuse: boolean,
+): Promise<Readonly<{ ranked: readonly Candidate[]; failures: unknown[] }>> {
+  const pairs = requests.flatMap((request) => settings.routes.map((route) => ({ request, route })))
+  const { results, failures } = await settleConcurrent(
+    pairs,
+    settings.concurrency,
+    async ({ request, route }): Promise<Candidate | undefined> => {
+      const quote: unknown = immutableSnapshot(await quoteRoute(route, request, settings.timeoutMs))
+      if (!validQuote(quote, request) || !validGuarantees(quote, request, route, limits))
+        return undefined
+      // A quote over a ceiling is reported, so the caller can learn what raising it would allow.
+      const refusal =
+        refuse && limits && fundingLimitRefusal(quote as BoundedCrossChainQuote, request, limits)
+      if (refusal) throw refusal
+      return { quote, route, request }
+    },
+  )
+  const currencies = requests.map(({ from }) => from.currency.toUpperCase())
+  // Stryker disable next-line ArrayDeclaration: requests is never empty, so the seed never decides
+  const decimals = Math.max(...requests.map(({ from }) => from.decimals))
+  const rank = (candidate: Candidate) => {
+    const { from } = candidate.request
+    return {
+      group: currencies.indexOf(from.currency.toUpperCase()),
+      cost:
+        sourceCost(candidate.quote, candidate.request) * 10n ** BigInt(decimals - from.decimals),
+    }
+  }
+  // Quotes may expire while slower routes finish. Sorting is stable, so earlier pairs win ties.
+  const ranked = results
+    .filter(({ quote, request }) => validQuote(quote, request))
+    .map((candidate) => ({ candidate, ...rank(candidate) }))
+    .sort((a, b) => a.group - b.group || (a.cost < b.cost ? -1 : a.cost > b.cost ? 1 : 0))
+    .map(({ candidate }) => candidate)
+  return { ranked, failures }
 }
 
 /**
@@ -469,7 +669,7 @@ function validQuote(quote: unknown, request: CrossChainRequest): quote is CrossC
     quote.amountIn > 0n &&
     isText(quote.reference) &&
     Number.isSafeInteger(quote.expiresAt) &&
-    Math.min(quote.expiresAt as number, request.deadline) > nowSeconds()
+    Math.min(quote.expiresAt as number, request.deadlineAt) > Date.now()
   )
 }
 
@@ -479,7 +679,7 @@ function quoteRoute(
   timeoutMs: number,
 ): Promise<CrossChainQuote> {
   return withTimeout(async (signal) => route.quote(Object.freeze({ ...request, signal })), {
-    milliseconds: Math.min(timeoutMs, untilDeadline(request.deadline)),
+    milliseconds: Math.min(timeoutMs, untilDeadline(request.deadlineAt)),
     signal: request.signal,
     timeoutError: () => new FundingError(`Cross-chain route ${route.name} quote timed out`),
   })
@@ -496,7 +696,7 @@ async function beforeDeadline<result>(
   outer: AbortSignal | undefined,
   run: (signal: AbortSignal, deferral: Deferral) => Promise<result>,
 ): Promise<result> {
-  const cancel = outer ?? neverAborted
+  const cancel = outer ?? neverAborted()
   const deferred = new AbortController()
   let held = false
   const forward = () => {
@@ -564,8 +764,8 @@ function settingsOf(options: CrossChainFunderOptions): Settings {
     throw new InvalidConfigurationError('A durable operation store is required')
   if (options.pollIntervalMs !== undefined && !isPositive(options.pollIntervalMs))
     throw new InvalidConfigurationError('pollIntervalMs must be positive')
-  if (options.deadlineSeconds !== undefined)
-    assertDeadlineSeconds(options.deadlineSeconds, 'deadlineSeconds')
+  assertRenamed(options, { deadlineSeconds: 'deadlineMs' })
+  if (options.deadlineMs !== undefined) assertDeadlineMs(options.deadlineMs, 'deadlineMs')
   if (!Array.isArray(routes) || routes.length === 0)
     throw new InvalidConfigurationError('At least one trusted cross-chain route is required')
   assertQuoteOptions(options)
@@ -583,6 +783,7 @@ function settingsOf(options: CrossChainFunderOptions): Settings {
       throw new InvalidConfigurationError(
         `Cross-chain route ${route.name} must implement quote, submit, and status`,
       )
+    assertExecutionMode(route)
     names.add(route.name)
   }
   const reader = routes.find(
@@ -599,8 +800,17 @@ function settingsOf(options: CrossChainFunderOptions): Settings {
       typeof route.delivered === 'function',
   )
   const delivered = options.delivered ?? deliveryReader?.delivered.bind(deliveryReader)
+  const from = options.from
+  const sources = (Array.isArray(from) ? from : [from]).map(accountSnapshot)
+  if (sources.length === 0)
+    throw new InvalidConfigurationError('At least one cross-chain source account is required')
+  const keys = sources.map((source) => `${assetKey(source)}:${source.owner.toLowerCase()}`)
+  if (new Set(keys).size !== keys.length)
+    throw new InvalidConfigurationError('Cross-chain source accounts must be distinct')
+  const { metadata } = options
   return Object.freeze({
-    from: accountSnapshot(options.from),
+    sources: Object.freeze(sources),
+    metadata: typeof metadata === 'function' ? metadata : metadataOf(metadata),
     to: accountSnapshot(options.to),
     routes: Object.freeze(routes.map(routeSnapshot)),
     store,
@@ -609,7 +819,7 @@ function settingsOf(options: CrossChainFunderOptions): Settings {
     concurrency: options.concurrency ?? defaultConcurrency,
     timeoutMs: options.timeoutMs ?? defaultTimeoutMs,
     pollIntervalMs: options.pollIntervalMs ?? defaultPollIntervalMs,
-    deadlineSeconds: options.deadlineSeconds ?? defaultDeadlineSeconds,
+    deadlineMs: options.deadlineMs ?? defaultDeadlineMs,
   })
 }
 
@@ -627,6 +837,23 @@ function accountSnapshot(account: EvmTokenAccount): EvmTokenAccount {
   return Object.freeze({ ...account })
 }
 
+/**
+ * Rejects an execution mode other than `'bounded'` and `'providerManaged'`. The removed
+ * `'provider-managed'` spelling would otherwise read as bounded and treat an estimate as a hard
+ * spending bound.
+ */
+function assertExecutionMode(route: Readonly<Record<string, unknown>>): void {
+  const mode = route.executionMode
+  if (mode === 'provider-managed')
+    throw new InvalidConfigurationError(
+      `Cross-chain route ${String(route.name)} executionMode 'provider-managed' was renamed 'providerManaged'`,
+    )
+  if (mode !== undefined && mode !== 'bounded' && mode !== 'providerManaged')
+    throw new InvalidConfigurationError(
+      `Cross-chain route ${String(route.name)} executionMode must be bounded or providerManaged`,
+    )
+}
+
 function routeSnapshot(route: CrossChainRoute): CrossChainRoute {
   return Object.freeze({
     ...route,
@@ -636,20 +863,20 @@ function routeSnapshot(route: CrossChainRoute): CrossChainRoute {
   })
 }
 
-function assertOperation(
+/** Whether a saved operation funds these payment terms between this funder's accounts. */
+function matchesIntent(
   operation: CrossChainOperation,
   requirementKey: string,
-  { from, to }: Settings,
-): void {
+  { sources, to }: Settings,
+): boolean {
   const sameAccount = (account: EvmTokenAccount, expected: EvmTokenAccount) =>
     assetKey(account) === assetKey(expected) &&
     account.owner.toLowerCase() === expected.owner.toLowerCase()
-  if (
-    operation.requirementKey !== requirementKey ||
-    !sameAccount(operation.request.from, from) ||
-    !sameAccount(operation.request.to, to)
+  return (
+    operation.requirementKey === requirementKey &&
+    sources.some((source) => sameAccount(operation.request.from, source)) &&
+    sameAccount(operation.request.to, to)
   )
-    throw new InvalidConfigurationError('Operation ID belongs to a different funding intent')
 }
 
 function validGuarantees(
@@ -667,7 +894,7 @@ function validGuarantees(
   )
     return false
   // Estimates are saved like bounded quotes, so optional bounds must still be well-formed.
-  if (route.executionMode === 'provider-managed')
+  if (route.executionMode === 'providerManaged')
     return (
       limits === undefined &&
       (fees === undefined || validFees(fees)) &&
@@ -720,16 +947,8 @@ function fundingLimitRefusal(
   request: CrossChainRequest,
   limits: readonly AssetAmount[],
 ): FundingLimitError | undefined {
-  const totals = new Map<string, AssetAmount>()
-  for (const debit of [
-    { network: request.from.network, asset: request.from.asset, amount: quote.maxAmountIn },
-    ...quote.fees.filter((fee) => !fee.includedInAmountIn),
-  ]) {
+  for (const debit of debitsOf(quote, request)) {
     const key = assetKey(debit)
-    const total = totals.get(key)
-    totals.set(key, { ...debit, amount: (total?.amount ?? 0n) + debit.amount })
-  }
-  for (const [key, debit] of totals) {
     const limit = limits.find((entry) => assetKey(entry) === key)?.amount ?? 0n
     if (debit.amount > limit)
       return new FundingLimitError({
@@ -740,6 +959,32 @@ function fundingLimitRefusal(
       })
   }
   return undefined
+}
+
+/**
+ * The most a quote debits of each asset, the source first: its maximum input, or its input for an
+ * estimate without one, plus every fee outside the input.
+ */
+function debitsOf(quote: CrossChainQuote, request: CrossChainRequest): AssetAmount[] {
+  const { maxAmountIn, fees } = quote as Partial<BoundedCrossChainQuote>
+  const totals = new Map<string, AssetAmount>()
+  for (const debit of [
+    {
+      network: request.from.network,
+      asset: request.from.asset,
+      amount: maxAmountIn ?? quote.amountIn,
+    },
+    ...(fees ?? []).filter((fee) => !fee.includedInAmountIn),
+  ]) {
+    const key = assetKey(debit)
+    const total = totals.get(key)
+    totals.set(key, {
+      network: debit.network,
+      asset: debit.asset,
+      amount: (total?.amount ?? 0n) + debit.amount,
+    })
+  }
+  return [...totals.values()]
 }
 
 function validFees(fees: unknown): fees is readonly CrossChainFee[] {
@@ -763,8 +1008,4 @@ async function readBalance(read: Settings['balance'], account: EvmTokenAccount):
   if (typeof balance !== 'bigint' || balance < 0n)
     throw new FundingError('Destination balance must be a non-negative bigint')
   return balance
-}
-
-function isText(value: unknown): value is string {
-  return typeof value === 'string' && value !== ''
 }

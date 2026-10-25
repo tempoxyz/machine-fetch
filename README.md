@@ -11,6 +11,10 @@
   <a href="#install">Install</a> · <a href="#usage">Usage</a> · <a href="#walkthrough">Walkthrough</a> · <a href="./docs/API.md">API</a> · <a href="#examples">Examples</a>
 </p>
 
+> [!WARNING]
+> machine-fetch is pre-1.0 and has not been audited. Any release before 1.0 may break the API.
+> Always set `maxPayment`, and keep only what you can afford to lose in a paying wallet.
+
 <details open>
 <summary><b>Swap needed</b></summary>
 <br>
@@ -38,14 +42,15 @@
 </picture>
 </details>
 
-`machine-fetch` adds spending limits and automatic funding to [Mppx](https://github.com/wevm/mppx), which pays both MPP and [x402](https://github.com/coinbase/x402) endpoints. Make a Fetch request; the client pays, and funders swap or bridge when the wallet holds the wrong token.
+`machine-fetch` adds spending limits and automatic funding to [mppx](https://github.com/wevm/mppx), which pays both MPP and [x402](https://github.com/coinbase/x402) endpoints. Make a Fetch request; the client pays, and funders swap or bridge when the wallet holds the wrong token.
 
 ## Features
 
 - **[Drop-in Fetch](#usage)**: same signature as `fetch`; free endpoints are ordinary requests
 - **[Spending limits](#spending-limits)**: payments over the limit are rejected before anything is signed
-- **[Automatic swaps](#funding)**: pay in USDC while holding pathUSD, atomically on Tempo
-- **[Cross-chain funding](#cross-chain-funding)**: bridge through Relay Protocol or Privy
+- **[Budgets and receipts](#budgets-and-receipts)**: cap total spend across concurrent requests with `Budget.create` (pass it as `authorize`), observe completed payments and their receipts with `onPaymentComplete` / `MachineFetch.receipt`, and compare funding routes before paying with `Payment.quote`
+- **[Automatic swaps](#funding)**: pay in USDC.e while holding pathUSD, atomically on Tempo
+- **[Cross-chain funding](#cross-chain-funding)**: bridge through Relay Protocol, Stargate, or Privy, from one or several source accounts, choosing the cheapest eligible quote
 - **[Crash recovery](#crash-recovery)**: persist an operation ID so a retry never funds twice; payment idempotency needs server support
 - **[Typed errors](#typed-errors)**: one class per failure, such as `Policy.LimitExceededError`
 
@@ -57,20 +62,22 @@ Requires Node.js 22+ and ESM. Types support TypeScript 5.0+.
 npm i machine-fetch mppx viem
 ```
 
+Install `mppx` only when you use `machine-fetch/mppx`.
+
 ## Usage
 
-### Mppx
+### mppx
 
 ```ts
-import { MachineFetch } from 'machine-fetch'
+import { MppxFetch } from 'machine-fetch/mppx'
 import { tempo } from 'mppx/client'
 import { privateKeyToAccount } from 'viem/accounts'
 
 const account = privateKeyToAccount(process.env.TEMPO_PRIVATE_KEY as `0x${string}`)
 
-const fetchPaid = MachineFetch.create({
+const fetchPaid = MppxFetch.create({
   methods: [tempo.charge({ account })],
-  maxPayment: { amount: '0.25', currency: 'USD' },
+  maxPayment: { value: '0.25', currency: 'USD' },
   maxSlippageBps: 50,
 })
 
@@ -84,24 +91,25 @@ node pay.js
 # → 200 OK
 ```
 
-Tempo charges in pathUSD or USDC swap from the other, atomically with the payment, when the wallet lacks the requested token. Machine-fetch's `maxSlippageBps` and `sameCurrencyOnly` govern the swap, and a swap never spends more than the payment plus `maxSlippageBps` at parity, whatever the DEX quotes. Policy accepts only charges, so sessions and subscriptions are rejected. Pass `autoSwap: { tokens: [ousd] }` to also spend other Viem tokens first, or `autoSwap: false` to never swap. A policy with `maxFundingSpend` needs `autoSwap: false`.
+Tempo charges in pathUSD, USDC.e, or OUSD swap from the others, atomically with the payment, when the wallet lacks the requested token. Machine-fetch's `maxSlippageBps` and `sameCurrencyOnly` govern the swap, and a swap never spends more than the payment plus `maxSlippageBps` at parity, whatever the DEX quotes. Policy accepts only charges, so sessions and subscriptions are rejected. Pass `autoSwap: { tokens }` to spend other Viem tokens first, add `only: true` to spend only them, or pass `autoSwap: false` to never swap. Under `maxFundingSpend`, only inputs with a ceiling are swapped from.
 
 ### Paying x402 endpoints
 
-Mppx pays both MPP and x402 challenges. Add the `evm` method and x402 offers are paid on EVM chains, under the same policy:
+mppx pays both MPP and x402 challenges. Add the `evm` method and x402 offers are paid on EVM chains, under the same policy:
 
 ```ts
 import { Evm } from 'machine-fetch/evm'
+import { MppxFetch } from 'machine-fetch/mppx'
 import { evm, tempo } from 'mppx/client'
 import { base, tempo as tempoChain } from 'viem/chains'
 import { pathusd, usdc } from 'viem/tokens'
 
-const fetchPaid = MachineFetch.create({
-  methods: [tempo({ account }), evm({ account })],
+const fetchPaid = MppxFetch.create({
+  methods: [tempo.charge({ account }), evm({ account })],
   // One limit per asset, in the token's own units.
   maxPayment: [
-    Evm.amount({ token: pathusd, chainId: tempoChain.id, amount: '1' }),
-    Evm.amount({ token: usdc, chainId: base.id, amount: '1' }),
+    Evm.amount({ token: pathusd, chainId: tempoChain.id, value: '1' }),
+    Evm.amount({ token: usdc, chainId: base.id, value: '1' }),
   ],
 })
 ```
@@ -117,10 +125,13 @@ npm i machine-fetch @x402/core @x402/fetch @x402/evm viem
 ```
 
 ```ts
+import { Evm } from 'machine-fetch/evm'
 import { X402Fetch } from 'machine-fetch/x402'
+import { base } from 'viem/chains'
+import { usdc } from 'viem/tokens'
 
 const fetchPaid = X402Fetch.from(x402, {
-  maxPayment: [Evm.amount({ token: usdc, chainId: base.id, amount: '0.10' })],
+  maxPayment: [Evm.amount({ token: usdc, chainId: base.id, value: '0.10' })],
 })
 ```
 
@@ -132,27 +143,51 @@ const fetchPaid = X402Fetch.from(x402, {
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-dark.svg">
-  <img src="./docs/assets/architecture-light.svg" alt="Your app calls MachineFetch.create, which pays the API over MPP or x402 after checking the policy, which calls funders when needed." width="100%">
+  <img src="./docs/assets/architecture-light.svg" alt="Your app calls MppxFetch.create, which pays the API over MPP or x402 after checking the policy, which calls funders when needed." width="100%">
 </picture>
 
-`MachineFetch.create` wraps Mppx, which handles MPP and x402. The policy caps every payment before anything is signed, and funders acquire the token when the wallet doesn't hold it.
+`MppxFetch.create` wraps mppx, which handles MPP and x402. The policy caps every payment before anything is signed, and funders acquire the token when the wallet doesn't hold it.
 
 ### Spending limits
 
 The policy rejects any payment above the limit before anything is signed. Its fields sit directly in the options. A `Policy.Money` limit covers one currency across tokens; a `Policy.AssetAmount` list caps each asset and rejects every other asset. Build per-asset limits from Viem tokens with `Evm.amount`.
 
 ```ts
-MachineFetch.create({
+import { MppxFetch } from 'machine-fetch/mppx'
+
+MppxFetch.create({
   methods,
-  maxPayment: { amount: '0.25', currency: 'USD' },  // or [Evm.amount({ token, chainId, amount })]
+  maxPayment: { value: '0.25', currency: 'USD' },  // or [Evm.amount({ token, chainId, value })]
   maxSlippageBps: 50,                                // default 100
-  deadlineSeconds: 30,                               // default 30; cross-chain 300
+  deadlineMs: 30_000,                           // default 30_000; cross-chain 300_000
 })
 ```
 
 ```sh
 node pay.js https://api.example.com/expensive
 # → onPaymentFailed  Policy.LimitExceededError: Payment exceeds maxPayment
+```
+
+### Budgets and receipts
+
+A `Budget` caps total spend across every request it authorizes, concurrent ones included. Each payment reserves its amount before funding, and one that doesn't fit what remains is rejected with `Policy.LimitExceededError`.
+
+```ts
+import { Budget, MachineFetch } from 'machine-fetch'
+import { MppxFetch } from 'machine-fetch/mppx'
+
+const budget = Budget.create({ total: { value: '5', currency: 'USD' } })
+
+const fetchPaid = MppxFetch.create({
+  methods,
+  maxPayment: { value: '0.25', currency: 'USD' },
+  authorize: budget,
+  onPaymentComplete: ({ operationId, transactionHash }) => record(operationId, transactionHash),
+})
+
+const response = await fetchPaid('https://api.example.com/data')
+const receipt = MachineFetch.receipt(response) // server data: check the chain before crediting
+console.log(budget.remaining())
 ```
 
 ### Funding
@@ -166,11 +201,11 @@ Tempo swaps need no funder. For other chains, funders run only when the wallet d
 
 | Interface | Use |
 | --- | --- |
-| [`EvmFunder.create`](./docs/API.md#evmfunderoptions) | Swap ERC-20 tokens before payment through trusted routes |
-| [`CrossChainFunder.create`](./docs/API.md#crosschainfundercreateoptions) | Acquire the payment token on another chain |
-| [`RelayProtocolRoute.create`](./docs/API.md#relayprotocolroutecreateoptions) | Cross-chain route through Relay Protocol, signed with Viem clients |
+| [`EvmFunder.create`](./docs/API.md#evmfundercreate) | Swap ERC-20 tokens before payment through trusted routes |
+| [`CrossChainFunder.create`](./docs/API.md#crosschainfundercreate) | Acquire the payment token on another chain |
+| [`RelayProtocolRoute.create`](./docs/API.md#relayprotocolroutecreate) | Cross-chain route through Relay Protocol, signed with Viem clients |
 | [`StargateRoute.create`](./docs/API.md#stargateroutecreate) | Cross-chain route from Tempo through Stargate's OFT, signed with Viem clients |
-| [`PrivyRoute.evm` / `PrivyRoute.crossChain`](./docs/API.md#machine-fetchroutesprivy) | Fund through Privy wallet actions |
+| [`PrivyRoute.evm` / `PrivyRoute.crossChain`](./docs/API.md#privyroute) | Fund through Privy wallet actions |
 
 ### Cross-chain funding
 
@@ -192,15 +227,17 @@ CrossChainFunder.create({
   routes: [
     RelayProtocolRoute.create({ clients: { [tempo.id]: tempoClient, [base.id]: baseClient } }),
   ],
-  operations: FileStore.create('./private/operations'),
+  operations: FileStore.create({ directory: './private/operations' }),
 })
 ```
 
 The route checks each Relay quote against a recomputed order, caps gas before signing, signs with `tempoClient`, and polls Relay until Base confirms delivery. The funder reads the Base USDC balance through `baseClient`. To use your own signer, pass `submit`, `guarantees`, or `status`.
 
+Pass a list as `from` to fund from several source accounts; the funder takes the cheapest eligible quote. The funder's `quote` previews routes and costs without moving funds, and Relay and Stargate routes honor access-key spending limits (`spendLimit`). Built-in stores keep operations until you prune settled ones with `prune({ completedBefore })`.
+
 ### Crash recovery
 
-Every paid request runs under an operation ID. Pass your own in the request init, the way Mppx takes `context`, and persist it first; a retry under the same ID resumes funding instead of funding again. `operationId` is never sent to the paid server, so whether a retried request is charged again is up to the server. One wrapper signs at most one payment per operation ID; set `allowRepay` to pay again under it.
+Every paid request runs under an operation ID. Pass your own in the request init, the way mppx takes `context`, and persist it first; a retry under the same ID resumes funding instead of funding again. `operationId` is never sent to the paid server, so whether a retried request is charged again is up to the server. One wrapper signs at most one payment per operation ID; set `allowRepay` to pay again under it.
 
 ```ts
 const operationId = crypto.randomUUID()
@@ -221,7 +258,7 @@ node retry.js
 
 ### Typed errors
 
-Every failure has its own class with a namespaced `name`, in the style of viem and Mppx; narrow with `instanceof`. Each carries a one-line `shortMessage`, a `hint` with the next step, and `walk()` to search its `cause` chain. Funders must raise `Funder.FundingRecoveryError` whenever funds may have moved, so every other error means nothing left the wallet.
+Every failure has its own class with a literal, namespaced `name`, in the style of viem and mppx; narrow with `instanceof` or on `name`. Each carries a one-line `shortMessage`, a `hint` with the next step, a `docsUrl` to its own entry in the API reference, and `walk()` to search its `cause` chain. Funders must raise `Funder.FundingRecoveryError` whenever funds may have moved, so every other error means nothing left the wallet.
 
 | Class | Funds | Next step |
 | --- | --- | --- |
@@ -233,6 +270,7 @@ Every failure has its own class with a namespaced `name`, in the style of viem a
 | `Funder.FundingLimitError` | untouched | Raise `maxFundingSpend` for `asset` to at least `required` |
 | `Funder.FundingError` | untouched | Retry under the same operation ID |
 | `Funder.FundingRecoveryError` | may have moved | Reconcile `error.operationId` before retrying |
+| `CrossChainFunder.OperationMismatchError` | untouched | Reconcile `error.operation.id` with `recover`, then use a new operation ID |
 | `Errors.OperationStoreError` | unknown | Fix the store, then retry under the same operation ID |
 | `Errors.InvalidConfigurationError` | untouched | Fix the options or API usage |
 | `MachineFetch.DisposedError` | untouched | Create a new client |
@@ -256,7 +294,8 @@ node pay.js https://api.example.com/expensive
 # → Policy.LimitExceededError: Payment exceeds maxPayment
 # →
 # → Hint: Raise `maxPayment`, or skip the request.
-# → Docs: https://github.com/tempoxyz/machine-fetch#typed-errors
+# → Docs: https://github.com/tempoxyz/machine-fetch/blob/main/docs/API.md#class-policylimitexceedederror
+# → Version: machine-fetch@0.4.1
 ```
 
 ## Examples
@@ -265,29 +304,36 @@ node pay.js https://api.example.com/expensive
 | --- | --- |
 | [Swap and pay on Tempo](https://github.com/tempoxyz/machine-fetch/tree/main/examples/swap-and-pay/) | Atomic pathUSD → USDC swap and payment |
 | [Spending limits](https://github.com/tempoxyz/machine-fetch/tree/main/examples/swap-with-limits/) | Successful payment and policy rejection |
+| [Access key limits](https://github.com/tempoxyz/machine-fetch/tree/main/examples/swap-with-key-limit/) | Auto-swap within a Tempo access key's spending limit |
 | [Uniswap + x402](https://github.com/tempoxyz/machine-fetch/tree/main/examples/swap-x402/) | Swap USDT into USDC, then pay |
 | [Cross-chain + x402](https://github.com/tempoxyz/machine-fetch/tree/main/examples/cross-chain-swap/) | Tempo → EVM funding through a local relay |
 | [Stargate + x402](https://github.com/tempoxyz/machine-fetch/tree/main/examples/stargate-bridge/) | Tempo → EVM funding through a local Stargate OFT |
 
-Run all four locally with Docker Compose: `pnpm test:e2e`. See [setup](https://github.com/tempoxyz/machine-fetch/blob/main/examples/README.md).
+Each runs locally with Docker Compose: `pnpm example:swap-and-pay`, `example:swap-with-limits`,
+`example:swap-with-key-limit`, `example:swap-x402`, `example:cross-chain-swap`, or
+`example:stargate-bridge`; `pnpm test:e2e` runs all six. See [setup](./examples/README.md).
 
 ## Development
 
 Run `pnpm check`, `pnpm test`, and `pnpm build`. Tests are colocated with implementations;
 Vitest projects separate unit, local HTTP integration, fixture, and verification tests.
-Use `pnpm test:integration` or `pnpm test:verification` for a partial run.
+Use `pnpm test:integration` or `pnpm test:verification` for a partial run. See
+[CONTRIBUTING.md](./CONTRIBUTING.md) before opening a pull request.
 
 Documentation is plain Markdown: [`SPEC.md`](./SPEC.md) states required behavior,
 [`docs/API.md`](./docs/API.md) is the reference, [`docs/INTEGRATIONS.md`](./docs/INTEGRATIONS.md)
 holds guides, and [`SECURITY.md`](./SECURITY.md) describes the trust model. `docs/API.md` is
-generated from TSDoc with `pnpm docs:api`, and the README images with `pnpm docs:diagrams`;
-`pnpm check:docs` fails when either is stale.
+generated from TSDoc with `pnpm docs:api`, and the README images with `pnpm docs:diagrams`.
+`pnpm check:docs` fails when either is stale, when a `ts` snippet in this README or the guides
+does not type-check, or when a relative link or anchor is broken.
 
-Shared contracts live in `src/interfaces/`; implementations live in `src/core/`,
-`src/adapters/`, `src/funders/`, and `src/routes/`. Package subpaths mirror these directories; chain-neutral types are exported from `machine-fetch`, and EVM/cross-chain types from `machine-fetch/evm`.
-See the [opt-in mainnet verification guide](https://github.com/tempoxyz/machine-fetch/blob/main/scripts/verify/README.md) for the resumable
-matrix runner, wallet registry, and spending cap.
+Each public module is one file in `src/modules/`, re-exported by a flat subpath entry in
+`src/entries/` (`machine-fetch/evm`, not `machine-fetch/funders/evm`). Shared contracts live in
+`src/interfaces/`; implementations live in `src/core/`, `src/adapters/`, `src/funders/`,
+`src/routes/`, and `src/stores/`. See the
+[opt-in mainnet verification guide](./scripts/verify/README.md) for the resumable matrix runner,
+wallet registry, and spending cap.
 
 ## License
 
-[MIT](./LICENSE)
+Licensed under either of [Apache License, Version 2.0](./LICENSE-APACHE) or [MIT license](./LICENSE-MIT) at your option.

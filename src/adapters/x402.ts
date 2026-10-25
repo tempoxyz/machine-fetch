@@ -1,21 +1,31 @@
 import type { PaymentCreationContext, x402Client } from '@x402/core/client'
 import type { PaymentRequired } from '@x402/core/types'
 import { wrapFetchWithPayment } from '@x402/fetch'
-import { DisposedError, InvalidConfigurationError, type MachineFetchError } from '../core/errors.js'
+import {
+  type BaseError,
+  DisposedError,
+  InvalidConfigurationError,
+  LimitExceededError,
+} from '../core/errors.js'
 import { machineFetch } from '../core/machine-fetch.js'
-import { releaseUnsigned } from '../core/prepare.js'
 import type {
   BeforePayment,
   MachineFetch,
-  MachineFetchOptions,
+  MachineFetchFromOptions,
   PaymentClient,
   PaymentContext,
+  PaymentFailed,
   PaymentRequirement,
 } from '../interfaces/payment.js'
-import { invalidPayment, x402PaymentRequirement } from './shared.js'
+import { invalidPayment, isMppxWrapper, signingError, x402PaymentRequirement } from './shared.js'
 
 /** One `bind` call; its identity distinguishes it from later bindings of the same client. */
-type Binding = Readonly<{ beforePayment: BeforePayment }>
+type Binding = Readonly<{
+  beforePayment: BeforePayment
+  paymentFailed?: PaymentFailed | undefined
+  /** Aborts when the binding is disposed, so payments queued for signing stop waiting. */
+  disposed: AbortSignal
+}>
 
 /**
  * Credential creation started by a bound fetch. Upstream hooks find it by the identity of the
@@ -26,6 +36,8 @@ type Creation = {
   readonly context: PaymentContext
   /** Releases the client's signing lock once this creation holds it. */
   release: (() => void) | undefined
+  /** Set once `beforePayment` resolved, so a later failure must be reported as unsigned. */
+  prepared: boolean
 }
 
 type ClientState = {
@@ -39,12 +51,16 @@ const states = new WeakMap<x402Client, ClientState>()
 
 /** Options for adapting an existing official x402 client. */
 export type FromX402Options = Readonly<{
-  /** Unwrapped transport used for both the initial request and paid retry. @default globalThis.fetch */
+  /**
+   * Unwrapped transport used for both the initial request and paid retry; an mppx payment wrapper,
+   * such as the polyfill `Mppx.create` installs by default, is rejected.
+   * @default globalThis.fetch
+   */
   fetch?: typeof globalThis.fetch | undefined
 }>
 
 /** Core machine-fetch options for the x402 convenience wrapper; funders cannot return context. */
-export type X402FetchOptions = Omit<MachineFetchOptions, 'client'> & FromX402Options
+export type X402FetchOptions = MachineFetchFromOptions & FromX402Options
 
 /** Wraps an existing official x402 client as a paid Fetch function. */
 export function x402Fetch(client: x402Client, options: X402FetchOptions = {}): MachineFetch {
@@ -59,12 +75,22 @@ export function x402Fetch(client: x402Client, options: X402FetchOptions = {}): M
  */
 export function fromX402(client: x402Client, options: FromX402Options = {}): PaymentClient<never> {
   const raw = options.fetch ?? globalThis.fetch
+  // It would pay any mppx challenge itself, without machine-fetch's limits.
+  if (isMppxWrapper(raw))
+    throw new InvalidConfigurationError(
+      'The x402 transport is an mppx payment wrapper that bypasses machine-fetch policy; pass an unwrapped fetch, create the mppx client with polyfill: false, or call Mppx.restore()',
+    )
   const state = getState(client)
   return {
-    bind({ beforePayment }) {
+    bind({ beforePayment, paymentFailed }) {
       if (state.binding)
         throw new InvalidConfigurationError('This x402 client is already bound to machine-fetch')
-      const binding: Binding = Object.freeze({ beforePayment })
+      const disposal = new AbortController()
+      const binding: Binding = Object.freeze({
+        beforePayment,
+        paymentFailed,
+        disposed: disposal.signal,
+      })
       state.binding = binding
       return {
         fetch: async (input, init, context) => {
@@ -80,7 +106,12 @@ export function fromX402(client: x402Client, options: FromX402Options = {}): Pay
                   try {
                     if (state.binding !== binding) throw disposed()
                     context.signal.throwIfAborted()
-                    const creation: Creation = { binding, context, release: undefined }
+                    const creation: Creation = {
+                      binding,
+                      context,
+                      release: undefined,
+                      prepared: false,
+                    }
                     state.creations.set(paymentRequired, creation)
                     try {
                       const payload = await target.createPaymentPayload(paymentRequired)
@@ -88,10 +119,9 @@ export function fromX402(client: x402Client, options: FromX402Options = {}): Pay
                       context.signal.throwIfAborted()
                       return payload
                     } catch (error) {
-                      // Signing failed, was cancelled, or its payload is discarded: no credential
-                      // reaches the server, so a retry under the same operation ID may pay.
-                      releaseUnsigned(context)
-                      throw error
+                      // The payload was not signed, or is discarded unsent.
+                      if (creation.prepared) binding.paymentFailed?.(signingError(error), context)
+                      throw spendControlLimit(error)
                     } finally {
                       state.creations.delete(paymentRequired)
                       creation.release?.()
@@ -116,6 +146,7 @@ export function fromX402(client: x402Client, options: FromX402Options = {}): Pay
         raw,
         dispose: () => {
           if (state.binding === binding) state.binding = undefined
+          disposal.abort()
         },
       }
     },
@@ -173,6 +204,7 @@ function getState(client: x402Client): ClientState {
         x402Requirement(upstream),
         creation.context,
       )
+      creation.prepared = true
       // Observers and other callbacks may cancel after the hook settles; never sign then.
       creation.context.signal.throwIfAborted()
       if (creation.binding !== state.binding) throw disposed()
@@ -180,7 +212,10 @@ function getState(client: x402Client): ClientState {
         throw new InvalidConfigurationError('x402 funders cannot provide credential context')
       // Signing is serialized per client: its scheme signs one credential at a time, and a request
       // cancelled or disposed while queued never signs.
-      creation.release = await lock(state)
+      creation.release = await lock(
+        state,
+        AbortSignal.any([creation.context.signal, creation.binding.disposed]),
+      )
       creation.context.signal.throwIfAborted()
       if (creation.binding !== state.binding) throw disposed()
     } catch (cause) {
@@ -191,17 +226,47 @@ function getState(client: x402Client): ClientState {
   return state
 }
 
-/** Waits for the client's signing lock and returns its release. */
-async function lock(state: ClientState): Promise<() => void> {
+/**
+ * Waits for the client's signing lock and returns its release, or stops waiting once `signal`
+ * aborts, so a payment queued behind a hung signer can fail and release its reservation. One that
+ * stops keeps its place: its release passes the lock on only after the holder before it releases,
+ * so signing stays one at a time.
+ */
+async function lock(state: ClientState, signal: AbortSignal): Promise<() => void> {
   const previous = state.signing
   let release!: () => void
   state.signing = new Promise((resolve) => {
     release = resolve
   })
-  await previous
-  return release
+  const acquired = await new Promise<boolean>((resolve) => {
+    const abort = () => resolve(false)
+    signal.addEventListener('abort', abort, { once: true })
+    void previous.then(() => {
+      signal.removeEventListener('abort', abort)
+      resolve(true)
+    })
+  })
+  return acquired ? release : () => void previous.then(release)
 }
 
-function disposed(): MachineFetchError {
+/**
+ * Upstream rejects a challenge its spend controls or policies filter out with a plain `Error`;
+ * report it as the local limit it is, keeping the original as the cause.
+ */
+function spendControlLimit(error: unknown): unknown {
+  if (
+    error instanceof Error &&
+    error.constructor === Error &&
+    /^All payment requirements were (rejected by spendControls|filtered out by policies)/.test(
+      error.message,
+    )
+  )
+    return new LimitExceededError('x402 client spend controls rejected the payment', {
+      cause: error,
+    })
+  return error
+}
+
+function disposed(): BaseError {
   return new DisposedError('x402 payment client binding was disposed')
 }

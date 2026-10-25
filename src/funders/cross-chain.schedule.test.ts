@@ -40,7 +40,7 @@ function quote(request: CrossChainRequest): BoundedCrossChainQuote {
     amountOut: request.amountOut,
     minAmountOut: request.amountOut,
     reference: 'quote',
-    expiresAt: request.deadline,
+    expiresAt: request.deadlineAt,
     fees: [],
   }
 }

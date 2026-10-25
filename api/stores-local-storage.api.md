@@ -7,9 +7,9 @@
 import type { Address } from 'viem';
 
 // @public
-const create: (options?: create.Options) => CrossChainOperationStore;
+const create: (options?: create.Options) => LocalStorageStore_2;
 
-// @public (undocumented)
+// @public
 namespace create {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.OperationStoreErrorType | Errors.GlobalErrorType;
     type Options = LocalStorageStoreOptions;
@@ -17,11 +17,14 @@ namespace create {
 
 declare namespace LocalStorageStore {
     export {
+        LocalStorageStore_2 as LocalStorageStore,
         create
     }
 }
 export { LocalStorageStore }
 
-// (No @packageDocumentation comment for this package)
+// @public
+interface LocalStorageStore_2 extends CrossChainOperationStore {
+}
 
 ```

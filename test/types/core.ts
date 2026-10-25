@@ -40,7 +40,7 @@ export const assetCap: Policy.Policy = {
     { network: 'eip155:8453', asset: '0x0000000000000000000000000000000000000001', amount: 1n },
   ],
 }
-export const displayCap: Policy.Policy = { maxPayment: { amount: '1.50', currency: 'USD' } }
+export const displayCap: Policy.Policy = { maxPayment: { value: '1.50', currency: 'USD' } }
 // @ts-expect-error a bare atomic amount applies to no particular asset
 export const bareCap: Policy.Policy = { maxPayment: 1n }
 
@@ -55,7 +55,7 @@ export const cappedTopUp: CrossChainFunder.EnsureBalanceOptions = {
   target: 2n,
   operationId: 'top-up',
   // @ts-expect-error maxPayment does not apply to replenishment
-  maxPayment: { amount: '1', currency: 'USD' },
+  maxPayment: { value: '1', currency: 'USD' },
 }
 
 // Errors carry no codes: narrow by class or namespaced name.
@@ -74,6 +74,15 @@ export function reconcile(error: Errors.ErrorType): string | undefined {
   if (error.name === 'LimitExceededError') return undefined
   return undefined
 }
+
+// A reused cross-chain operation ID escapes paid requests, so the aggregate union names it too.
+export function mismatchedOperation(error: Errors.ErrorType): string | undefined {
+  if (error.name === 'CrossChainFunder.OperationMismatchError') return error.operation.id
+  return undefined
+}
+
+// A LimitExceededError names the limit to change in its hint.
+export const repaid = new Policy.LimitExceededError('already paid', { hint: 'Set allowRepay.' })
 
 // A route refusal narrows to what funding needed; the type argument narrows the kind.
 export function refusal(error: unknown): bigint | undefined {
@@ -112,10 +121,10 @@ MachineFetch.from(noContextClient, {
 
 // Evm.amount builds a per-asset limit from a Viem token.
 export const limit: Policy.Policy = {
-  maxPayment: [Evm.amount({ token: usdc, chainId: base.id, amount: '0.10' })],
+  maxPayment: [Evm.amount({ token: usdc, chainId: base.id, value: '0.10' })],
 }
 // @ts-expect-error amounts are decimal strings in the token's units
-Evm.amount({ token: usdc, chainId: base.id, amount: 100_000n })
+Evm.amount({ token: usdc, chainId: base.id, value: 100_000n })
 
 // Every callback carries its operation ID; only onFundingComplete carries a receipt.
 export const observers: MachineFetch.Observers = {
@@ -132,7 +141,7 @@ export function send(client: Payment.BoundClient): Promise<Response> {
 }
 
 // A paid fetch takes its operation ID per request and still fits where plain Fetch is expected.
-declare const fetcher: ReturnType<typeof MachineFetch.create>
+declare const fetcher: MachineFetch.MachineFetch
 export const scoped: Promise<Response> = fetcher('https://example.com', { operationId: 'order-1' })
 export const plain: typeof globalThis.fetch = fetcher
 // @ts-expect-error operation IDs are strings
@@ -140,11 +149,6 @@ fetcher('https://example.com', { operationId: 1 })
 // @ts-expect-error operation IDs are passed per request
 fetcher.withOperation('order-1')
 
-// Tempo auto-swap is on by default; it takes a boolean or Viem tokens, never bare addresses.
-export const autoSwapOff: MachineFetch.AutoSwap = false
-export const autoSwapTokens: MachineFetch.AutoSwap = { tokens: [usdc] }
-// @ts-expect-error auto-swap tokens are Viem tokens carrying their chain addresses and currency
-export const autoSwapAddress: MachineFetch.AutoSwap = { tokens: [usdc.addresses[base.id]] }
 // A funder vouches only for configured metadata, listed by field name.
 export const vouching: Funder.Funder = {
   name: 'configured',

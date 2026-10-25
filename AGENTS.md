@@ -38,15 +38,19 @@ new export.
   Subpaths are flat: `machine-fetch/mppx`, not `machine-fetch/adapters/mppx`.
 - A module's main type shares its name: `Funder.Funder`, `MachineFetch.MachineFetch`.
 - Functions are `create` when they build something new and `from` when they adapt or validate an
-  input: `MachineFetch.create`, `X402Fetch.from`, `EvmRoute.from`. `client` adapts an existing
+  input: `MppxFetch.create`, `X402Fetch.from`, `EvmRoute.from`. `client` adapts an existing
   protocol client into a `Payment.Client`. A provider with several route kinds names each:
   `PrivyRoute.evm`, `PrivyRoute.crossChain`.
 - Attach types specific to one function as a namespace on it: `create.Options`, `create.ErrorType`.
   Module functions are `const` aliases of the implementation, typed with a public signature.
 - Every function that can throw has an `ErrorType`: the machine-fetch errors it raises plus
   `Errors.GlobalErrorType`.
-- Error classes live in the module whose operation raises them; `name` is `<Module>.<Class>`, such
-  as `Policy.LimitExceededError`, and each class has a matching `…ErrorType` narrowed by `name`.
+- Error classes extend `Errors.BaseError` and live in the module whose operation raises them.
+  `name` is a literal `<Module>.<Class>` (`override readonly name = 'Policy.LimitExceededError' as
+  const`; a class with subclasses types it as the union of its family's names), each class passes its
+  own API reference anchor as `docsPath`, and each has a matching `…ErrorType` narrowed by `name`.
+  Messages end with `Details:`, `Docs:`, and `Version: machine-fetch@x.y.z` lines; `src/version.ts`
+  holds the version, kept equal to `package.json` by `scripts/version.mjs` in `changeset:version`.
 - Optional fields accept an explicit `undefined` (`?: T | undefined`); read them with `??` or
   `=== undefined`, never a spread over defaults. Document defaults with `@default`. Types that
   mirror a third-party SDK's request shape keep that SDK's optionality.
@@ -55,6 +59,17 @@ new export.
 - Use `operationId` for the identity of a paid request and its funding work, everywhere: payment
   context, callbacks, route requests, durable operations, and recovery. Do not introduce synonyms.
 - An address that holds a token is its `owner`; `account` means a wallet address elsewhere.
+- String literal members of public unions are camelCase: `'providerManaged'`, not
+  `'provider-managed'`.
+- A display amount is `Policy.Money`, `{ value, currency }`; `amount` is always an atomic bigint
+  (`Policy.AssetAmount`, `Payment.Requirement`).
+- A function takes one options object, typed `<function>.Options` (never `Parameters`), even for a
+  single field: `FileStore.create({ directory })`. A third-party request body mirror is a
+  `…Request`.
+- Durations are milliseconds named with an `Ms` suffix (`deadlineMs`, `timeoutMs`,
+  `pollIntervalMs`); points in time are Unix milliseconds named with an `At` suffix (`deadlineAt`,
+  `expiresAt`, `completedAt`). Convert where a chain or provider uses seconds (Relay order
+  deadlines, Tempo `validBefore`, Privy `expires_at`), and nowhere else.
 
 ## Verification
 
@@ -66,9 +81,21 @@ new export.
   equivalent inline (`// Stryker disable next-line <Mutator>: <reason>`) only when no test can
   observe it.
 - Public API changes must update the reports in `api/` with `pnpm api:update`; CI fails when the built
-  declarations drift from them. Compile-time contracts live in `test/types/`.
-- `pnpm check:package` installs the packed tarball into a consumer project and type-checks every
-  entry point and `test/types/` with TypeScript 5.0, 5.9, 6.0, and 7 under `NodeNext` and `Bundler`
-  resolution, after linting the package with publint and attw. Run it after `pnpm build`.
+  declarations drift from them, or when a public signature references a type no entry point exports
+  by name (`ae-forgotten-export`): export that type from its module. Compile-time contracts live in
+  `test/types/`.
+- `pnpm check:package` lints the packed tarball with publint and attw, then installs it with the real
+  peers from npm, the range floors and the newest in-range releases (`--peers lowest|highest` picks
+  one), in clean projects outside the repository. Each audits its peers (`pnpm audit --prod`; high and
+  critical advisories fail unless accepted in the script with a reason) and type-checks every entry
+  point and `test/types/` with TypeScript 5.0, 5.9, 6.0, and 7 under `NodeNext` and `Bundler`
+  resolution, emitting declarations so a public type a consumer cannot name fails (TS2742). A project
+  without `mppx` must then type-check and import every other entry point. It needs the npm registry;
+  run it after `pnpm build`.
+- `pnpm check:size` bundles each entry point and fails past its gzipped budget or when an entry other
+  than `machine-fetch/mppx` pulls in Mppx. `pnpm test:workerd` loads every entry point in workerd.
+- CI also builds, type-checks, and tests against the lowest supported peers (the floors of the peer
+  ranges) and the newest in-range peers, and the weekly workflow fails when a peer's newest release
+  falls outside its range.
 - Run `pnpm check`, `pnpm test`, `pnpm build`, and `pnpm audit` before release.
 - All commits must be signed and use Conventional Commits.

@@ -11,25 +11,41 @@ import type { Client } from 'viem';
 import type { Transport } from 'viem';
 
 // @public
-const create: (options: create.Options) => CrossChainRoute<BoundedCrossChainQuote>;
+const create: (options: create.Options) => StargateRoute_2;
 
-// @public (undocumented)
+// @public
 namespace create {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
     type Options = StargateRouteOptions;
 }
 
+// @public
+interface Preset extends Readonly<Omit<StargateRouteOptions, 'clients'>> {
+}
+
+// @public
+type SpendLimit = (input: Readonly<{
+    network: string;
+    token: Address;
+    owner: Address;
+}>) => bigint | undefined | Promise<bigint | undefined>;
+
 declare namespace StargateRoute {
     export {
+        StargateRoute_2 as StargateRoute,
+        SpendLimit,
         create,
-        tempoUsdce
+        tempoUsdce,
+        Preset
     }
 }
 export { StargateRoute }
 
 // @public
-const tempoUsdce: Readonly<Omit<create.Options, 'clients'>>;
+interface StargateRoute_2 extends CrossChainRoute<BoundedCrossChainQuote> {
+}
 
-// (No @packageDocumentation comment for this package)
+// @public
+const tempoUsdce: Preset;
 
 ```

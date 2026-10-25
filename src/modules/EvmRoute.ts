@@ -16,6 +16,7 @@ export type {
 /** Validates a route and returns a frozen copy, so later mutation cannot change trusted behavior. */
 export const from: (route: EvmRoute) => EvmRoute = evmRoute
 
+/** Types attached to {@link from}. */
 export declare namespace from {
   /** Errors {@link from} can throw while validating the route. */
   type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType

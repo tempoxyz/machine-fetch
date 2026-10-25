@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { closeSync, openSync, writeFileSync } from 'node:fs'
-import { MachineFetch } from 'machine-fetch'
+import { MppxFetch } from 'machine-fetch/mppx'
 import { Receipt } from 'mppx'
 import { tempo } from 'mppx/client'
 import { type Address, createClient, type Hex, http, parseEventLogs } from 'viem'
@@ -61,7 +61,7 @@ await runLocal(async (local) => {
     assert.equal(await balance(), amount)
   }
   const request = async (origin: string, inputs: readonly Address[]) => {
-    const paid = MachineFetch.create({
+    const paid = MppxFetch.create({
       methods: [
         tempo.charge({
           account: local.payer,

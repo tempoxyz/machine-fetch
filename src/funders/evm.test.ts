@@ -104,7 +104,7 @@ const operationId = 'attempt-1'
 const context: FundContext = {
   operationId,
   signal,
-  policy: { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineSeconds: 30 },
+  policy: { sameCurrencyOnly: true, maxSlippageBps: 100, deadlineMs: 30_000 },
 }
 const crossCurrencyContext: FundContext = {
   ...context,
@@ -728,7 +728,7 @@ describe('evmFunder', () => {
         route({
           name: 'expiring',
           execute: expiredExecute,
-          quote: () => ({ amountIn: 1n, expiresAt: 1_767_225_601 }),
+          quote: () => ({ amountIn: 1n, expiresAt: 1_767_225_601_000 }),
         }),
         route({
           name: 'slow-live',
@@ -798,7 +798,7 @@ describe('evmFunder', () => {
 
     const preparation = source.prepare(requirement, {
       ...context,
-      policy: { ...context.policy, deadlineSeconds: 1 },
+      policy: { ...context.policy, deadlineMs: 1_000 },
     })
     const rejection = expect(preparation).rejects.toStrictEqual(
       new FundingError('EVM funding deadline expired before route execution'),
@@ -1364,20 +1364,20 @@ describe('evmFunder', () => {
   test.each([
     {
       name: 'a quote expiring before the policy deadline',
-      quote: { amountIn: 50n, expiresAt: 1_767_225_610 },
-      deadline: 1_767_225_610,
+      quote: { amountIn: 50n, expiresAt: 1_767_225_610_000 },
+      deadlineAt: 1_767_225_610_000,
     },
     {
       name: 'the policy deadline before quote expiry',
-      quote: { amountIn: 50n, expiresAt: 1_767_225_700 },
-      deadline: 1_767_225_660,
+      quote: { amountIn: 50n, expiresAt: 1_767_225_700_000 },
+      deadlineAt: 1_767_225_660_000,
     },
     {
       name: 'the policy deadline without quote expiry',
       quote: { amountIn: 50n },
-      deadline: 1_767_225_660,
+      deadlineAt: 1_767_225_660_000,
     },
-  ])('applies route safety settings from policy with $name', async ({ quote, deadline }) => {
+  ])('applies route safety settings from policy with $name', async ({ quote, deadlineAt }) => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
     let funded = false
@@ -1396,14 +1396,14 @@ describe('evmFunder', () => {
 
     await source.prepare(requirement, {
       ...context,
-      policy: { ...context.policy, deadlineSeconds: 60, maxSlippageBps: 500 },
+      policy: { ...context.policy, deadlineMs: 60_000, maxSlippageBps: 500 },
     })
 
     expect(quoteRoute).toHaveBeenCalledWith(
-      expect.objectContaining({ deadline: 1_767_225_660, maxSlippageBps: 500 }),
+      expect.objectContaining({ deadlineAt: 1_767_225_660_000, maxSlippageBps: 500 }),
     )
     expect(execute).toHaveBeenCalledWith(
-      expect.objectContaining({ deadline, maxAmountIn: 53n, maxSlippageBps: 500, quote }),
+      expect.objectContaining({ deadlineAt, maxAmountIn: 53n, maxSlippageBps: 500, quote }),
     )
     vi.useRealTimers()
   })
@@ -1563,7 +1563,12 @@ describe('evmRoute', () => {
     {
       name: 'an unknown execution mode',
       route: { ...valid, executionMode: 'provider_managed' },
-      message: 'EVM route executionMode must be bounded or provider-managed',
+      message: 'EVM route executionMode must be bounded or providerManaged',
+    },
+    {
+      name: 'the renamed provider-managed execution mode',
+      route: { ...valid, executionMode: 'provider-managed' },
+      message: "EVM route executionMode 'provider-managed' was renamed 'providerManaged'",
     },
     {
       name: 'a missing quote',
@@ -1584,8 +1589,8 @@ describe('evmRoute', () => {
     { name: 'keeps bounded execution', executionMode: 'bounded' as const, expected: 'bounded' },
     {
       name: 'keeps provider-managed execution',
-      executionMode: 'provider-managed' as const,
-      expected: 'provider-managed',
+      executionMode: 'providerManaged' as const,
+      expected: 'providerManaged',
     },
   ])('$name in a frozen snapshot of only route fields', async ({ executionMode, expected }) => {
     const request = {} as EvmExecuteRequest
@@ -1760,7 +1765,7 @@ describe('evmFunder funding bounds', () => {
 
   test('refuses provider-managed routes under maxFundingSpend without quoting them', async () => {
     const quote = vi.fn(() => ({ amountIn: 50n }))
-    const source = funder({ routes: [route({ executionMode: 'provider-managed', quote })] })
+    const source = funder({ routes: [route({ executionMode: 'providerManaged', quote })] })
     const preparation = source.prepare(requirement, {
       ...context,
       policy: {
@@ -1778,20 +1783,61 @@ describe('evmFunder funding bounds', () => {
   })
 
   test.each([
-    { name: 'more than maxAmountIn', amountIn: 52n as unknown },
-    { name: 'a non-bigint amount', amountIn: '51' as unknown },
-  ])('raises recovery when a bounded route reports spending $name', async ({ amountIn }) => {
-    const source = funder({
-      routes: [route({ execute: () => ({ amountIn: amountIn as bigint, reference: '0xtx' }) })],
+    { name: 'more than maxAmountIn', amountIn: 52n as unknown, mode: 'bounded', invalid: false },
+    { name: 'a non-bigint amount', amountIn: '51' as unknown, mode: 'bounded', invalid: true },
+    { name: 'a negative amount', amountIn: -1n as unknown, mode: 'bounded', invalid: true },
+    {
+      name: 'a negative amount',
+      amountIn: -1n as unknown,
+      mode: 'providerManaged',
+      invalid: true,
+    },
+    {
+      name: 'a non-bigint amount',
+      amountIn: 51 as unknown,
+      mode: 'providerManaged',
+      invalid: true,
+    },
+  ] as const)(
+    'raises recovery when a $mode route reports spending $name',
+    async ({ amountIn, mode, invalid }) => {
+      const source = funder({
+        routes: [
+          route({
+            executionMode: mode,
+            execute: () => ({ amountIn: amountIn as bigint, reference: '0xtx' }),
+          }),
+        ],
+      })
+      const preparation = source.prepare(requirement, context)
+      await expect(preparation).rejects.toStrictEqual(
+        new FundingRecoveryError(operationId, {
+          message: `Route dex reported ${invalid ? 'an invalid amountIn' : 'spending more than maxAmountIn'}; reconcile operation attempt-1 before retrying`,
+          reference: '0xtx',
+        }),
+      )
+    },
+  )
+
+  test.each([0n, 51n])('accepts a bounded route reporting spend of %s', async (amountIn) => {
+    let funded = false
+    const source = evmFunder({
+      outputs: [target],
+      inputs: [usdc],
+      routes: [
+        route({
+          execute: () => {
+            funded = true
+            return { amountIn }
+          },
+        }),
+      ],
+      client: () => client,
+      balance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
     })
-    const preparation = source.prepare(requirement, context)
-    await expect(preparation).rejects.toStrictEqual(
-      new FundingRecoveryError(operationId, {
-        message:
-          'Route dex reported spending more than maxAmountIn; reconcile operation attempt-1 before retrying',
-        reference: '0xtx',
-      }),
-    )
+    await expect(source.prepare(requirement, context)).resolves.toMatchObject({
+      funding: { input: { amount: amountIn } },
+    })
   })
 })
 
@@ -1802,7 +1848,7 @@ test('accepts a provider-managed route reporting actual spend above its estimate
     inputs: [usdc],
     routes: [
       route({
-        executionMode: 'provider-managed',
+        executionMode: 'providerManaged',
         execute: () => {
           funded = true
           return { amountIn: 52n }
@@ -1882,7 +1928,7 @@ describe('evmFunder acquisition timeout', () => {
       const second = Promise.resolve(
         source.prepare(requirement, {
           ...context,
-          policy: { ...context.policy, deadlineSeconds: 5 },
+          policy: { ...context.policy, deadlineMs: 5_000 },
         }),
       ).catch((error: unknown) => error)
       // The queued payment's 5-second deadline plus the default 10-second route timeout.

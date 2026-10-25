@@ -7,15 +7,18 @@
 import type { Address } from 'viem';
 
 // @public
-const create: () => CrossChainOperationStore;
+const create: () => MemoryStore_2;
 
 declare namespace MemoryStore {
     export {
+        MemoryStore_2 as MemoryStore,
         create
     }
 }
 export { MemoryStore }
 
-// (No @packageDocumentation comment for this package)
+// @public
+interface MemoryStore_2 extends CrossChainOperationStore {
+}
 
 ```

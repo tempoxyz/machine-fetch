@@ -1,5 +1,5 @@
 import type { PaymentContext, PaymentRequirement } from './payment.js'
-import type { PaymentPolicy } from './policy.js'
+import type { AssetAmount, PaymentPolicy } from './policy.js'
 
 /** Evidence that the payment asset was already held. */
 export type AvailableReceipt = Readonly<{
@@ -52,8 +52,29 @@ export type FundContext = PaymentContext &
      * enforcing.
      */
     policy: PaymentPolicy &
-      Readonly<{ sameCurrencyOnly: boolean; maxSlippageBps: number; deadlineSeconds: number }>
+      Readonly<{ sameCurrencyOnly: boolean; maxSlippageBps: number; deadlineMs: number }>
   }>
+
+/** Context available while a funder quotes; quoting claims no operation and moves no funds. */
+export type QuoteContext = Omit<FundContext, 'operationId'>
+
+/**
+ * A funder's estimate of what funding one payment would cost, without moving funds. Amounts are
+ * what funding debits on top of the payment itself.
+ */
+export type FundingQuote = Readonly<{
+  /** Route that would fund the payment, or the funder's name when it has a single route. */
+  route: string
+  /**
+   * Most of each asset funding may debit, fees and gas included, in atomic units; empty when the
+   * payment asset is already held.
+   */
+  maxDebit: readonly AssetAmount[]
+  /** Fees and gas, already included in `maxDebit`, itemized per asset. @default [] */
+  fees?: readonly AssetAmount[] | undefined
+  /** When the quote stops being valid, in milliseconds since the Unix epoch; unset never expires. */
+  expiresAt?: number | undefined
+}>
 
 /** Requirement fields a funder can vouch for from integrator configuration. */
 export type TrustedField = 'currency' | 'decimals'
@@ -80,13 +101,13 @@ export type Funder<context = never> = Readonly<{
   /** Declares that preparation enforces every configured `maxFundingSpend` ceiling. */
   enforcesFundingSpend?: boolean | undefined
   /**
-   * Funding deadline, an integer from 1 to 86400 seconds, that this funder receives in
-   * `context.policy.deadlineSeconds` when policy leaves `deadlineSeconds` unset. An explicit policy
+   * Funding deadline in milliseconds, an integer from 1 to 86400000, that this funder receives in
+   * `context.policy.deadlineMs` when policy leaves `deadlineMs` unset. An explicit policy
    * deadline always wins. Declare it when funding routinely outlasts the policy default, as
    * cross-chain delivery does.
-   * @default the policy default, 30
+   * @default the policy default, 30000
    */
-  defaultDeadlineSeconds?: number | undefined
+  defaultDeadlineMs?: number | undefined
   /**
    * Return undefined to decline, or enrich missing metadata while preserving the selected payment.
    * Funders are tried in order; omitting resolve makes this funder a catch-all.
@@ -106,6 +127,17 @@ export type Funder<context = never> = Readonly<{
         | Promise<PaymentRequirement | FunderResolution | undefined>)
     | undefined
   /**
+   * Quotes how the funder would fund `requirement`, one entry per viable route in its preference
+   * order, without claiming an operation or moving funds. Return an empty list when no route
+   * applies. Omitting it makes `Payment.quote` return no quotes for this funder.
+   */
+  quote?:
+    | ((
+        requirement: PaymentRequirement,
+        context: QuoteContext,
+      ) => readonly FundingQuote[] | Promise<readonly FundingQuote[]>)
+    | undefined
+  /**
    * Called only for the first matching funder, after policy validation.
    * Ensure the requested balance or return adapter context; rejection aborts credential creation.
    */
@@ -117,11 +149,16 @@ export type Funder<context = never> = Readonly<{
 
 /**
  * A selected payment after metadata resolution and policy validation. Only plans returned by
- * `planPayment` can be funded; copies and hand-built plans are rejected.
+ * `Payment.plan` can be funded; copies and hand-built plans are rejected.
  */
 export type PaymentPlan<context = never> = Readonly<{
   requirement: PaymentRequirement
   policy: FundContext['policy']
   /** The first matching funder; absent when the payment proceeds directly. */
   funder?: Funder<context> | undefined
+  /** Requirement fields the matching funder vouched for from integrator configuration. */
+  trusted: readonly TrustedField[]
 }>
+
+/** A {@link FundingQuote} that passed policy, labeled with the funder that gave it. */
+export type PaymentQuote = FundingQuote & Readonly<{ funder: string }>

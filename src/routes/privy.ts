@@ -1,6 +1,6 @@
 import type { Address } from 'viem'
 import { FundingError, FundingRecoveryError, InvalidConfigurationError } from '../core/errors.js'
-import { nowSeconds, sleep, untilDeadline } from '../core/time.js'
+import { sleep, untilDeadline } from '../core/time.js'
 import { isEvmAddress, isPositive, isRecord } from '../core/validate.js'
 import { evmRoute } from '../funders/evm.js'
 import type {
@@ -25,8 +25,8 @@ const maxUpstreamText = 200
 export type PrivyClient = Readonly<{
   wallets(): Readonly<{
     swaps(): Readonly<{
-      quote(walletId: string, parameters: PrivySwapParameters): Promise<PrivyQuoteResponse>
-      execute(walletId: string, parameters: PrivySwapParameters): Promise<PrivyAction>
+      quote(walletId: string, parameters: PrivySwapRequest): Promise<PrivyQuoteResponse>
+      execute(walletId: string, parameters: PrivySwapRequest): Promise<PrivyAction>
     }>
     actions: Readonly<{
       get(actionId: string, parameters: Readonly<{ wallet_id: string }>): Promise<unknown>
@@ -45,8 +45,8 @@ export type PrivyAuthorizationContext = Readonly<{
   sign_fns?: ((payload: Uint8Array) => Promise<string>)[]
 }>
 
-/** Exact-output parameters shared by Privy quote and execution calls. */
-export type PrivySwapParameters = Readonly<{
+/** Exact-output request body shared by Privy quote and execution calls. */
+export type PrivySwapRequest = Readonly<{
   base_amount: string
   amount_type: 'exact_output'
   source: Readonly<{ asset_address: string; caip2: string }>
@@ -112,7 +112,7 @@ export function privyEvmRoute(options: PrivyRouteOptions): EvmRoute {
   const configured = validateOptions(options)
   return evmRoute({
     name: 'privy',
-    executionMode: 'provider-managed',
+    executionMode: 'providerManaged',
     async quote(request) {
       assertWallet(request.account, configured.wallet.address)
       const response = await configured.client
@@ -149,7 +149,7 @@ export function privyEvmRoute(options: PrivyRouteOptions): EvmRoute {
         const completed = await waitForAction(
           configured,
           actionId,
-          request.deadline,
+          request.deadlineAt,
           request.signal,
         )
         const amounts = validateAction(completed, sameChainTerms(request))
@@ -172,7 +172,7 @@ export function privyCrossChainRoute(
   const configured = validateOptions(options)
   return Object.freeze({
     name: 'privy',
-    executionMode: 'provider-managed' as const,
+    executionMode: 'providerManaged' as const,
     async quote(request) {
       assertWallet(request.from.owner, configured.wallet.address)
       const response = await configured.client
@@ -187,7 +187,7 @@ export function privyCrossChainRoute(
         amountIn: quote.amountIn,
         amountOut: quote.amountOut,
         minAmountOut: quote.minAmountOut,
-        expiresAt: Math.min(quote.expiresAt ?? request.deadline, request.deadline),
+        expiresAt: Math.min(quote.expiresAt ?? request.deadlineAt, request.deadlineAt),
         reference: request.operationId,
       })
     },
@@ -264,9 +264,9 @@ function idempotencyKey(id: string): string {
  * Checked synchronously immediately before Privy execute, so no await lets cancellation or the
  * deadline pass in between.
  */
-function assertSubmittable(request: Readonly<{ deadline: number; signal: AbortSignal }>): void {
+function assertSubmittable(request: Readonly<{ deadlineAt: number; signal: AbortSignal }>): void {
   request.signal.throwIfAborted()
-  if (request.deadline <= nowSeconds())
+  if (request.deadlineAt <= Date.now())
     throw new FundingError('Privy swap deadline expired before execution')
 }
 
@@ -346,10 +346,11 @@ function parseQuote(response: unknown, terms: Terms): QuoteValues {
       // Stryker disable next-line ConditionalExpression: Number.isSafeInteger also rejects non-numbers; typeof only narrows the type
       typeof response.expires_at !== 'number' ||
       !Number.isSafeInteger(response.expires_at) ||
-      response.expires_at <= nowSeconds()
+      response.expires_at * 1_000 <= Date.now()
     )
       throw new FundingError('Privy quote expiry is invalid')
-    expiresAt = response.expires_at
+    // Privy reports Unix seconds; machine-fetch times are Unix milliseconds.
+    expiresAt = response.expires_at * 1_000
   }
   return { amountIn, amountOut, minAmountOut, expiresAt }
 }
@@ -391,12 +392,12 @@ function validateActionIdentity(action: PrivyAction, walletId: string, actionId?
 async function waitForAction(
   options: PrivyRouteOptions,
   actionId: string,
-  deadline: number,
+  deadlineAt: number,
   signal: AbortSignal,
 ): Promise<PrivyAction> {
   while (true) {
     signal.throwIfAborted()
-    if (deadline <= nowSeconds()) throw new FundingError('Privy swap confirmation timed out')
+    if (deadlineAt <= Date.now()) throw new FundingError('Privy swap confirmation timed out')
     const action = parseAction(
       await options.client.wallets().actions.get(actionId, {
         wallet_id: options.wallet.id,
@@ -409,7 +410,7 @@ async function waitForAction(
         throw new FundingError(`Privy swap was ${action.status}${failureReason(action)}`)
       return action
     }
-    await sleep(Math.min(options.pollIntervalMs ?? 1_000, untilDeadline(deadline)), signal)
+    await sleep(Math.min(options.pollIntervalMs ?? 1_000, untilDeadline(deadlineAt)), signal)
   }
 }
 

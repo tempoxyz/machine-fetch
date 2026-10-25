@@ -244,7 +244,7 @@ await runLocal(async (local) => {
               operationId: 'poor',
               payer: poorAccount.address,
               signal: new AbortController().signal,
-              policy: { sameCurrencyOnly: true, maxSlippageBps: 50, deadlineSeconds: 60 },
+              policy: { sameCurrencyOnly: true, maxSlippageBps: 50, deadlineMs: 60_000 },
             },
           ),
         ).then(
@@ -278,7 +278,7 @@ await runLocal(async (local) => {
         const debited = before - (await tempoBalance())
         assert(debited > sentAmount + localStargateFee.native)
         assert.equal(await local.balance(local.usdc, local.maker.address), inventory - 100_000n)
-        const [operation] = await state.operations.list()
+        const [operation] = (await state.operations.list()).operations
         assert.equal(operation?.reference?.toLowerCase(), sent)
         console.log('Verified the Stargate send was saved before broadcasting and delivered.')
       } finally {

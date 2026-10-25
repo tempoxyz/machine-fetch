@@ -7,9 +7,9 @@ export function createCrossChainConfig(funding: TempoBaseRelaySourceOptions) {
     extensions: [
       MppxFetch.extension({
         funders: [tempoOusdToBaseUsdc(funding)],
-        maxPayment: { amount: '0.25', currency: 'USD' },
+        maxPayment: { value: '0.25', currency: 'USD' },
         maxSlippageBps: 50,
-        deadlineSeconds: 20,
+        deadlineMs: 20_000,
       }),
     ],
   }

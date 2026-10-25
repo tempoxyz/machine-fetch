@@ -99,7 +99,7 @@ describe('machineFetch', () => {
           },
         },
       ],
-      maxPayment: { amount: '0.10', currency: 'USD' },
+      maxPayment: { value: '0.10', currency: 'USD' },
     })
 
     expect(await (await fetcher(url)).text()).toBe('paid')
@@ -120,7 +120,7 @@ describe('machineFetch', () => {
           prepare: () => undefined,
         },
       ],
-      maxPayment: { amount: '0.099999', currency: 'USD' },
+      maxPayment: { value: '0.099999', currency: 'USD' },
     })
 
     await expect(fetcher(url)).rejects.toStrictEqual(
@@ -135,7 +135,9 @@ describe('machineFetch', () => {
 
     await fetcher(url, { operationId: 'attempt-1' })
     await expect(fetcher(url, { operationId: 'attempt-1' })).rejects.toStrictEqual(
-      new LimitExceededError('Operation already prepared a payment; set allowRepay to pay again'),
+      new LimitExceededError('Operation already prepared a payment; set allowRepay to pay again', {
+        hint: 'Set `allowRepay` to pay again under this operation ID, or skip the request.',
+      }),
     )
     expect(raw).toHaveBeenCalledOnce()
   })
@@ -144,8 +146,8 @@ describe('machineFetch', () => {
     const { client } = paymentClient()
     const bind = vi.spyOn(client, 'bind')
 
-    expect(thrown(() => machineFetch({ client, deadlineSeconds: 0 }))).toStrictEqual(
-      new InvalidConfigurationError('deadlineSeconds must be an integer from 1 to 86400'),
+    expect(thrown(() => machineFetch({ client, deadlineMs: 0 }))).toStrictEqual(
+      new InvalidConfigurationError('deadlineMs must be an integer from 1 to 86400000'),
     )
     expect(bind).not.toHaveBeenCalled()
   })
@@ -196,8 +198,8 @@ describe('machineFetch', () => {
     await fetcher(url, { operationId: 'operation-1' })
 
     expect(contexts).toStrictEqual([
-      { operationId: expect.stringMatching(uuid), signal: neverAborted, payer },
-      { operationId: 'operation-1', signal: neverAborted, payer },
+      { operationId: expect.stringMatching(uuid), signal: neverAborted(), payer },
+      { operationId: 'operation-1', signal: neverAborted(), payer },
     ])
   })
 
@@ -513,11 +515,16 @@ describe('requestSignal', () => {
   const aborted = new Request(url, { signal: AbortSignal.abort() })
 
   test.each<{ name: string; input: RequestInfo | URL; init?: RequestInit; expected: AbortSignal }>([
-    { name: 'a URL string without init', input: url, expected: neverAborted },
-    { name: 'a URL object', input: new URL(url), expected: neverAborted },
-    { name: 'init without a signal', input: url, init: {}, expected: neverAborted },
+    { name: 'a URL string without init', input: url, expected: neverAborted() },
+    { name: 'a URL object', input: new URL(url), expected: neverAborted() },
+    { name: 'init without a signal', input: url, init: {}, expected: neverAborted() },
     { name: 'an init signal', input: url, init: { signal: initSignal }, expected: initSignal },
-    { name: 'an explicit null signal', input: url, init: { signal: null }, expected: neverAborted },
+    {
+      name: 'an explicit null signal',
+      input: url,
+      init: { signal: null },
+      expected: neverAborted(),
+    },
     { name: 'a Request signal', input: request, expected: request.signal },
     {
       name: 'a Request with init lacking a signal',
@@ -541,7 +548,7 @@ describe('requestSignal', () => {
       name: 'an explicit null over an aborted Request signal',
       input: aborted,
       init: { signal: null },
-      expected: neverAborted,
+      expected: neverAborted(),
     },
   ])('uses $name', ({ input, init, expected }) => {
     expect(requestSignal(input, init)).toBe(expected)

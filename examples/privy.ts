@@ -29,7 +29,7 @@ export function createPrivyFetch(
         account: account.address,
       }),
     ],
-    maxPayment: { amount: '0.25', currency: 'USD' },
+    maxPayment: { value: '0.25', currency: 'USD' },
     maxSlippageBps: 50,
   })
 }

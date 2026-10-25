@@ -10,7 +10,6 @@ import {
 } from 'viem'
 import {
   estimateFeesPerGas,
-  estimateGas,
   getBlock,
   getTransactionReceipt,
   prepareTransactionRequest,
@@ -18,12 +17,11 @@ import {
   signTransaction,
   waitForTransactionReceipt,
 } from 'viem/actions'
-import { base } from 'viem/chains'
-import { usdc, usdce } from 'viem/tokens'
-import { FundingError, InvalidConfigurationError, SourceBalanceError } from '../core/errors.js'
+import { FundingError, InvalidConfigurationError } from '../core/errors.js'
 import { immutableSnapshot } from '../core/immutable.js'
+import { assertRenamed } from '../core/policy.js'
 import { readWithoutSender } from '../core/read.js'
-import { nowSeconds, untilDeadline } from '../core/time.js'
+import { untilDeadline } from '../core/time.js'
 import { isEvmAddress, isRecord } from '../core/validate.js'
 import type {
   BoundedCrossChainQuote,
@@ -35,17 +33,31 @@ import type {
 } from '../interfaces/cross-chain.js'
 import type { EvmClient } from '../interfaces/evm.js'
 import {
-  clientFor,
-  clientsOf,
   confirmedDelivery,
-  estimatingAccount,
-  feeAmount,
-  isTempo,
-  type RelayViem,
-  same,
+  type DeliveryState,
+  hash32,
   viemBalance,
   viemDelivered,
-} from './relay-viem.js'
+} from './evm-delivery.js'
+import {
+  clientFor,
+  clientsOf,
+  estimateSourceGas,
+  estimatingAccount,
+  feeAmount,
+  feeHeadroom,
+  gasBudget,
+  isTempo,
+  preparedCost,
+} from './evm-tx.js'
+import {
+  assertCovers,
+  assertSpendLimit,
+  check,
+  readSourceBalance,
+  type SpendLimit,
+  same,
+} from './shared.js'
 
 /** Stargate's OFT entry points the route reads and calls. */
 // Stryker disable StringLiteral: ABI signatures are checked by the calldata the tests decode
@@ -91,11 +103,12 @@ export type StargateRouteOptions = Readonly<{
   /** Fetch implementation override. @default globalThis.fetch */
   fetch?: typeof globalThis.fetch | undefined
   /**
-   * Validity of a quote, and of the transaction signed for it, an integer from 1 to 25 seconds:
-   * messaging fees move with gas prices, and 25 seconds is the longest an expiring nonce allows.
-   * @default 25
+   * Validity of a quote, and of the transaction signed for it, in milliseconds, an integer from
+   * 1000 to 25000: messaging fees move with gas prices, and 25 seconds is the longest an expiring
+   * nonce allows. The transaction's `validBefore` rounds it down to a whole second.
+   * @default 25000
    */
-  quoteTtlSeconds?: number | undefined
+  quoteTtlMs?: number | undefined
   /**
    * Reads the funding account's balance of `token`, and refuses a quote with
    * `Funder.SourceBalanceError` when it holds less than the amount plus the messaging fee, before
@@ -105,6 +118,16 @@ export type StargateRouteOptions = Readonly<{
    * @default false
    */
   balance?: boolean | ((account: EvmTokenAccount) => bigint | Promise<bigint>) | undefined
+  /**
+   * Reads how much of a token the source account's signer may still spend, in atomic units, or
+   * `undefined` when it is unrestricted, such as an access key's remaining spending limit from
+   * Viem's `Actions.accessKey.getRemainingLimit`; called with these options as `this`. A send
+   * approves and pulls both the amount and the messaging fee in `token`, so it needs twice the
+   * quoted input of `token`, and approves and pulls the wrapped fee in `feeWrapper`, twice the
+   * fee. A quote either limit cannot cover is refused with `Funder.FundingLimitError`
+   * (`setting: 'spendLimit'`) before gas is estimated.
+   */
+  spendLimit?: SpendLimit | undefined
 }>
 
 /** The checked values a quote saves, so submission and status reuse them. */
@@ -121,7 +144,7 @@ type StargateQuoteData = Readonly<{
 type Call = Readonly<{ to: Address; data: Hex }>
 
 const defaultScanUrl = 'https://scan.layerzero-api.com'
-const maxQuoteTtlSeconds = 25
+const maxQuoteTtlMs = 25_000
 /** Rounds of scaling the sent amount by the quoted fee ratio before giving up. */
 const sizingRounds = 4
 /** Units the sized amount may step down while its receipt still covers the output. */
@@ -132,9 +155,8 @@ const sizingSteps = 2
  * landed.
  */
 const droppedAfterSeconds = 60
-/** Declared gas fees allow twice the estimated cost, so fee movement before signing still fits. */
-const feeHeadroom = 2n
-const hash32 = /^0x[\da-fA-F]{64}$/
+/** Base's chain ID, the preset's destination; a literal keeps `viem/chains` out of the bundle. */
+const baseChainId = 8453
 const scanStatuses: Readonly<Record<string, CrossChainStatus['status']>> = {
   INFLIGHT: 'pending',
   CONFIRMING: 'pending',
@@ -154,10 +176,11 @@ const scanStatuses: Readonly<Record<string, CrossChainStatus['status']>> = {
  */
 export const tempoUsdce = Object.freeze({
   oft: '0x8c76e2F6C5ceDA9AA7772e7efF30280226c44392',
-  token: usdce.addresses[4217],
+  // USDC.e on Tempo mainnet; literals keep `viem/tokens` out of the bundle.
+  token: '0x20c000000000000000000000b9537d11c60e8b50',
   feeWrapper: '0x0cEb237E109eE22374a567c6b09F373C73FA4cBb',
-  endpointIds: Object.freeze({ [base.id]: 30184 }),
-  destinationTokens: Object.freeze({ [base.id]: usdc.addresses[base.id] as Address }),
+  endpointIds: Object.freeze({ [baseChainId]: 30184 }),
+  destinationTokens: Object.freeze({ [baseChainId]: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913' }), // native USDC on Base
 } as const satisfies Omit<StargateRouteOptions, 'clients'>)
 
 /**
@@ -169,7 +192,7 @@ export function stargateRoute(
   options: StargateRouteOptions,
 ): CrossChainRoute<BoundedCrossChainQuote> {
   const settings = settingsOf(options)
-  const viem: Pick<RelayViem, 'clients' | 'settled'> = Object.freeze({
+  const viem: DeliveryState = Object.freeze({
     clients: settings.clients,
     settled: new Map(),
   })
@@ -179,6 +202,7 @@ export function stargateRoute(
       : typeof options.balance === 'function'
         ? options.balance.bind(options)
         : undefined
+  const spendLimit = options.spendLimit?.bind(options)
   return Object.freeze({
     name: settings.name,
     executionMode: 'bounded',
@@ -194,22 +218,51 @@ export function stargateRoute(
       if (lzTokenFee !== 0n || nativeFee <= 0n)
         throw new FundingError('Stargate messaging fee quote is malformed')
       const debit = amountLD + nativeFee
-      const held = sourceBalance ? await readSourceBalance(sourceBalance, request) : undefined
+      const held = sourceBalance
+        ? await readSourceBalance(sourceBalance, request, 'Stargate')
+        : undefined
       // Before estimating gas: a send the account cannot cover would revert in estimation.
-      assertCovers(request, held, debit, ', the messaging fee included')
-      const expiresAt = Math.min(nowSeconds() + settings.quoteTtlSeconds, request.deadline)
-      const data: StargateQuoteData = { dstEid, amountLD, nativeFee, validBefore: expiresAt }
+      assertCovers(request, held, debit, 'Stargate send', ', the messaging fee included')
+      if (spendLimit) {
+        // The fee's approve and wrap pull, and the amount's approve and send pull, each count
+        // against the source token's limit; the wrapped fee's approve and pull against LZD's.
+        await assertSpendLimit(spendLimit, request, settings.token, 2n * debit, 'Stargate send')
+        await assertSpendLimit(
+          spendLimit,
+          request,
+          settings.feeWrapper,
+          2n * nativeFee,
+          'Stargate send',
+        )
+      }
+      // `validBefore` is in Unix seconds, so the quote expires on the same whole second.
+      const validBefore = Math.floor(
+        Math.min(Date.now() + settings.quoteTtlMs, request.deadlineAt) / 1_000,
+      )
+      const expiresAt = validBefore * 1_000
+      const data: StargateQuoteData = { dstEid, amountLD, nativeFee, validBefore }
       // Fees are paid in the source token, which the account holds by construction.
       const asset = request.from.asset
-      const gas = await estimateGas(client, {
-        account: estimatingAccount(client, request.from.owner),
-        calls: sendCalls(settings, request, data),
-        feeToken: asset,
-      } as never)
+      const gas = await estimateSourceGas(
+        client,
+        {
+          account: estimatingAccount(client, request.from.owner),
+          calls: sendCalls(settings, request, data),
+          feeToken: asset,
+        },
+        request,
+        debit,
+      )
       const { maxFeePerGas } = await estimateFeesPerGas(client)
       const gasFee = feeAmount(client, gas * maxFeePerGas * feeHeadroom)
       // The same balance pays the gas, in the source token.
-      assertCovers(request, held, debit + gasFee, ', the messaging fee and gas included')
+      assertCovers(
+        request,
+        held,
+        debit + gasFee,
+        'Stargate send',
+        ', the messaging fee and gas included',
+      )
       // The messaging fee is debited in the source token on top of the amount sent, so it is part
       // of the input, and ranks routes like any other input.
       // The pool's fee is what the send carries beyond the exact output; both tokens have the same
@@ -263,12 +316,7 @@ export function stargateRoute(
           'Stargate source client must sign as the funding account',
         )
       const asset = request.from.asset
-      const budget = quote.fees
-        .filter(
-          (fee) =>
-            fee.kind === 'gas' && fee.network === request.from.network && same(fee.asset, asset),
-        )
-        .reduce((total, fee) => total + fee.amount, 0n)
+      const budget = gasBudget(quote.fees, request, asset)
       const prepared = (await prepareTransactionRequest(client, {
         account: client.account,
         calls: sendCalls(settings, request, data),
@@ -277,10 +325,10 @@ export function stargateRoute(
         validBefore: data.validBefore,
       } as never)) as unknown as { gas: bigint; maxFeePerGas?: bigint }
       // Gas limit times fee cap is the most the signed transaction can charge.
-      const cost = feeAmount(client, prepared.gas * (prepared.maxFeePerGas ?? 0n))
+      const cost = preparedCost(client, prepared)
       check(cost > 0n && cost <= budget, 'Stargate gas exceeds the quoted fee')
       request.signal.throwIfAborted()
-      check(data.validBefore > nowSeconds(), 'Stargate quote expired before signing')
+      check(data.validBefore * 1_000 > Date.now(), 'Stargate quote expired before signing')
       const serialized = await signTransaction(client, prepared as never)
       const hash = keccak256(serialized)
       // Saved before broadcasting: a run killed in between leaves the hash for `status`, and a send
@@ -290,7 +338,7 @@ export function stargateRoute(
       check(same(sent, hash), 'Stargate send hash is not the one saved')
       const receipt = await waitForTransactionReceipt(client, {
         hash,
-        timeout: untilDeadline(request.deadline),
+        timeout: untilDeadline(request.deadlineAt),
       })
       check(receipt.status === 'success', 'Stargate source transaction reverted')
       return { reference: hash }
@@ -312,7 +360,7 @@ type Settings = Readonly<{
   name: string
   scanUrl: string
   fetch: typeof globalThis.fetch
-  quoteTtlSeconds: number
+  quoteTtlMs: number
 }>
 
 function settingsOf(options: StargateRouteOptions): Settings {
@@ -323,15 +371,18 @@ function settingsOf(options: StargateRouteOptions): Settings {
   const name = options.name ?? 'stargate'
   if (typeof name !== 'string' || !name.trim())
     throw new InvalidConfigurationError('Stargate route name must be a non-empty string')
-  const ttl = options.quoteTtlSeconds ?? maxQuoteTtlSeconds
-  if (!Number.isSafeInteger(ttl) || ttl < 1 || ttl > maxQuoteTtlSeconds)
-    throw new InvalidConfigurationError('Stargate quoteTtlSeconds must be an integer from 1 to 25')
+  assertRenamed(options, { quoteTtlSeconds: 'quoteTtlMs' })
+  const ttl = options.quoteTtlMs ?? maxQuoteTtlMs
+  if (!Number.isSafeInteger(ttl) || ttl < 1_000 || ttl > maxQuoteTtlMs)
+    throw new InvalidConfigurationError('Stargate quoteTtlMs must be an integer from 1000 to 25000')
   if (
     options.balance !== undefined &&
     typeof options.balance !== 'boolean' &&
     typeof options.balance !== 'function'
   )
     throw new InvalidConfigurationError('Stargate balance must be a boolean or a function')
+  if (options.spendLimit !== undefined && typeof options.spendLimit !== 'function')
+    throw new InvalidConfigurationError('Stargate spendLimit must be a function')
   if (options.fetch !== undefined && typeof options.fetch !== 'function')
     throw new InvalidConfigurationError('Stargate fetch must be a function')
   return Object.freeze({
@@ -350,7 +401,7 @@ function settingsOf(options: StargateRouteOptions): Settings {
     name,
     scanUrl: scanUrlOf(options.scanUrl ?? defaultScanUrl),
     fetch: options.fetch ?? globalThis.fetch,
-    quoteTtlSeconds: ttl,
+    quoteTtlMs: ttl,
   })
 }
 
@@ -516,41 +567,11 @@ function quoteData(quote: BoundedCrossChainQuote, dstEid: number): StargateQuote
     data.amountLD <= 0n ||
     data.nativeFee <= 0n ||
     data.amountLD + data.nativeFee !== quote.maxAmountIn ||
-    data.validBefore !== quote.expiresAt
+    typeof data.validBefore !== 'number' ||
+    data.validBefore * 1_000 !== quote.expiresAt
   )
     throw new FundingError('Stargate quote data is malformed')
   return data as StargateQuoteData
-}
-
-/** The funding account's balance of the source token, checked to be a non-negative bigint. */
-async function readSourceBalance(
-  read: (account: EvmTokenAccount) => bigint | Promise<bigint>,
-  request: CrossChainRequest,
-): Promise<bigint> {
-  const held: unknown = await read(request.from)
-  if (typeof held !== 'bigint' || held < 0n)
-    throw new FundingError('Stargate source balance must be a non-negative bigint')
-  return held
-}
-
-/**
- * Refuses a quote whose debit the funding account does not hold, before anything is signed; an
- * unread balance refuses nothing.
- */
-function assertCovers(
-  request: CrossChainRequest,
-  held: bigint | undefined,
-  required: bigint,
-  what: string,
-): void {
-  // Stryker disable next-line ConditionalExpression: undefined < bigint is false, so the guard only narrows
-  if (held !== undefined && held < required)
-    throw new SourceBalanceError(
-      { network: request.from.network, asset: request.from.asset, required, held },
-      {
-        message: `Stargate send needs ${required} atomic units of ${request.from.asset}${what}; the funding account holds ${held}`,
-      },
-    )
 }
 
 /**
@@ -559,7 +580,7 @@ function assertCovers(
  */
 async function stargateStatus(
   settings: Settings,
-  viem: Pick<RelayViem, 'clients' | 'settled'>,
+  viem: DeliveryState,
   operation: CrossChainOperation<BoundedCrossChainQuote>,
   { signal }: Readonly<{ signal: AbortSignal }>,
 ): Promise<CrossChainStatus> {
@@ -627,8 +648,4 @@ async function stargateStatus(
     'LayerZero Scan delivery has no destination transaction',
   )
   return confirmedDelivery(viem, operation.request.to, Object.freeze([tx as Hex]), signal)
-}
-
-function check(condition: unknown, message: string): asserts condition {
-  if (!condition) throw new FundingError(message)
 }

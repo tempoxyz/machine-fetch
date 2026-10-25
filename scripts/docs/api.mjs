@@ -78,6 +78,14 @@ function silence(message) {
 
 const entryName = (pkg) => subpaths.get(pkg.name)
 
+// Each entry point's source file, whose @packageDocumentation comment introduces its section.
+const entrySources = new Map(
+  Object.entries(exports).map(([subpath, { types }]) => [
+    subpath === '.' ? 'machine-fetch' : `machine-fetch/${subpath.slice(2)}`,
+    types.replace(/^\.\/dist\//, 'src/').replace(/\.d\.ts$/, '.ts'),
+  ]),
+)
+
 /** Renders TSDoc nodes to inline Markdown. */
 function render(node) {
   if (!node) return ''
@@ -214,22 +222,32 @@ function signature(item, scope) {
     : publish(`const ${text}`, own)
 }
 
-/** A module's summary, from the leading comment of its source file. */
-function moduleSummary(name) {
+/** Replaces inline `{@link Target}` and `{@link Target | text}` tags with code spans, or plain names in code. */
+const LINK = /\{@link\s+([^}|]+?)\s*(?:\|\s*([^}]+?)\s*)?\}/g
+const inlineLinks = (text, code = false) =>
+  text.replace(LINK, (_, target, label) => (code ? (label ?? target) : `\`${label ?? target}\``))
+
+/** The summary of a source file's leading comment, without its block tags. */
+function fileSummary(path) {
   try {
-    const text = readFileSync(resolve('src/modules', `${name}.ts`), 'utf8')
+    const text = readFileSync(resolve(path), 'utf8')
     const block = /^\/\*\*([\s\S]*?)\*\//.exec(text)?.[1] ?? ''
-    return block
-      .split('\n')
-      .map((line) => line.replace(/^\s*\* ?/, ''))
-      .filter((line) => !line.startsWith('@module'))
-      .join(' ')
-      .replace(/\s+/g, ' ')
-      .trim()
+    return inlineLinks(
+      block
+        .split('\n')
+        .map((line) => line.replace(/^\s*\* ?/, ''))
+        .filter((line) => !/^@(module|packageDocumentation)\b/.test(line))
+        .join(' ')
+        .replace(/\s+/g, ' ')
+        .trim(),
+    )
   } catch {
     return ''
   }
 }
+
+/** A module's summary, from the leading comment of its source file. */
+const moduleSummary = (name) => fileSummary(`src/modules/${name}.ts`)
 
 const ORDER = [ApiItemKind.Function, ApiItemKind.Variable, ApiItemKind.Class, ApiItemKind.TypeAlias]
 const rank = (item) => (ORDER.indexOf(item.kind) + ORDER.length + 1) % (ORDER.length + 1)
@@ -256,7 +274,8 @@ function section(item, path, depth, lines, scope) {
       text.replace(/`[^`\n]+`/g, (span) => publish(span)),
       '',
     )
-  const text = signature(item, scope)
+  const raw = signature(item, scope)
+  const text = raw && inlineLinks(raw, true)
   if (text) {
     assertPublic(text, [...path, item.displayName].join('.'))
     lines.push('```ts', text, '```', '')
@@ -319,6 +338,8 @@ lines.push('')
 
 for (const pkg of packages) {
   lines.push(`## \`${entryName(pkg)}\``, '')
+  const intro = fileSummary(entrySources.get(entryName(pkg)))
+  if (intro) lines.push(intro, '')
   for (const member of [...pkg.entryPoints[0].members].sort(byName)) {
     if (member.kind !== ApiItemKind.Namespace) {
       section(member, [], 3, lines)

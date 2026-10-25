@@ -1,30 +1,46 @@
 import type {
   Funder,
   FunderResolution,
+  FundingQuote,
   PaymentPlan,
   PaymentPreparation,
+  PaymentQuote,
   TrustedField,
 } from '../interfaces/funder.js'
 import type {
   BeforePayment,
   MachineFetchOptions,
+  PaymentAuthorization,
   PaymentContext,
+  PaymentFailed,
   PaymentObservers,
   PaymentRequirement,
 } from '../interfaces/payment.js'
-import type { PaymentPolicy, ResolvedPaymentPolicy } from '../interfaces/policy.js'
+import type { AssetAmount, PaymentPolicy, ResolvedPaymentPolicy } from '../interfaces/policy.js'
 import { InvalidConfigurationError, InvalidPaymentError, LimitExceededError } from './errors.js'
 import { immutableSnapshot } from './immutable.js'
 import {
-  assertDeadlineSeconds,
+  assertDeadlineMs,
+  assertRenamed,
   assertRequirement,
   resolvePolicy,
   withDefaultDeadline,
 } from './policy.js'
+import { readReceipt } from './receipt.js'
 import { neverAborted } from './time.js'
-import { assertOperationId, assertPayer, canonicalIdentifier, isRecord } from './validate.js'
+import {
+  assertOperationId,
+  assertPayer,
+  assetKey,
+  canonicalIdentifier,
+  isAssetAmount,
+  isRecord,
+} from './validate.js'
 
-type PrepareOptions<context> = Pick<MachineFetchOptions<context>, 'allowRepay' | 'funders'> &
+type PrepareOptions<context> = Pick<
+  MachineFetchOptions<context>,
+  'allowRepay' | 'authorize' | 'funders'
+> &
   PaymentPolicy &
   PaymentObservers
 
@@ -33,24 +49,6 @@ const plans = new WeakSet<object>()
 
 /** Operation IDs one wrapper remembers as paid; the oldest is forgotten beyond this bound. */
 const maxPaidOperations = 10_000
-
-/**
- * Releases, by the payment context that prepared it, an operation ID whose preparation succeeded
- * but whose credential was never produced. Keyed by context identity, so only the request that
- * reserved an ID can release it.
- */
-const unsigned = new WeakMap<PaymentContext, () => void>()
-
-/**
- * Lets an operation ID pay again after its preparation succeeded but credential creation failed or
- * was cancelled. Adapters call it only when no credential was produced; a later preparation under
- * the same ID, or one already released or evicted, is unaffected.
- */
-export function releaseUnsigned(context: PaymentContext): void {
-  const release = unsigned.get(context)
-  unsigned.delete(context)
-  release?.()
-}
 
 const untrusted: ReadonlySet<TrustedField> = new Set()
 const trustedFields: readonly TrustedField[] = ['currency', 'decimals']
@@ -87,10 +85,15 @@ async function planSnapshot<context>(
     if (resolved !== selected) assertSamePayment(selected, resolved)
     const requirement = resolved === selected ? selected : immutableSnapshot(resolved)
     assertRequirement(requirement, policy, trusted)
-    return issue({ requirement, policy, funder })
+    return issue({ requirement, policy, funder, trusted: Object.freeze([...trusted]) })
   }
   assertRequirement(selected, policy, untrusted)
-  return issue({ requirement: selected, policy })
+  return issue({ requirement: selected, policy, trusted: Object.freeze([]) })
+}
+
+/** Whether a plan was issued by `Payment.plan` or the payment pipeline, unmodified. */
+export function isPlan(plan: unknown): plan is PaymentPlan<unknown> {
+  return typeof plan === 'object' && plan !== null && plans.has(plan)
 }
 
 /** A funder's resolution; a bare requirement vouches for no field. */
@@ -153,24 +156,108 @@ function sameOptional<value>(
 }
 
 /**
- * Runs the plan's funder, if any. Only plans returned by {@link planPayment} are accepted, so a
+ * Runs the plan's funder, if any. Only plans returned by `Payment.plan` are accepted, so a
  * modified copy cannot bypass the policy it was validated against.
  */
 export async function fundPayment<context = never>(
   paymentPlan: PaymentPlan<context>,
   context: Partial<PaymentContext> = {},
 ): Promise<PaymentPreparation<context> | undefined> {
-  if (!plans.has(paymentPlan))
-    throw new InvalidConfigurationError('Payment plans must come from planPayment')
+  assertPlan(paymentPlan)
   const operationId = context.operationId ?? crypto.randomUUID()
   assertOperationId(operationId)
   if (context.payer !== undefined) assertPayer(context.payer)
   return fund(paymentPlan, {
     operationId,
-    signal: context.signal ?? neverAborted,
+    signal: context.signal ?? neverAborted(),
     // Stryker disable next-line ConditionalExpression: fund drops an explicit undefined payer exactly like an omitted one
     ...(context.payer === undefined ? {} : { payer: context.payer }),
   })
+}
+
+function assertPlan(plan: PaymentPlan<unknown>): void {
+  if (!plans.has(plan))
+    throw new InvalidConfigurationError('Payment plans must come from Payment.plan')
+}
+
+/**
+ * Quotes how the plan's funder would fund it, without claiming an operation or moving funds.
+ * Quotes that exceed `maxFundingSpend` or have expired are dropped. The rest are ranked: quotes
+ * that debit nothing first, then each group of quotes whose first debit is in the same asset, in
+ * the order the groups first appear, cheapest first within a group.
+ */
+export async function quotePayment<context = never>(
+  paymentPlan: PaymentPlan<context>,
+  context: Partial<Pick<PaymentContext, 'payer' | 'signal'>> = {},
+): Promise<readonly PaymentQuote[]> {
+  assertPlan(paymentPlan)
+  if (context.payer !== undefined) assertPayer(context.payer)
+  const signal = context.signal ?? neverAborted()
+  signal.throwIfAborted()
+  const { funder, policy, requirement } = paymentPlan
+  if (!funder?.quote) return Object.freeze([])
+  const quotes: unknown = await funder.quote(
+    requirement,
+    Object.freeze({
+      policy: withDefaultDeadline(policy, funder.defaultDeadlineMs),
+      signal,
+      ...(context.payer === undefined ? {} : { payer: context.payer }),
+    }),
+  )
+  signal.throwIfAborted()
+  if (!Array.isArray(quotes) || !quotes.every(isFundingQuote))
+    throw new InvalidConfigurationError('Invalid funder quote')
+  const now = Date.now()
+  const valid = quotes
+    .filter((quote) => quote.expiresAt === undefined || quote.expiresAt > now)
+    .filter((quote) => withinFundingSpend(quote, policy.maxFundingSpend))
+    .map((quote) => immutableSnapshot({ ...quote, funder: funder.name }))
+  return Object.freeze(rankQuotes(valid))
+}
+
+function isFundingQuote(quote: unknown): quote is FundingQuote {
+  if (!isRecord(quote)) return false
+  const { expiresAt, fees, maxDebit, route } = quote
+  return (
+    typeof route === 'string' &&
+    Array.isArray(maxDebit) &&
+    maxDebit.every(isAssetAmount) &&
+    (fees === undefined || (Array.isArray(fees) && fees.every(isAssetAmount))) &&
+    (expiresAt === undefined || Number.isFinite(expiresAt))
+  )
+}
+
+function withinFundingSpend(
+  quote: FundingQuote,
+  limits: readonly AssetAmount[] | undefined,
+): boolean {
+  if (limits === undefined) return true
+  return quote.maxDebit.every((debit) => {
+    const limit = limits.find((limit) => assetKey(limit) === assetKey(debit))
+    return limit !== undefined && debit.amount <= limit.amount
+  })
+}
+
+function rankQuotes(quotes: readonly PaymentQuote[]): PaymentQuote[] {
+  const groups = new Map<string, number>()
+  const group = (quote: PaymentQuote) => {
+    const [first] = quote.maxDebit
+    if (!first) return -1
+    const key = assetKey(first)
+    if (!groups.has(key)) groups.set(key, groups.size)
+    return groups.get(key) as number
+  }
+  const ranked = quotes.map((quote) => ({
+    quote,
+    group: group(quote),
+    amount: quote.maxDebit[0]?.amount ?? 0n,
+  }))
+  ranked.sort(
+    (left, right) =>
+      left.group - right.group ||
+      Number(left.amount > right.amount) - Number(left.amount < right.amount),
+  )
+  return ranked.map(({ quote }) => quote)
 }
 
 async function fund<context>(
@@ -185,7 +272,7 @@ async function fund<context>(
     requirement,
     Object.freeze({
       operationId,
-      policy: withDefaultDeadline(policy, funder.defaultDeadlineSeconds),
+      policy: withDefaultDeadline(policy, funder.defaultDeadlineMs),
       signal,
       ...(payer === undefined ? {} : { payer }),
     }),
@@ -194,24 +281,63 @@ async function fund<context>(
   return prepared
 }
 
-/** Builds the shared fail-closed policy and funding pipeline. */
-export function createBeforePayment<context>(
+/**
+ * The shared fail-closed payment pipeline a protocol client is bound to. `beforePayment` plans,
+ * authorizes, and funds a payment; `paymentFailed` releases one whose signing failed; and
+ * `paymentSettled` reports how a paid request ended.
+ */
+export type PaymentLifecycle<context> = Readonly<{
+  beforePayment: BeforePayment<context>
+  paymentFailed: PaymentFailed
+  /**
+   * Settles every payment prepared under `context`: each authorization commits, since its
+   * credential may have reached the server. A response fires `onPaymentComplete`, an error
+   * `onPaymentFailed`; with no outcome the credential was handed to a host and no event fires.
+   */
+  paymentSettled(
+    context: PaymentContext,
+    outcome?: Readonly<{ response: Response }> | Readonly<{ error: unknown }> | undefined,
+  ): void
+}>
+
+/** One payment that passed preparation and has not settled. */
+type Prepared = Readonly<{
+  requirement: PaymentRequirement
+  authorization: PaymentAuthorization | undefined
+  /** Forgets the operation ID this payment reserved, while it still owns it. */
+  release: (() => void) | undefined
+}>
+
+/** Builds the shared fail-closed policy, authorization, and funding pipeline. */
+export function createPaymentLifecycle<context>(
   options: PrepareOptions<context>,
-): BeforePayment<context> {
+): PaymentLifecycle<context> {
   const policy = resolvePolicy(options)
   const funders = funderSnapshots(options.funders)
-  const { allowRepay = false } = options
+  const { allowRepay = false, authorize } = options
   if (typeof allowRepay !== 'boolean')
     throw new InvalidConfigurationError('allowRepay must be a boolean')
+  if (authorize !== undefined && typeof authorize !== 'function')
+    throw new InvalidConfigurationError('authorize must be a function')
   // In memory and per wrapper: operation IDs whose payment passed preparation, in insertion order,
   // each with the token of the preparation that committed it. Protocol clients retry a 402 by
   // signing again; without allowRepay one ID signs at most once.
   const paid = new Map<string, symbol>()
-  // IDs whose preparation is in flight. Kept apart from `paid` so that only a successful
+  // IDs whose preparation is in flight. Kept apart from \`paid\` so that only a successful
   // preparation evicts an older paid ID: a reservation that later fails forgets nothing.
-  const pending = new Set<string>()
+  const inFlight = new Set<string>()
+  // Payments prepared per request and not yet settled, keyed by the request's frozen context.
+  const unsettled = new WeakMap<PaymentContext, Prepared[]>()
+  // Requests whose failure `onPaymentFailed` already reported, so settlement reports it no more.
+  const reported = new WeakSet<PaymentContext>()
   // Captured once, like policy and funders: mutating the options later changes nothing.
-  const { onFundingComplete, onPaymentFailed, onPaymentReady, onPaymentRequired } = options
+  const {
+    onFundingComplete,
+    onPaymentComplete,
+    onPaymentFailed,
+    onPaymentReady,
+    onPaymentRequired,
+  } = options
   // Observers run beside the payment, never in front of it, and cannot alter its control flow.
   const notify = <event>(observer: ((event: event) => unknown) | undefined, event: event) => {
     // Stryker disable next-line ConditionalExpression: then(undefined) passes the event through unobserved; the guard only skips allocating promises
@@ -220,36 +346,53 @@ export function createBeforePayment<context>(
         .then(observer)
         .catch(() => undefined)
   }
-
-  /** Records a prepared ID as paid; only now may the oldest paid ID be forgotten. */
-  const commit = (operationId: string, context: PaymentContext) => {
-    const token = Symbol(operationId)
-    pending.delete(operationId)
-    paid.set(operationId, token)
-    if (paid.size > maxPaidOperations) paid.delete(paid.keys().next().value as string)
-    unsigned.set(context, () => {
-      if (paid.get(operationId) === token) paid.delete(operationId)
-    })
+  const failed = (
+    operationId: string,
+    requirement: PaymentRequirement,
+    cause: unknown,
+    credentials: number,
+  ) => {
+    const error = cause instanceof Error ? cause : new Error('Payment preparation failed')
+    notify(onPaymentFailed, { operationId, requirement, error, credentials })
+    return error
   }
 
-  return async (initial, context) => {
+  /**
+   * Records a prepared ID as paid; only now may the oldest paid ID be forgotten. Returns the
+   * release for a credential that is never produced, which forgets the ID only while this
+   * preparation still owns it.
+   */
+  const commit = (operationId: string) => {
+    const token = Symbol(operationId)
+    inFlight.delete(operationId)
+    paid.set(operationId, token)
+    if (paid.size > maxPaidOperations) paid.delete(paid.keys().next().value as string)
+    return () => {
+      if (paid.get(operationId) === token) paid.delete(operationId)
+    }
+  }
+
+  const beforePayment: BeforePayment<context> = async (initial, context) => {
     const { operationId, signal } = context
     let requirement = immutableSnapshot(initial)
     notify(onPaymentRequired, { operationId, requirement })
     let reserved = false
+    let authorization: PaymentAuthorization | undefined
     try {
       signal.throwIfAborted()
       if (!allowRepay) {
-        if (paid.has(operationId) || pending.has(operationId))
+        if (paid.has(operationId) || inFlight.has(operationId))
           throw new LimitExceededError(
             'Operation already prepared a payment; set allowRepay to pay again',
+            { hint: 'Set `allowRepay` to pay again under this operation ID, or skip the request.' },
           )
         // Reserved before any await, so concurrent payments under one ID cannot both pass.
-        pending.add(operationId)
+        inFlight.add(operationId)
         reserved = true
       }
       const paymentPlan = await planSnapshot(requirement, policy, funders)
       requirement = paymentPlan.requirement
+      authorization = authorizationOf(await authorize?.(paymentPlan, context))
       const prepared = await fund(paymentPlan, context)
       if (prepared?.funding && paymentPlan.funder)
         notify(onFundingComplete, {
@@ -260,15 +403,88 @@ export function createBeforePayment<context>(
         })
       notify(onPaymentReady, { operationId, requirement })
       signal.throwIfAborted()
-      if (reserved) commit(operationId, context)
+      const entries = unsettled.get(context) ?? []
+      entries.push({
+        requirement,
+        authorization,
+        release: reserved ? commit(operationId) : undefined,
+      })
+      unsettled.set(context, entries)
       return prepared
     } catch (cause) {
       // Nothing was signed, so the operation may pay later.
-      if (reserved) pending.delete(operationId)
-      const error = cause instanceof Error ? cause : new Error('Payment preparation failed')
-      notify(onPaymentFailed, { operationId, requirement, error })
-      throw error
+      if (reserved) inFlight.delete(operationId)
+      settle(authorization, 'release')
+      reported.add(context)
+      throw failed(operationId, requirement, cause, unsettled.get(context)?.length ?? 0)
     }
+  }
+
+  const paymentFailed: PaymentFailed = (error, context) => {
+    const entries = unsettled.get(context) ?? []
+    const entry = entries.pop()
+    if (!entry) return
+    // Nothing was signed or sent for this payment, so the operation may pay later.
+    entry.release?.()
+    settle(entry.authorization, 'release')
+    reported.add(context)
+    failed(context.operationId, entry.requirement, error, entries.length)
+  }
+
+  const paymentSettled: PaymentLifecycle<context>['paymentSettled'] = (context, outcome) => {
+    const entries = unsettled.get(context)
+    unsettled.delete(context)
+    const failureReported = reported.delete(context)
+    const last = entries?.at(-1)
+    if (!entries || !last) return
+    for (const entry of entries) settle(entry.authorization, 'commit')
+    const { operationId } = context
+    const { requirement } = last
+    const credentials = entries.length
+    if (outcome === undefined) return
+    if ('error' in outcome) {
+      // One event per request: a rejected retry or signing failure was already reported.
+      if (!failureReported) failed(operationId, requirement, outcome.error, credentials)
+      return
+    }
+    const receipt = readReceipt(outcome.response)
+    notify(onPaymentComplete, {
+      operationId,
+      requirement,
+      amount: requirement.amount,
+      credentials,
+      status: outcome.response.status,
+      ...(receipt ? { receipt } : {}),
+      ...(receipt?.transactionHash ? { transactionHash: receipt.transactionHash } : {}),
+    })
+  }
+
+  return Object.freeze({ beforePayment, paymentFailed, paymentSettled })
+}
+
+/** Builds only the pre-signing hook of {@link createPaymentLifecycle}. */
+export function createBeforePayment<context>(
+  options: PrepareOptions<context>,
+): BeforePayment<context> {
+  return createPaymentLifecycle(options).beforePayment
+}
+
+/** An authorize result as an authorization; anything else authorizes without settlement hooks. */
+function authorizationOf(value: unknown): PaymentAuthorization | undefined {
+  if (!isRecord(value)) return undefined
+  const { commit, release } = value
+  return Object.freeze({
+    ...(typeof commit === 'function' ? { commit: commit.bind(value) } : {}),
+    ...(typeof release === 'function' ? { release: release.bind(value) } : {}),
+  }) as PaymentAuthorization
+}
+
+/** Runs one settlement hook; its errors cannot change the payment's outcome. */
+function settle(authorization: PaymentAuthorization | undefined, kind: 'commit' | 'release'): void {
+  try {
+    authorization?.[kind]?.()
+  } catch {
+    // Settlement is bookkeeping beside a payment that already succeeded or failed.
   }
 }
 
@@ -278,14 +494,16 @@ function funderSnapshots<context>(
   return Object.freeze(
     funders.map((funder) => {
       const resolve = funder.resolve?.bind(funder)
-      const { defaultDeadlineSeconds } = funder
-      if (defaultDeadlineSeconds !== undefined)
-        assertDeadlineSeconds(defaultDeadlineSeconds, 'defaultDeadlineSeconds')
+      const quote = funder.quote?.bind(funder)
+      assertRenamed(funder, { defaultDeadlineSeconds: 'defaultDeadlineMs' })
+      const { defaultDeadlineMs } = funder
+      if (defaultDeadlineMs !== undefined) assertDeadlineMs(defaultDeadlineMs, 'defaultDeadlineMs')
       return Object.freeze({
         name: funder.name,
         enforcesFundingSpend: funder.enforcesFundingSpend === true,
-        ...(defaultDeadlineSeconds === undefined ? {} : { defaultDeadlineSeconds }),
+        ...(defaultDeadlineMs === undefined ? {} : { defaultDeadlineMs }),
         ...(resolve ? { resolve } : {}),
+        ...(quote ? { quote } : {}),
         prepare: funder.prepare.bind(funder),
       })
     }),

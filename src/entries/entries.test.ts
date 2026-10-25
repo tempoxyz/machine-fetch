@@ -7,11 +7,13 @@ import {
   mppxRequirement,
 } from '../adapters/mppx.js'
 import { fromX402, x402Fetch, x402Requirement } from '../adapters/x402.js'
+import { createBudget } from '../core/budget.js'
 import * as errors from '../core/errors.js'
 import { machineFetchFrom } from '../core/machine-fetch.js'
-import { fundPayment, planPayment } from '../core/prepare.js'
+import { fundPayment, planPayment, quotePayment } from '../core/prepare.js'
+import { readReceipt } from '../core/receipt.js'
 import * as refusals from '../core/refusals.js'
-import { crossChainFunder } from '../funders/cross-chain.js'
+import { crossChainFunder, OperationMismatchError } from '../funders/cross-chain.js'
 import { evmFunder, evmRoute } from '../funders/evm.js'
 import { evmAmount, evmTokenAccount } from '../funders/tokens.js'
 import * as root from '../index.js'
@@ -21,6 +23,7 @@ import { stargateRoute, tempoUsdce } from '../routes/stargate.js'
 import { fileStore } from '../stores/file.js'
 import { localStorageStore } from '../stores/local-storage.js'
 import { memoryStore } from '../stores/memory.js'
+import { deserialize, maxMetadataBytes, serialize } from '../stores/serialization.js'
 import * as crossChain from './cross-chain.js'
 import * as evm from './evm.js'
 import * as mppx from './mppx.js'
@@ -28,6 +31,7 @@ import * as privy from './privy.js'
 import * as relay from './relay.js'
 import * as stargate from './stargate.js'
 import * as file from './stores/file.js'
+import * as fileUnsupported from './stores/file-unsupported.js'
 import * as localStorage from './stores/local-storage.js'
 import * as memory from './stores/memory.js'
 import * as x402 from './x402.js'
@@ -42,8 +46,9 @@ const entries: readonly {
     name: 'machine-fetch',
     entry: root,
     modules: {
+      Budget: { create: createBudget },
       Errors: {
-        BaseError: errors.MachineFetchError,
+        BaseError: errors.BaseError,
         InvalidConfigurationError: errors.InvalidConfigurationError,
         OperationStoreError: errors.OperationStoreError,
       },
@@ -58,10 +63,10 @@ const entries: readonly {
       },
       MachineFetch: {
         DisposedError: errors.DisposedError,
-        create: mppxFetch,
         from: machineFetchFrom,
+        receipt: readReceipt,
       },
-      Payment: { fund: fundPayment, plan: planPayment },
+      Payment: { fund: fundPayment, plan: planPayment, quote: quotePayment },
       Policy: {
         InvalidPaymentError: errors.InvalidPaymentError,
         LimitExceededError: errors.LimitExceededError,
@@ -74,6 +79,7 @@ const entries: readonly {
     entry: mppx,
     modules: {
       MppxFetch: {
+        create: mppxFetch,
         client: fromMppx,
         createCredential: mppxCreateCredential,
         extension: mppxExtension,
@@ -98,7 +104,11 @@ const entries: readonly {
   {
     name: 'machine-fetch/cross-chain',
     entry: crossChain,
-    modules: { CrossChain: {}, CrossChainFunder: { create: crossChainFunder } },
+    modules: {
+      CrossChain: {},
+      CrossChainFunder: { create: crossChainFunder, OperationMismatchError },
+      OperationStore: { deserialize, maxMetadataBytes, serialize },
+    },
   },
   {
     name: 'machine-fetch/relay',
@@ -137,5 +147,20 @@ describe('public modules', () => {
       for (const [member, implementation] of Object.entries(members))
         expect(module[member]).toBe(implementation)
     }
+  })
+})
+
+describe('machine-fetch/stores/file outside Node.js', () => {
+  test('exports FileStore with the same members', () => {
+    expect(Object.keys(fileUnsupported)).toEqual(['FileStore'])
+    expect(Object.keys(fileUnsupported.FileStore)).toEqual(Object.keys(file.FileStore))
+  })
+
+  test('FileStore.create throws a configuration error instead of touching the filesystem', () => {
+    expect(() => fileUnsupported.FileStore.create({ directory: '/tmp/machine-fetch' })).toThrow(
+      new errors.InvalidConfigurationError(
+        'FileStore needs Node.js filesystem access; use MemoryStore, LocalStorageStore, or another operation store',
+      ),
+    )
   })
 })
