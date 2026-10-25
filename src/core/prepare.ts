@@ -176,7 +176,7 @@ export async function fundPayment<context = never>(
 
 function assertPlan(plan: PaymentPlan<unknown>): void {
   if (!plans.has(plan))
-    throw new InvalidConfigurationError('Payment plans must come from planPayment')
+    throw new InvalidConfigurationError('Payment plans must come from Payment.plan')
 }
 
 /**
@@ -303,6 +303,8 @@ export type PaymentLifecycle<context> = Readonly<{
 type Prepared = Readonly<{
   requirement: PaymentRequirement
   authorization: PaymentAuthorization | undefined
+  /** Forgets the operation ID this payment reserved, while it still owns it. */
+  release: (() => void) | undefined
 }>
 
 /** Builds the shared fail-closed policy, authorization, and funding pipeline. */
@@ -316,11 +318,15 @@ export function createPaymentLifecycle<context>(
     throw new InvalidConfigurationError('allowRepay must be a boolean')
   if (authorize !== undefined && typeof authorize !== 'function')
     throw new InvalidConfigurationError('authorize must be a function')
-  // In memory and per wrapper: operation IDs whose payment passed preparation, in insertion order.
-  // Protocol clients retry a 402 by signing again; without allowRepay one ID signs at most once.
-  const paid = new Set<string>()
+  // In memory and per wrapper: operation IDs whose payment passed preparation, in insertion order,
+  // each with the token of the preparation that committed it. Protocol clients retry a 402 by
+  // signing again; without allowRepay one ID signs at most once.
+  const paid = new Map<string, symbol>()
+  // IDs whose preparation is in flight. Kept apart from \`paid\` so that only a successful
+  // preparation evicts an older paid ID: a reservation that later fails forgets nothing.
+  const inFlight = new Set<string>()
   // Payments prepared per request and not yet settled, keyed by the request's frozen context.
-  const pending = new WeakMap<PaymentContext, Prepared[]>()
+  const unsettled = new WeakMap<PaymentContext, Prepared[]>()
   // Captured once, like policy and funders: mutating the options later changes nothing.
   const {
     onFundingComplete,
@@ -348,6 +354,21 @@ export function createPaymentLifecycle<context>(
     return error
   }
 
+  /**
+   * Records a prepared ID as paid; only now may the oldest paid ID be forgotten. Returns the
+   * release for a credential that is never produced, which forgets the ID only while this
+   * preparation still owns it.
+   */
+  const commit = (operationId: string) => {
+    const token = Symbol(operationId)
+    inFlight.delete(operationId)
+    paid.set(operationId, token)
+    if (paid.size > maxPaidOperations) paid.delete(paid.keys().next().value as string)
+    return () => {
+      if (paid.get(operationId) === token) paid.delete(operationId)
+    }
+  }
+
   const beforePayment: BeforePayment<context> = async (initial, context) => {
     const { operationId, signal } = context
     let requirement = immutableSnapshot(initial)
@@ -357,14 +378,13 @@ export function createPaymentLifecycle<context>(
     try {
       signal.throwIfAborted()
       if (!allowRepay) {
-        if (paid.has(operationId))
+        if (paid.has(operationId) || inFlight.has(operationId))
           throw new LimitExceededError(
             'Operation already prepared a payment; set allowRepay to pay again',
           )
         // Reserved before any await, so concurrent payments under one ID cannot both pass.
-        paid.add(operationId)
+        inFlight.add(operationId)
         reserved = true
-        if (paid.size > maxPaidOperations) paid.delete(paid.values().next().value as string)
       }
       const paymentPlan = await planSnapshot(requirement, policy, funders)
       requirement = paymentPlan.requirement
@@ -379,31 +399,35 @@ export function createPaymentLifecycle<context>(
         })
       notify(onPaymentReady, { operationId, requirement })
       signal.throwIfAborted()
-      const entries = pending.get(context) ?? []
-      entries.push({ requirement, authorization })
-      pending.set(context, entries)
+      const entries = unsettled.get(context) ?? []
+      entries.push({
+        requirement,
+        authorization,
+        release: reserved ? commit(operationId) : undefined,
+      })
+      unsettled.set(context, entries)
       return prepared
     } catch (cause) {
       // Nothing was signed, so the operation may pay later.
-      if (reserved) paid.delete(operationId)
+      if (reserved) inFlight.delete(operationId)
       settle(authorization, 'release')
-      throw failed(operationId, requirement, cause, pending.get(context)?.length ?? 0)
+      throw failed(operationId, requirement, cause, unsettled.get(context)?.length ?? 0)
     }
   }
 
   const paymentFailed: PaymentFailed = (error, context) => {
-    const entries = pending.get(context) ?? []
+    const entries = unsettled.get(context) ?? []
     const entry = entries.pop()
     if (!entry) return
     // Nothing was signed or sent for this payment, so the operation may pay later.
-    paid.delete(context.operationId)
+    entry.release?.()
     settle(entry.authorization, 'release')
     failed(context.operationId, entry.requirement, error, entries.length)
   }
 
   const paymentSettled: PaymentLifecycle<context>['paymentSettled'] = (context, outcome) => {
-    const entries = pending.get(context)
-    pending.delete(context)
+    const entries = unsettled.get(context)
+    unsettled.delete(context)
     const last = entries?.at(-1)
     if (!entries || !last) return
     for (const entry of entries) settle(entry.authorization, 'commit')

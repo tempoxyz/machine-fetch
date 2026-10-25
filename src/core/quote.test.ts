@@ -102,7 +102,7 @@ describe('quotePayment', () => {
   test('rejects copied plans, invalid payers, and aborted signals', async () => {
     const plan = await planPayment(requirement, { funders: [funder([])] })
     await expect(quotePayment({ ...plan })).rejects.toThrowError(
-      new InvalidConfigurationError('Payment plans must come from planPayment'),
+      new InvalidConfigurationError('Payment plans must come from Payment.plan'),
     )
     await expect(quotePayment(plan, { payer: ' ' })).rejects.toThrowError(
       new InvalidConfigurationError('Payer must be a non-empty string'),

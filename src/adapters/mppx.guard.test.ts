@@ -158,6 +158,31 @@ describe('polyfilled Mppx clients', () => {
     expect(sign).not.toHaveBeenCalled()
   })
 
+  test.each<{ name: string; explicit: boolean }>([
+    { name: 'the default transport', explicit: false },
+    { name: 'the polyfilled global passed as fetch', explicit: true },
+  ])('keeps policy in front of a polyfill installed as $name', async ({ explicit }) => {
+    const polyfill = clientMethod()
+    const { method, sign } = clientMethod()
+    const raw = alwaysPaymentRequired()
+    globalThis.fetch = raw
+    Mppx.create({ methods: [polyfill.method] })
+    expect(globalThis.fetch).not.toBe(raw)
+    const fetch = mppxFetch({
+      methods: [method],
+      maxPayment: limit(1n),
+      ...(explicit ? { fetch: globalThis.fetch } : {}),
+    })
+
+    await expect(fetch('https://api.example.com/')).rejects.toStrictEqual(
+      new LimitExceededError('Payment exceeds maxPayment'),
+    )
+    // Mppx unwraps its own payment wrappers into the raw transport, so the polyfill never answers.
+    expect(raw).toHaveBeenCalledOnce()
+    expect(polyfill.sign).not.toHaveBeenCalled()
+    expect(sign).not.toHaveBeenCalled()
+  })
+
   test('rejects a client whose raw fetch is a payment wrapper', () => {
     const { method } = clientMethod()
     const paying = Mppx.create({

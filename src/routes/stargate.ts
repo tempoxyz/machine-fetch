@@ -264,6 +264,9 @@ export function stargateRoute(
       )
       // The messaging fee is debited in the source token on top of the amount sent, so it is part
       // of the input, and ranks routes like any other input.
+      // The pool's fee is what the send carries beyond the exact output; both tokens have the same
+      // decimals. Declared inside the input, so the funder's same-currency cap admits exactly it.
+      const poolFee = amountLD - request.amountOut
       return immutableSnapshot({
         amountIn: debit,
         maxAmountIn: debit,
@@ -287,6 +290,17 @@ export function stargateRoute(
             amount: gasFee,
             includedInAmountIn: false,
           },
+          ...(poolFee > 0n
+            ? [
+                {
+                  kind: 'provider' as const,
+                  network: request.from.network,
+                  asset,
+                  amount: poolFee,
+                  includedInAmountIn: true,
+                },
+              ]
+            : []),
         ],
       })
     },

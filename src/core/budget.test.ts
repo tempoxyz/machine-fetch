@@ -140,7 +140,7 @@ describe('createBudget', () => {
     const budget = createBudget({ total: { value: '1', currency: 'USD' } })
     const copy = { ...(await plan(1n, usd)) }
     expect(() => budget(copy, context)).toThrowError(
-      new InvalidConfigurationError('Payment plans must come from planPayment'),
+      new InvalidConfigurationError('Payment plans must come from Payment.plan'),
     )
   })
 

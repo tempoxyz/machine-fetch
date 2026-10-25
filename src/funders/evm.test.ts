@@ -136,10 +136,87 @@ test('links the request signal to EVM execution', async () => {
       }),
     ],
   })
-  await expect(funder.prepare(requirement, { ...context, signal: controller.signal })).rejects.toBe(
-    reason,
+  await expect(
+    funder.prepare(requirement, { ...context, signal: controller.signal }),
+  ).rejects.toStrictEqual(
+    new FundingRecoveryError(operationId, {
+      cause: reason,
+      message:
+        'EVM funding stopped after route execution started; reconcile operation attempt-1 before retrying',
+    }),
   )
   expect(observed).toBe(reason)
+})
+
+test('keeps the account locked until a cancelled route settles', async () => {
+  const controller = new AbortController()
+  const reason = new Error('cancelled')
+  let held = 0n
+  let settle = () => {}
+  const execute = vi.fn(
+    () =>
+      new Promise<undefined>((resolve) => {
+        settle = () => {
+          held = 100n
+          resolve(undefined)
+        }
+      }),
+  )
+  const funder = evmFunder({
+    outputs: [target],
+    inputs: [usdc],
+    client: () => client,
+    balance: ({ token }) => (token.address === targetAddress ? held : 1000n),
+    routes: [route({ execute })],
+  })
+  const first = funder.prepare(requirement, { ...context, signal: controller.signal })
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce())
+  const queued = funder.prepare(requirement, context)
+  controller.abort(reason)
+
+  await expect(first).rejects.toBeInstanceOf(FundingRecoveryError)
+  await new Promise((resolve) => setImmediate(resolve))
+  expect(execute).toHaveBeenCalledOnce()
+  settle()
+  await expect(queued).resolves.toMatchObject({ funding: { status: 'available' } })
+  expect(execute).toHaveBeenCalledOnce()
+})
+
+test('releases the account lock when a payment is cancelled before route execution', async () => {
+  const controller = new AbortController()
+  const reason = new Error('cancelled')
+  let held = 0n
+  let quoted = () => {}
+  const quoting = new Promise<void>((resolve) => {
+    quoted = resolve
+  })
+  const quote = vi
+    .fn()
+    .mockImplementationOnce(() => {
+      quoted()
+      return new Promise(() => undefined)
+    })
+    .mockReturnValue({ amountIn: 50n })
+  const execute = vi.fn(() => {
+    held = 100n
+    return undefined
+  })
+  const funder = evmFunder({
+    outputs: [target],
+    inputs: [usdc],
+    client: () => client,
+    balance: ({ token }) => (token.address === targetAddress ? held : 1000n),
+    routes: [route({ quote, execute })],
+  })
+  const first = funder.prepare(requirement, { ...context, signal: controller.signal })
+  await quoting
+  const queued = funder.prepare(requirement, context)
+  controller.abort(reason)
+
+  await expect(first).rejects.toBe(reason)
+  // The first payment's quote never settles; only the released lock lets this one run.
+  await expect(queued).resolves.toMatchObject({ funding: { status: 'acquired' } })
+  expect(execute).toHaveBeenCalledOnce()
 })
 
 test('cancels EVM quotes before submission', async () => {
@@ -1741,11 +1818,17 @@ test('accepts a provider-managed route reporting actual spend above its estimate
 })
 
 describe('evmFunder acquisition timeout', () => {
-  test('times out a hung route, reports recovery, and releases the account lock', async () => {
+  test('times out a hung route, reports recovery, and keeps the account locked until it settles', async () => {
     vi.useFakeTimers()
     try {
       let held = 0n
-      const execute = vi.fn(() => new Promise<undefined>(() => undefined))
+      let settle = () => {}
+      const execute = vi.fn(
+        () =>
+          new Promise<undefined>((resolve) => {
+            settle = () => resolve(undefined)
+          }),
+      )
       const source = evmFunder({
         outputs: [target],
         inputs: [usdc],
@@ -1758,8 +1841,11 @@ describe('evmFunder acquisition timeout', () => {
       const hungResult = Promise.resolve(hung).catch((error: unknown) => error)
       // Queued behind the hung acquisition, with a deadline that outlasts it.
       await vi.advanceTimersByTimeAsync(20_000)
-      held = 100n
       const queued = source.prepare(requirement, context)
+      let queuedSettled = false
+      void Promise.resolve(queued).finally(() => {
+        queuedSettled = true
+      })
       await vi.advanceTimersByTimeAsync(11_000)
       expect(await hungResult).toStrictEqual(
         new FundingRecoveryError(operationId, {
@@ -1767,6 +1853,11 @@ describe('evmFunder acquisition timeout', () => {
             'EVM funding timed out after route execution started; reconcile operation attempt-1 before retrying',
         }),
       )
+      // The hung route still holds the account, so the queued payment cannot buy the same shortfall.
+      expect(queuedSettled).toBe(false)
+      held = 100n
+      settle()
+      await vi.advanceTimersByTimeAsync(0)
       await expect(queued).resolves.toMatchObject({ funding: { status: 'available' } })
       expect(execute).toHaveBeenCalledOnce()
     } finally {

@@ -4,7 +4,7 @@ import type { Funder, PaymentPlan, PaymentPreparation, TrustedField } from '../i
 import type { PaymentContext, PaymentRequirement } from '../interfaces/payment.js'
 import { InvalidConfigurationError, InvalidPaymentError, LimitExceededError } from './errors.js'
 import { resolvePolicy } from './policy.js'
-import { createBeforePayment, fundPayment, planPayment } from './prepare.js'
+import { createBeforePayment, createPaymentLifecycle, fundPayment, planPayment } from './prepare.js'
 import { neverAborted } from './time.js'
 
 const asset = `0x${'ab'.repeat(20)}`
@@ -32,7 +32,7 @@ const receipt = { status: 'available', network: requirement.network, asset, amou
 
 const configuration = (message: string) => new InvalidConfigurationError(message)
 const changed = configuration('Funder resolution changed the selected payment')
-const forged = configuration('Payment plans must come from planPayment')
+const forged = configuration('Payment plans must come from Payment.plan')
 const unenforced = configuration('Funder does not enforce maxFundingSpend')
 
 function context(signal: AbortSignal = neverAborted()): PaymentContext {
@@ -794,14 +794,16 @@ describe('fundPayment', () => {
 describe('createBeforePayment', () => {
   function pipeline(funders: readonly Funder[], policy = {}) {
     const events: MachineFetchEvent[] = []
-    const beforePayment = createBeforePayment({
+    const { beforePayment, paymentFailed } = createPaymentLifecycle({
       funders,
       ...policy,
       ...observe((event) => {
         events.push(event)
       }),
     })
-    return { beforePayment, events }
+    // A credential that was never produced, as an adapter reports it.
+    const unsigned = (context: PaymentContext) => paymentFailed(new Error('signer down'), context)
+    return { beforePayment, events, unsigned }
   }
 
   const repaid = new LimitExceededError(
@@ -873,6 +875,61 @@ describe('createBeforePayment', () => {
 
     await expect(pay(1)).rejects.toStrictEqual(repaid)
     await expect(pay(0)).resolves.toBeUndefined()
+  })
+
+  test('forgets no paid operation ID for a preparation that fails at the bound', async () => {
+    const prepare = vi.fn<Funder['prepare']>(() => undefined)
+    const { beforePayment } = pipeline([{ name: 'wallet', prepare }])
+    const pay = (index: number) =>
+      beforePayment(requirement, { ...context(), operationId: `operation-${index}` })
+    for (let index = 0; index < 10_000; index++) await pay(index)
+
+    prepare.mockRejectedValueOnce(new Error('route down'))
+    await expect(pay(10_000)).rejects.toThrow('route down')
+
+    await expect(pay(0)).rejects.toStrictEqual(repaid)
+  })
+
+  test.each<{ name: string; release: 'own' | 'none' | 'stale'; second: 'paid' | 'rejected' }>([
+    { name: 'released by its own context', release: 'own', second: 'paid' },
+    { name: 'never released', release: 'none', second: 'rejected' },
+    { name: 'released by another context', release: 'stale', second: 'rejected' },
+  ])('lets an unsigned operation pay again when $name: $second', async ({ release, second }) => {
+    const { beforePayment, unsigned } = pipeline([{ name: 'wallet', prepare: () => undefined }])
+    const first = context()
+    await beforePayment(requirement, first)
+
+    if (release === 'own') unsigned(first)
+    if (release === 'stale') unsigned(context())
+    const again = beforePayment(requirement, context())
+
+    if (second === 'paid') await expect(again).resolves.toBeUndefined()
+    else await expect(again).rejects.toStrictEqual(repaid)
+  })
+
+  test('releases an unsigned operation once, never a later payment under its ID', async () => {
+    const { beforePayment, unsigned } = pipeline([{ name: 'wallet', prepare: () => undefined }])
+    const first = context()
+    await beforePayment(requirement, first)
+    unsigned(first)
+    await beforePayment(requirement, context())
+
+    unsigned(first)
+
+    await expect(beforePayment(requirement, context())).rejects.toStrictEqual(repaid)
+  })
+
+  test('keeps a later payment when a forgotten operation releases', async () => {
+    const { beforePayment, unsigned } = pipeline([{ name: 'wallet', prepare: () => undefined }])
+    const first = context()
+    await beforePayment(requirement, first)
+    for (let index = 0; index < 10_000; index++)
+      await beforePayment(requirement, { ...context(), operationId: `operation-${index}` })
+    await beforePayment(requirement, context())
+
+    unsigned(first)
+
+    await expect(beforePayment(requirement, context())).rejects.toStrictEqual(repaid)
   })
 
   test.each([null, 'true', 1])('rejects allowRepay %s', (allowRepay) => {

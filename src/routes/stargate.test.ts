@@ -381,9 +381,64 @@ describe('quote', () => {
           amount: 220n,
           includedInAmountIn: false,
         },
+        {
+          kind: 'provider',
+          network: 'eip155:4217',
+          asset: token,
+          amount: 1n,
+          includedInAmountIn: true,
+        },
       ],
     })
     expect(Object.isFrozen(quote)).toBe(true)
+  })
+
+  test('declares no pool fee when the pool charges none', async () => {
+    const f = setup()
+    f.oftState.received = (amountLD) => amountLD
+    const quote = await f.route.quote(request())
+    expect(quote.fees.map(({ kind, amount }) => [kind, amount])).toStrictEqual([
+      ['provider', 1_000n],
+      ['gas', 220n],
+    ])
+  })
+
+  test.each<{ name: string; received: (amountLD: bigint) => bigint }>([
+    { name: 'its declared pool fee', received: (amountLD) => amountLD - amountLD / 10_000n },
+    { name: 'no pool fee', received: (amountLD) => amountLD },
+  ])('passes the same-currency cap with $name at zero slippage', async ({ received }) => {
+    const f = setup({ sourceAccount: undefined })
+    f.oftState.received = received
+    const input = request()
+    const funder = crossChainFunder({
+      from: input.from,
+      to: input.to,
+      routes: [f.route],
+      operations: memoryStore(),
+      balance: () => 0n,
+    })
+    const failure = await rejection(
+      funder.prepare(
+        {
+          protocol: 'x402',
+          method: 'exact',
+          intent: 'charge',
+          network: input.to.network,
+          asset: input.to.asset,
+          amount: input.amountOut,
+        },
+        {
+          operationId: 'operation',
+          signal,
+          policy: { sameCurrencyOnly: true, maxSlippageBps: 0, deadlineMs: 30_000 },
+        },
+      ),
+    )
+    // Selected and submitted: only the missing signer stops it.
+    expect(failure).not.toBeInstanceOf(NoRouteError)
+    expect(failure).toMatchObject({
+      cause: { shortMessage: 'Stargate source client must sign as the funding account' },
+    })
   })
 
   test('estimates gas for the five calls together, paying fees in the source token', async () => {

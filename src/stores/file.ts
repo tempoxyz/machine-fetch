@@ -30,8 +30,10 @@ const firstGeneration = /^([\da-f]{64})\.json$/
 const temporaryFile = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\.tmp$/
 
 /**
- * Generations kept per operation ID. Each read walks every generation, so a bound keeps reads
- * cheap; an ID released this many times is almost certainly a retry loop, and further claims fail.
+ * Generations a claim may create per operation ID. Each read walks every generation, so a bound
+ * keeps reads cheap; an ID released this many times is almost certainly a retry loop, and further
+ * claims fail. Reads still walk past it, so generations that earlier versions, which had no bound,
+ * wrote beyond it stay visible.
  */
 const maxGenerations = 100
 
@@ -58,9 +60,9 @@ export type FileStoreOptions = Readonly<{
  * stores written by, and workers running, earlier versions contend for the same claims.
  *
  * The directory must be owned by the current user and not writable by group or others, since
- * anyone who can write it can forge or erase claims. Each ID keeps at most 100
- * generations. Temporary files older than an hour, left by interrupted writes, are removed on
- * creation.
+ * anyone who can write it can forge or erase claims. A claim creates at most 100 generations per
+ * ID; reads also see later generations that earlier versions wrote. Temporary files older than an
+ * hour, left by interrupted writes, are removed on creation.
  */
 export function fileStore(options: FileStoreOptions): CrossChainOperationStore {
   const directory: unknown = isRecord(options) ? options.directory : undefined
@@ -80,7 +82,7 @@ export function fileStore(options: FileStoreOptions): CrossChainOperationStore {
   /** The newest generation for an ID, with its raw record and reference file. */
   const latest = async (id: string) => {
     let found: { generation: number; record: string } | undefined
-    for (let generation = 0; generation < maxGenerations; generation++) {
+    for (let generation = 0; ; generation++) {
       const record = await read(path(id, generation, 'json'))
       if (record === undefined) break
       found = { generation, record }
@@ -160,7 +162,7 @@ export function fileStore(options: FileStoreOptions): CrossChainOperationStore {
         const current = await latest(id)
         if (current && current.reference !== releasedReference) return false
         const generation = current ? current.generation + 1 : 0
-        if (generation === maxGenerations)
+        if (generation >= maxGenerations)
           throw new OperationStoreError('Operation ID has reached its generation limit')
         return publish(root, path(id, generation, 'json'), record)
       })()

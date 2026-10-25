@@ -74,7 +74,7 @@ export function createBudget<const total extends BudgetTotal>(
 
   const authorize = <context>(plan: PaymentPlan<context>, _context: PaymentContext) => {
     if (!isPlan(plan))
-      throw new InvalidConfigurationError('Payment plans must come from planPayment')
+      throw new InvalidConfigurationError('Payment plans must come from Payment.plan')
     const decimals = money ? currencyDecimals(plan.requirement, plan.trusted, total) : 0
     if (!money && assetKey(plan.requirement) !== assetKey(total))
       throw new LimitExceededError('Payment asset is outside the budget')

@@ -2513,7 +2513,10 @@ type Options = Readonly<{
         request: CrossChain.Request;
     }>) => RelayProtocolRoute.Limits | Promise<RelayProtocolRoute.Limits>) | undefined;
     /**
-     * Sign and submit the revalidated quote within the saved `limits`.
+     * Sign and submit the revalidated quote within the saved `limits`. The returned `reference`
+     * names the submission for `status` and recovery, such as a custody transaction ID, and is
+     * saved once this callback returns, so a crash while it broadcasts leaves the operation without
+     * a reference. The default saves Relay's request ID before signing instead.
      * @default signs the verified steps with the source client, refusing any transaction whose gas could exceed `limits`
      */
     submit?: ((input: Readonly<{

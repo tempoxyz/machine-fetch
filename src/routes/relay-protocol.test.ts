@@ -385,29 +385,16 @@ describe('relayProtocolRoute', () => {
     expect(Object.isFrozen(data)).toBe(false)
   })
 
-  test('saves the request ID as the reference before submitting', async () => {
-    const order: string[] = []
-    const submit = vi.fn<NonNullable<RelayProtocolRouteOptions['submit']>>(() => {
-      order.push('submit')
-      return { reference: 'relay-request' }
-    })
-    const saveReference = vi.fn(async (reference: string) => {
-      order.push(`save ${reference}`)
-    })
+  test('leaves the reference a custom submit returns for the funder to save', async () => {
+    const saveReference = vi.fn(async () => undefined)
+    const submit = vi.fn<NonNullable<RelayProtocolRouteOptions['submit']>>(() => ({
+      reference: 'custody-transfer',
+    }))
     const { relay } = route(providerQuote(), { submit })
     await expect(
       relay.submit({ quote: savedQuote(), request, saveReference }),
-    ).resolves.toStrictEqual({ reference: 'relay-request' })
-    expect(order).toStrictEqual(['save relay-request', 'submit'])
-  })
-
-  test('submits nothing when the reference cannot be saved', async () => {
-    const { relay, submit } = route()
-    const cause = new Error('storage down')
-    await expect(
-      relay.submit({ quote: savedQuote(), request, saveReference: () => Promise.reject(cause) }),
-    ).rejects.toBe(cause)
-    expect(submit).not.toHaveBeenCalled()
+    ).resolves.toStrictEqual({ reference: 'custody-transfer' })
+    expect(saveReference).not.toHaveBeenCalled()
   })
 
   test.each([

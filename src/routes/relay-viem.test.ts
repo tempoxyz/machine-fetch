@@ -1232,6 +1232,29 @@ describe('submit', () => {
     })
   })
 
+  test('saves the request ID as the reference before signing', async () => {
+    const { route, request, quote, source } = await quoted()
+    const sent: number[] = []
+    const saveReference = vi.fn(async (_reference: string) => {
+      sent.push(source.sent.length)
+    })
+    await expect(route.submit({ quote, request, saveReference })).resolves.toEqual({
+      reference: requestId,
+    })
+    expect(saveReference).toHaveBeenCalledExactlyOnceWith(requestId)
+    expect(sent).toStrictEqual([0])
+    expect(source.sent).toHaveLength(1)
+  })
+
+  test('submits nothing when the request ID cannot be saved', async () => {
+    const { route, request, quote, source } = await quoted()
+    const cause = new Error('storage down')
+    await expect(
+      route.submit({ quote, request, saveReference: () => Promise.reject(cause) }),
+    ).rejects.toBe(cause)
+    expect(source.sent).toHaveLength(0)
+  })
+
   test('signs each call in order on other chains, within one gas budget', async () => {
     const request = relayRequest({
       from: baseUsdcAccount(relayAccount.address),
