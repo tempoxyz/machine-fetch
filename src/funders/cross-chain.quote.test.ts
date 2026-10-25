@@ -14,6 +14,7 @@ import type {
 } from '../interfaces/cross-chain.js'
 import type { FundContext, QuoteContext } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
+import { memoryStore } from '../stores/memory.js'
 import { crossChainFunder } from './cross-chain.js'
 
 const now = 1_800_000_000_000
@@ -418,33 +419,49 @@ describe('metadata and completion', () => {
     expect(complete).toHaveBeenCalledWith('attempt')
   })
 
-  test('does not record an operation with no submission reference', async () => {
-    const complete = vi.fn()
-    const state = store({ complete })
-    const f = crossChainFunder({
-      from: ousd,
-      to,
-      routes: [route('relay', () => 101n)],
-      balance: () => 100n,
-      operations: state.operations,
-      pollIntervalMs: 1,
-    })
-    const request = {
-      amountOut: 100n,
-      deadlineAt: now + 60_000,
-      from: ousd,
-      maxSlippageBps: 50,
-      operationId: 'attempt',
-      to,
-    }
-    await state.operations.claim({
-      id: 'attempt',
-      route: 'relay',
-      requirementKey: 'key',
-      request,
-      quote: bounded({ ...request, signal }, 101n),
-    })
-    await expect(f.recover('attempt')).resolves.toMatchObject({ status: 'acquired' })
-    expect(complete).not.toHaveBeenCalled()
-  })
+  test.each([
+    { name: 'a recording store', persistent: false },
+    { name: 'a memory store, which prunes it afterwards', persistent: true },
+  ])(
+    'records a recovered operation that saved no submission reference in $name',
+    async ({ persistent }) => {
+      const complete = vi.fn()
+      const state = store({ complete })
+      const operations = persistent ? memoryStore() : state.operations
+      const f = crossChainFunder({
+        from: ousd,
+        to,
+        routes: [route('relay', () => 101n)],
+        balance: () => 100n,
+        operations,
+        pollIntervalMs: 1,
+      })
+      const request = {
+        amountOut: 100n,
+        deadlineAt: now + 60_000,
+        from: ousd,
+        maxSlippageBps: 50,
+        operationId: 'attempt',
+        to,
+      }
+      await operations.claim({
+        id: 'attempt',
+        route: 'relay',
+        requirementKey: 'key',
+        request,
+        quote: bounded({ ...request, signal }, 101n),
+      })
+      await expect(f.recover('attempt')).resolves.toMatchObject({ status: 'acquired' })
+      if (!persistent) {
+        expect(complete).toHaveBeenCalledWith('attempt')
+        return
+      }
+      const completed = await operations.get('attempt')
+      expect(completed?.reference).toBeUndefined()
+      expect(completed?.completedAt).toEqual(expect.any(Number))
+      expect(await operations.prune?.({ completedBefore: new Date(Date.now() + 1) })).toEqual([
+        'attempt',
+      ])
+    },
+  )
 })

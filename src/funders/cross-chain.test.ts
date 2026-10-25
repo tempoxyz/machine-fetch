@@ -296,6 +296,27 @@ describe('configuration', () => {
       options: { deadlineMs },
       error: configuration('deadlineMs must be an integer from 1 to 86400000'),
     })),
+    ...[20, undefined].map((deadlineSeconds) => ({
+      name: `the renamed deadlineSeconds ${deadlineSeconds}`,
+      options: { deadlineSeconds },
+      error: configuration(
+        'deadlineSeconds was renamed deadlineMs; pass the duration in milliseconds',
+      ),
+    })),
+    {
+      name: "the renamed 'provider-managed' execution mode",
+      options: { routes: [{ ...route, executionMode: 'provider-managed' }] },
+      error: configuration(
+        "Cross-chain route relay executionMode 'provider-managed' was renamed 'providerManaged'",
+      ),
+    },
+    ...['estimate', null, 1].map((executionMode) => ({
+      name: `execution mode ${executionMode}`,
+      options: { routes: [{ ...route, executionMode }] },
+      error: configuration(
+        'Cross-chain route relay executionMode must be bounded or providerManaged',
+      ),
+    })),
     {
       name: 'zero concurrency',
       options: { concurrency: 0 },
@@ -1480,6 +1501,13 @@ describe('explicit balance replenishment', () => {
       options: { policy: { maxSlippageBps: 0 } } as Partial<EnsureBalanceOptions>,
       error: new InvalidConfigurationError(
         'The policy option was removed; pass maxPayment and the other policy fields directly',
+      ),
+    },
+    {
+      name: 'the renamed deadlineSeconds',
+      options: { deadlineSeconds: 20 } as Partial<EnsureBalanceOptions>,
+      error: new InvalidConfigurationError(
+        'deadlineSeconds was renamed deadlineMs; pass the duration in milliseconds',
       ),
     },
     {

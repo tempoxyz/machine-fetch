@@ -1051,11 +1051,13 @@ class InvalidPaymentError extends Policy.PaymentPolicyError {
 
 #### `class Policy.LimitExceededError`
 
-The payment exceeds `maxPayment`, or its asset has no `maxPayment` entry.
+The payment exceeds `maxPayment` or a budget, its asset has no `maxPayment` entry, or its operation already paid. The `hint` names the limit to change.
 
 ```ts
 class LimitExceededError extends Policy.PaymentPolicyError {
-  constructor(shortMessage: string, options?: Errors.Options);
+  constructor(shortMessage: string, options?: Errors.Options & Readonly<{
+        hint?: string | undefined;
+    }>);
 }
 ```
 
@@ -1298,8 +1300,10 @@ type OperationStore = Readonly<{
      */
     release?: ((id: string) => void | Promise<void>) | undefined;
     /**
-     * Records that a submitted operation settled, setting `completedAt` to the store's clock once;
-     * later calls keep the first time. Must reject an operation without a reference.
+     * Records that an operation settled, setting `completedAt` to the store's clock once; later
+     * calls keep the first time. The funder calls it only after confirming delivery, which recovery
+     * may do for a submission that saved no reference, so it must accept one without a reference;
+     * `release` and `setReference` must then reject that operation.
      */
     complete?: ((id: string) => void | Promise<void>) | undefined;
     /**
@@ -1638,8 +1642,10 @@ type OperationStore = Readonly<{
      */
     release?: ((id: string) => void | Promise<void>) | undefined;
     /**
-     * Records that a submitted operation settled, setting `completedAt` to the store's clock once;
-     * later calls keep the first time. Must reject an operation without a reference.
+     * Records that an operation settled, setting `completedAt` to the store's clock once; later
+     * calls keep the first time. The funder calls it only after confirming delivery, which recovery
+     * may do for a submission that saved no reference, so it must accept one without a reference;
+     * `release` and `setReference` must then reject that operation.
      */
     complete?: ((id: string) => void | Promise<void>) | undefined;
     /**
@@ -2513,10 +2519,12 @@ type Options = Readonly<{
         request: CrossChain.Request;
     }>) => RelayProtocolRoute.Limits | Promise<RelayProtocolRoute.Limits>) | undefined;
     /**
-     * Sign and submit the revalidated quote within the saved `limits`. The returned `reference`
-     * names the submission for `status` and recovery, such as a custody transaction ID, and is
-     * saved once this callback returns, so a crash while it broadcasts leaves the operation without
-     * a reference. The default saves Relay's request ID before signing instead.
+     * Sign and submit the revalidated quote within the saved `limits`. With the default `status`,
+     * which polls Relay by request ID, Relay's request ID is saved before this callback runs and
+     * names the submission, so the `reference` it returns is not saved. With a custom `status`, the
+     * returned `reference` names the submission for `status` and recovery, such as a custody
+     * transaction ID, and is saved once this callback returns, so a crash while it broadcasts leaves
+     * the operation without a reference.
      * @default signs the verified steps with the source client, refusing any transaction whose gas could exceed `limits`
      */
     submit?: ((input: Readonly<{
@@ -2899,7 +2907,11 @@ Transport options for `client`.
 
 ```ts
 type Options = Readonly<{
-    /** Unwrapped transport used for both the initial request and paid retry. @default globalThis.fetch */
+    /**
+     * Unwrapped transport used for both the initial request and paid retry; an Mppx payment wrapper,
+     * such as the polyfill `Mppx.create` installs by default, is rejected.
+     * @default globalThis.fetch
+     */
     fetch?: typeof globalThis.fetch | undefined;
 }>;
 ```

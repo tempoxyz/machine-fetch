@@ -59,7 +59,7 @@ function alwaysPaymentRequired() {
 const limit = (amount: bigint) => [{ network: 'mpp:test', asset: 'USD', amount }]
 const repaid = new LimitExceededError(
   'Operation already prepared a payment; set allowRepay to pay again',
-  {},
+  { hint: 'Set `allowRepay` to pay again under this operation ID, or skip the request.' },
 )
 
 describe('Mppx paid retries', () => {

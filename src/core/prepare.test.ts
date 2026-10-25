@@ -808,7 +808,7 @@ describe('createBeforePayment', () => {
 
   const repaid = new LimitExceededError(
     'Operation already prepared a payment; set allowRepay to pay again',
-    {},
+    { hint: 'Set `allowRepay` to pay again under this operation ID, or skip the request.' },
   )
 
   test.each<{ name: string; policy: object; second: 'paid' | 'rejected' }>([

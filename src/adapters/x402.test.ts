@@ -416,6 +416,85 @@ describe('fromX402', () => {
     bound.dispose?.()
   })
 
+  test.each([
+    { name: 'cancelled', dispose: false },
+    { name: 'disposed', dispose: true },
+  ])('a payment queued behind a hung signer rejects at once when $name', async ({ dispose }) => {
+    const gate = deferred()
+    const signing = vi.fn()
+    const { client } = signingClient(
+      exactScheme(
+        vi.fn(async (x402Version) => {
+          signing()
+          if (signing.mock.calls.length === 1) await gate.promise
+          return { x402Version, payload: {} }
+        }),
+      ),
+    )
+    const funded = vi.fn()
+    const failed = vi.fn()
+    const controller = new AbortController()
+    const reason = new Error('cancelled')
+    const bound = fromX402(client, { fetch: paywall() }).bind({
+      async beforePayment(_, context) {
+        funded(context.operationId)
+        return undefined
+      },
+      paymentFailed: (_, context) => failed(context.operationId),
+    })
+    const first = bound.fetch('https://api.example.com/first', undefined, context('first'))
+    first.catch(() => undefined)
+    await vi.waitFor(() => expect(signing).toHaveBeenCalledOnce())
+    const second = bound.fetch(
+      'https://api.example.com/second',
+      undefined,
+      context('second', controller.signal),
+    )
+    await vi.waitFor(() => expect(funded).toHaveBeenCalledWith('second'))
+    if (dispose) bound.dispose?.()
+    else controller.abort(reason)
+
+    // The first signer still hangs, yet the queued payment fails and releases its preparation.
+    await expect(second).rejects.toStrictEqual(dispose ? disposed : reason)
+    expect(failed).toHaveBeenCalledWith('second')
+    if (!dispose) {
+      // The next payment still waits for the hung signer: signing stays one at a time.
+      const third = bound.fetch('https://api.example.com/third', undefined, context('third'))
+      await vi.waitFor(() => expect(funded).toHaveBeenCalledWith('third'))
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(signing).toHaveBeenCalledOnce()
+      gate.resolve()
+      expect(await (await first).text()).toBe('paid')
+      expect(await (await third).text()).toBe('paid')
+      expect(signing).toHaveBeenCalledTimes(2)
+    } else {
+      gate.resolve()
+      await expect(first).rejects.toStrictEqual(disposed)
+    }
+    bound.dispose?.()
+  })
+
+  test.each([
+    { name: 'an explicit transport', polyfill: false },
+    { name: 'the polyfilled global fetch', polyfill: true },
+  ])('rejects $name that is an Mppx payment wrapper', ({ polyfill }) => {
+    const wrapper = Object.assign(async () => new Response(), {
+      [Symbol.for('mppx.fetch.wrapper')]: true,
+    })
+    if (polyfill) vi.stubGlobal('fetch', wrapper)
+    try {
+      expect(() =>
+        fromX402(new x402Client(), polyfill ? {} : { fetch: wrapper as typeof fetch }),
+      ).toThrow(
+        new InvalidConfigurationError(
+          'The x402 transport is an Mppx payment wrapper that bypasses machine-fetch policy; pass an unwrapped fetch, create the Mppx client with polyfill: false, or call Mppx.restore()',
+        ),
+      )
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   test('releases the signing lock after a failed signature', async () => {
     const failure = new Error('signer unavailable')
     const sign = vi

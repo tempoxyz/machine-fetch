@@ -268,6 +268,39 @@ describe('onPaymentFailed', () => {
     expect(events).toMatchObject([{ error: { message: 'network down' }, credentials: 1 }])
   })
 
+  test.each<{ name: string; steps: readonly Step[]; error: string; allowRepay: boolean }>([
+    {
+      name: 'a retry whose preparation is rejected',
+      steps: ['sign', 'sign'],
+      error: 'Operation already prepared a payment; set allowRepay to pay again',
+      allowRepay: false,
+    },
+    {
+      name: 'a retry whose signing fails',
+      steps: ['sign', 'fail-sign'],
+      error: 'sign failed',
+      allowRepay: true,
+    },
+  ])('fires once for $name after an earlier credential', async ({ steps, error, allowRepay }) => {
+    const events: PaymentFailedEvent[] = []
+    const commit = vi.fn()
+    const fetch = machineFetch({
+      client: client(steps),
+      allowRepay,
+      authorize: () => ({ commit }),
+      onPaymentFailed: (event) => events.push(event),
+    })
+    await expect(fetch(url, { operationId: 'op' })).rejects.toThrow(error)
+    await flush()
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({ operationId: 'op', credentials: 1 })
+    const [event] = events
+    const reported = event?.error as LimitExceededError | undefined
+    expect(reported?.shortMessage ?? reported?.message).toBe(error)
+    // The earlier credential was sent, so its authorization still commits.
+    expect(commit).toHaveBeenCalledOnce()
+  })
+
   test('ignores a signing failure reported without a prepared payment', async () => {
     const onPaymentFailed = vi.fn()
     const lifecycle = createPaymentLifecycle({ onPaymentFailed })

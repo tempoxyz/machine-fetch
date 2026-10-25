@@ -17,10 +17,15 @@ import type {
   PaymentFailed,
   PaymentRequirement,
 } from '../interfaces/payment.js'
-import { invalidPayment, signingError, x402PaymentRequirement } from './shared.js'
+import { invalidPayment, isMppxWrapper, signingError, x402PaymentRequirement } from './shared.js'
 
 /** One `bind` call; its identity distinguishes it from later bindings of the same client. */
-type Binding = Readonly<{ beforePayment: BeforePayment; paymentFailed?: PaymentFailed | undefined }>
+type Binding = Readonly<{
+  beforePayment: BeforePayment
+  paymentFailed?: PaymentFailed | undefined
+  /** Aborts when the binding is disposed, so payments queued for signing stop waiting. */
+  disposed: AbortSignal
+}>
 
 /**
  * Credential creation started by a bound fetch. Upstream hooks find it by the identity of the
@@ -46,7 +51,11 @@ const states = new WeakMap<x402Client, ClientState>()
 
 /** Options for adapting an existing official x402 client. */
 export type FromX402Options = Readonly<{
-  /** Unwrapped transport used for both the initial request and paid retry. @default globalThis.fetch */
+  /**
+   * Unwrapped transport used for both the initial request and paid retry; an Mppx payment wrapper,
+   * such as the polyfill `Mppx.create` installs by default, is rejected.
+   * @default globalThis.fetch
+   */
   fetch?: typeof globalThis.fetch | undefined
 }>
 
@@ -66,12 +75,22 @@ export function x402Fetch(client: x402Client, options: X402FetchOptions = {}): M
  */
 export function fromX402(client: x402Client, options: FromX402Options = {}): PaymentClient<never> {
   const raw = options.fetch ?? globalThis.fetch
+  // It would pay any Mppx challenge itself, without machine-fetch's limits.
+  if (isMppxWrapper(raw))
+    throw new InvalidConfigurationError(
+      'The x402 transport is an Mppx payment wrapper that bypasses machine-fetch policy; pass an unwrapped fetch, create the Mppx client with polyfill: false, or call Mppx.restore()',
+    )
   const state = getState(client)
   return {
     bind({ beforePayment, paymentFailed }) {
       if (state.binding)
         throw new InvalidConfigurationError('This x402 client is already bound to machine-fetch')
-      const binding: Binding = Object.freeze({ beforePayment, paymentFailed })
+      const disposal = new AbortController()
+      const binding: Binding = Object.freeze({
+        beforePayment,
+        paymentFailed,
+        disposed: disposal.signal,
+      })
       state.binding = binding
       return {
         fetch: async (input, init, context) => {
@@ -127,6 +146,7 @@ export function fromX402(client: x402Client, options: FromX402Options = {}): Pay
         raw,
         dispose: () => {
           if (state.binding === binding) state.binding = undefined
+          disposal.abort()
         },
       }
     },
@@ -192,7 +212,10 @@ function getState(client: x402Client): ClientState {
         throw new InvalidConfigurationError('x402 funders cannot provide credential context')
       // Signing is serialized per client: its scheme signs one credential at a time, and a request
       // cancelled or disposed while queued never signs.
-      creation.release = await lock(state)
+      creation.release = await lock(
+        state,
+        AbortSignal.any([creation.context.signal, creation.binding.disposed]),
+      )
       creation.context.signal.throwIfAborted()
       if (creation.binding !== state.binding) throw disposed()
     } catch (cause) {
@@ -203,15 +226,27 @@ function getState(client: x402Client): ClientState {
   return state
 }
 
-/** Waits for the client's signing lock and returns its release. */
-async function lock(state: ClientState): Promise<() => void> {
+/**
+ * Waits for the client's signing lock and returns its release, or stops waiting once `signal`
+ * aborts, so a payment queued behind a hung signer can fail and release its reservation. One that
+ * stops keeps its place: its release passes the lock on only after the holder before it releases,
+ * so signing stays one at a time.
+ */
+async function lock(state: ClientState, signal: AbortSignal): Promise<() => void> {
   const previous = state.signing
   let release!: () => void
   state.signing = new Promise((resolve) => {
     release = resolve
   })
-  await previous
-  return release
+  const acquired = await new Promise<boolean>((resolve) => {
+    const abort = () => resolve(false)
+    signal.addEventListener('abort', abort, { once: true })
+    void previous.then(() => {
+      signal.removeEventListener('abort', abort)
+      resolve(true)
+    })
+  })
+  return acquired ? release : () => void previous.then(release)
 }
 
 /**

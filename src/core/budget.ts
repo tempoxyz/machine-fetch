@@ -77,11 +77,15 @@ export function createBudget<const total extends BudgetTotal>(
       throw new InvalidConfigurationError('Payment plans must come from Payment.plan')
     const decimals = money ? currencyDecimals(plan.requirement, plan.trusted, total) : 0
     if (!money && assetKey(plan.requirement) !== assetKey(total))
-      throw new LimitExceededError('Payment asset is outside the budget')
+      throw new LimitExceededError('Payment asset is outside the budget', {
+        hint: 'Pay in the budget asset, or authorize this payment with another budget.',
+      })
     rescale(decimals)
     const cost = plan.requirement.amount
     if (units(cost, decimals) > limit - spent - reserved)
-      throw new LimitExceededError('Payment exceeds the remaining budget')
+      throw new LimitExceededError('Payment exceeds the remaining budget', {
+        hint: 'Raise the budget total, or skip the request.',
+      })
     reserved += units(cost, decimals)
     let open = true
     const close = () => {

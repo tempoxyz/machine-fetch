@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -61,15 +61,12 @@ describe.each([
     expect(await store.get(operation.id)).toBeUndefined()
   })
 
-  test('completes only submitted operations, once', async () => {
+  test('completes an operation once, keeping the first time', async () => {
     const store = create()
     await expect(Promise.resolve().then(() => store.complete?.('missing'))).rejects.toStrictEqual(
       new OperationStoreError('Unknown operation'),
     )
     await store.claim(operation)
-    await expect(
-      Promise.resolve().then(() => store.complete?.(operation.id)),
-    ).rejects.toStrictEqual(new OperationStoreError('Cannot complete an unsubmitted operation'))
     await store.setReference(operation.id, 'tx')
     await store.complete?.(operation.id)
     vi.setSystemTime(5_000)
@@ -83,6 +80,28 @@ describe.each([
       OperationStoreError,
     )
     expect(await store.get(operation.id)).toStrictEqual(completed)
+  })
+
+  test('completes a recovered operation without a reference, which then stays settled', async () => {
+    const store = create()
+    await store.claim(operation)
+    await store.complete?.(operation.id)
+    vi.setSystemTime(5_000)
+    await store.complete?.(operation.id)
+    const completed = { ...operation, completedAt: 1_000 }
+    expect(await store.get(operation.id)).toStrictEqual(completed)
+    expect((await store.list()).operations).toStrictEqual([completed])
+    await expect(
+      Promise.resolve().then(() => store.setReference(operation.id, 'tx')),
+    ).rejects.toStrictEqual(
+      new OperationStoreError('Cannot attach a reference to a completed operation'),
+    )
+    await expect(Promise.resolve().then(() => store.release?.(operation.id))).rejects.toStrictEqual(
+      new OperationStoreError('Cannot release a completed operation'),
+    )
+    expect(await store.claim(operation)).toBe(false)
+    expect(await store.prune?.({ completedBefore: new Date(2_000) })).toEqual([operation.id])
+    expect(await store.get(operation.id)).toBeUndefined()
   })
 
   test('prunes only operations completed before the cutoff', async () => {
@@ -205,7 +224,15 @@ test('file prune removes every generation of a pruned ID and leaves corrupt reco
   // A generation-0 name whose record vanished, as when another worker prunes it concurrently.
   symlinkSync(join(path, 'missing'), join(path, `${'e'.repeat(64)}.json`))
   expect(await store.prune?.({ completedBefore: new Date(2_000) })).toEqual([operation.id])
-  expect(readdirSync(path).sort()).toEqual([`${'d'.repeat(64)}.json`, `${'e'.repeat(64)}.json`])
+  // Only the prune marker remains of the pruned ID: it names the generation after the pruned ones.
+  const [marker, ...rest] = readdirSync(path).filter((name) => name.endsWith('.pruned'))
+  expect(rest).toEqual([])
+  expect(readFileSync(join(path, marker ?? ''), 'utf8')).toBe('2')
+  expect(
+    readdirSync(path)
+      .filter((name) => name !== marker)
+      .sort(),
+  ).toEqual([`${'d'.repeat(64)}.json`, `${'e'.repeat(64)}.json`])
   expect(await store.prune?.({ completedBefore: new Date(2_000) })).toEqual([])
   const { operations, errors } = await store.list()
   expect(operations).toEqual([])

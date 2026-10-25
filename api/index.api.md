@@ -4,6 +4,8 @@
 
 ```ts
 
+import type { Address } from 'viem';
+
 // @public
 type AcquiredReceipt = Readonly<{
     status: 'acquired';
@@ -151,7 +153,7 @@ declare namespace Errors {
 export { Errors }
 
 // @public
-type ErrorType = DisposedErrorType | InvalidConfigurationErrorType | InvalidPaymentErrorType | LimitExceededErrorType | FundingErrorType | NoRouteErrorType | InsufficientFundsErrorType | FundingLimitErrorType | SourceBalanceErrorType | FundingRecoveryErrorType | OperationStoreErrorType;
+type ErrorType = DisposedErrorType | InvalidConfigurationErrorType | InvalidPaymentErrorType | LimitExceededErrorType | FundingErrorType | NoRouteErrorType | InsufficientFundsErrorType | FundingLimitErrorType | SourceBalanceErrorType | FundingRecoveryErrorType | OperationStoreErrorType | OperationMismatchErrorType;
 
 // @public
 type ErrorType_2 = Errors.ErrorType | Errors.GlobalErrorType;
@@ -361,7 +363,9 @@ type InvalidPaymentErrorType = InvalidPaymentError & {
 
 // @public
 class LimitExceededError extends PaymentPolicyError {
-    constructor(shortMessage: string, options?: ErrorOptions_2);
+    constructor(shortMessage: string, options?: ErrorOptions_2 & Readonly<{
+        hint?: string | undefined;
+    }>);
     // (undocumented)
     readonly name: 'Policy.LimitExceededError';
 }

@@ -19,6 +19,7 @@ import {
 } from 'viem/actions'
 import { FundingError, InvalidConfigurationError } from '../core/errors.js'
 import { immutableSnapshot } from '../core/immutable.js'
+import { assertRenamed } from '../core/policy.js'
 import { readWithoutSender } from '../core/read.js'
 import { untilDeadline } from '../core/time.js'
 import { isEvmAddress, isRecord } from '../core/validate.js'
@@ -370,6 +371,7 @@ function settingsOf(options: StargateRouteOptions): Settings {
   const name = options.name ?? 'stargate'
   if (typeof name !== 'string' || !name.trim())
     throw new InvalidConfigurationError('Stargate route name must be a non-empty string')
+  assertRenamed(options, { quoteTtlSeconds: 'quoteTtlMs' })
   const ttl = options.quoteTtlMs ?? maxQuoteTtlMs
   if (!Number.isSafeInteger(ttl) || ttl < 1_000 || ttl > maxQuoteTtlMs)
     throw new InvalidConfigurationError('Stargate quoteTtlMs must be an integer from 1000 to 25000')

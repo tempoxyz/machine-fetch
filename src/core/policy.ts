@@ -34,6 +34,20 @@ export function assertFlatPolicy(options: object): void {
     throw new InvalidConfigurationError(
       'The policy option was removed; pass maxPayment and the other policy fields directly',
     )
+  assertRenamed(options, { deadlineSeconds: 'deadlineMs' })
+}
+
+/**
+ * Rejects a duration option that a millisecond one replaced, such as `deadlineSeconds`, now
+ * `deadlineMs`. Untyped callers, and options built outside an object literal, would otherwise
+ * lose the setting without an error and run with a default.
+ */
+export function assertRenamed(options: object, renamed: Readonly<Record<string, string>>): void {
+  for (const [removed, replacement] of Object.entries(renamed))
+    if (removed in options)
+      throw new InvalidConfigurationError(
+        `${removed} was renamed ${replacement}; pass the duration in milliseconds`,
+      )
 }
 
 /**

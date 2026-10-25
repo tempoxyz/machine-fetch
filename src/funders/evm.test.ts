@@ -1566,6 +1566,11 @@ describe('evmRoute', () => {
       message: 'EVM route executionMode must be bounded or providerManaged',
     },
     {
+      name: 'the renamed provider-managed execution mode',
+      route: { ...valid, executionMode: 'provider-managed' },
+      message: "EVM route executionMode 'provider-managed' was renamed 'providerManaged'",
+    },
+    {
       name: 'a missing quote',
       route: { ...valid, quote: undefined },
       message: 'EVM route quote and execute must be functions',
@@ -1778,20 +1783,61 @@ describe('evmFunder funding bounds', () => {
   })
 
   test.each([
-    { name: 'more than maxAmountIn', amountIn: 52n as unknown },
-    { name: 'a non-bigint amount', amountIn: '51' as unknown },
-  ])('raises recovery when a bounded route reports spending $name', async ({ amountIn }) => {
-    const source = funder({
-      routes: [route({ execute: () => ({ amountIn: amountIn as bigint, reference: '0xtx' }) })],
+    { name: 'more than maxAmountIn', amountIn: 52n as unknown, mode: 'bounded', invalid: false },
+    { name: 'a non-bigint amount', amountIn: '51' as unknown, mode: 'bounded', invalid: true },
+    { name: 'a negative amount', amountIn: -1n as unknown, mode: 'bounded', invalid: true },
+    {
+      name: 'a negative amount',
+      amountIn: -1n as unknown,
+      mode: 'providerManaged',
+      invalid: true,
+    },
+    {
+      name: 'a non-bigint amount',
+      amountIn: 51 as unknown,
+      mode: 'providerManaged',
+      invalid: true,
+    },
+  ] as const)(
+    'raises recovery when a $mode route reports spending $name',
+    async ({ amountIn, mode, invalid }) => {
+      const source = funder({
+        routes: [
+          route({
+            executionMode: mode,
+            execute: () => ({ amountIn: amountIn as bigint, reference: '0xtx' }),
+          }),
+        ],
+      })
+      const preparation = source.prepare(requirement, context)
+      await expect(preparation).rejects.toStrictEqual(
+        new FundingRecoveryError(operationId, {
+          message: `Route dex reported ${invalid ? 'an invalid amountIn' : 'spending more than maxAmountIn'}; reconcile operation attempt-1 before retrying`,
+          reference: '0xtx',
+        }),
+      )
+    },
+  )
+
+  test.each([0n, 51n])('accepts a bounded route reporting spend of %s', async (amountIn) => {
+    let funded = false
+    const source = evmFunder({
+      outputs: [target],
+      inputs: [usdc],
+      routes: [
+        route({
+          execute: () => {
+            funded = true
+            return { amountIn }
+          },
+        }),
+      ],
+      client: () => client,
+      balance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
     })
-    const preparation = source.prepare(requirement, context)
-    await expect(preparation).rejects.toStrictEqual(
-      new FundingRecoveryError(operationId, {
-        message:
-          'Route dex reported spending more than maxAmountIn; reconcile operation attempt-1 before retrying',
-        reference: '0xtx',
-      }),
-    )
+    await expect(source.prepare(requirement, context)).resolves.toMatchObject({
+      funding: { input: { amount: amountIn } },
+    })
   })
 })
 

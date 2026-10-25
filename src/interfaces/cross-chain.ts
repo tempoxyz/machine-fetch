@@ -148,8 +148,10 @@ export type CrossChainOperationStore = Readonly<{
    */
   release?: ((id: string) => void | Promise<void>) | undefined
   /**
-   * Records that a submitted operation settled, setting `completedAt` to the store's clock once;
-   * later calls keep the first time. Must reject an operation without a reference.
+   * Records that an operation settled, setting `completedAt` to the store's clock once; later
+   * calls keep the first time. The funder calls it only after confirming delivery, which recovery
+   * may do for a submission that saved no reference, so it must accept one without a reference;
+   * `release` and `setReference` must then reject that operation.
    */
   complete?: ((id: string) => void | Promise<void>) | undefined
   /**

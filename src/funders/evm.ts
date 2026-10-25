@@ -72,6 +72,10 @@ type Candidate = Readonly<{
 export function evmRoute(route: EvmRoute): EvmRoute {
   if (typeof route.name !== 'string' || !route.name.trim())
     throw new InvalidConfigurationError('EVM route name must be a non-empty string')
+  if ((route.executionMode as unknown) === 'provider-managed')
+    throw new InvalidConfigurationError(
+      "EVM route executionMode 'provider-managed' was renamed 'providerManaged'",
+    )
   if (route.executionMode !== undefined && !executionModes.includes(route.executionMode))
     throw new InvalidConfigurationError(
       'EVM route executionMode must be bounded or providerManaged',
@@ -227,12 +231,17 @@ async function acquire(acquisition: Acquisition): Promise<PaymentPreparation> {
       ...(result?.reference ? { reference: result.reference } : {}),
     })
   const amountIn = result?.amountIn
-  // A bounded route that spent more than its bound broke its contract after funds moved. A
-  // provider-managed route's maxAmountIn comes from an estimate, so its actual spend may differ.
+  // A reported spend that is not a non-negative amount, or a bounded route's spend above its
+  // bound, broke the route's contract after funds moved. A provider-managed route's maxAmountIn
+  // comes from an estimate, so its actual spend may exceed it.
+  if (amountIn !== undefined && (typeof amountIn !== 'bigint' || amountIn < 0n))
+    throw recovery({
+      message: `Route ${selected.route.name} reported an invalid amountIn; reconcile operation ${context.operationId} before retrying`,
+    })
   if (
     selected.route.executionMode === 'bounded' &&
     amountIn !== undefined &&
-    !(typeof amountIn === 'bigint' && amountIn <= selected.maxAmountIn)
+    amountIn > selected.maxAmountIn
   )
     throw recovery({
       message: `Route ${selected.route.name} reported spending more than maxAmountIn; reconcile operation ${context.operationId} before retrying`,

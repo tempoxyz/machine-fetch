@@ -145,10 +145,12 @@ export type RelayProtocolRouteOptions = Readonly<{
       ) => RelayProtocolLimits | Promise<RelayProtocolLimits>)
     | undefined
   /**
-   * Sign and submit the revalidated quote within the saved `limits`. The returned `reference`
-   * names the submission for `status` and recovery, such as a custody transaction ID, and is
-   * saved once this callback returns, so a crash while it broadcasts leaves the operation without
-   * a reference. The default saves Relay's request ID before signing instead.
+   * Sign and submit the revalidated quote within the saved `limits`. With the default `status`,
+   * which polls Relay by request ID, Relay's request ID is saved before this callback runs and
+   * names the submission, so the `reference` it returns is not saved. With a custom `status`, the
+   * returned `reference` names the submission for `status` and recovery, such as a custody
+   * transaction ID, and is saved once this callback returns, so a crash while it broadcasts leaves
+   * the operation without a reference.
    * @default signs the verified steps with the source client, refusing any transaction whose gas could exceed `limits`
    */
   submit?:
@@ -251,8 +253,11 @@ export function relayProtocolRoute(
   })
   const guarantees = options.guarantees?.bind(options) ?? viemGuarantees.bind(undefined, viem)
   const submit = options.submit?.bind(options) ?? viemSubmit.bind(undefined, viem)
-  // A custom submit names its own submission, so only the default saves Relay's request ID first.
-  const savesRequestId = options.submit === undefined
+  // The default status polls Relay by request ID, so it must never see another reference.
+  const relayStatus = options.status === undefined
+  // Only a custom submit with a custom status names its own submission; otherwise Relay's request
+  // ID is saved first.
+  const savesRequestId = options.submit === undefined || relayStatus
   const quoteOptions: RelayQuoteOptions = Object.freeze({ ...options, fetch, url })
   const sourceBalance =
     options.balance === true
@@ -318,7 +323,8 @@ export function relayProtocolRoute(
       // first: a crash after broadcasting stays reconcilable, and one before it resolves as
       // `refunded`.
       if (savesRequestId) await saveReference?.(parsed.reference)
-      return submit({ quote: parsed.quote, limits, request })
+      const submitted = await submit({ quote: parsed.quote, limits, request })
+      return relayStatus ? { reference: parsed.reference } : submitted
     },
     status: options.status?.bind(options) ?? viemStatus.bind(undefined, viem),
     ...(options.clients === undefined
@@ -433,7 +439,9 @@ function parseQuote(value: unknown, request: CrossChainRequest): Parsed {
 
 /**
  * Relay's relayer and app fees as provider fees inside the input. Each must be a canonical
- * amount in the source asset, and together they cannot exceed the input; a zero fee is dropped.
+ * amount in the source asset, and together they cannot exceed the input. A zero fee is dropped,
+ * and so is a negative one, a solver's rebate: declared fees only raise the parity cap, so a
+ * dropped rebate keeps it tighter.
  */
 function providerFees(
   value: unknown,
@@ -450,11 +458,11 @@ function providerFees(
       !isRecord(fee) ||
       !isRecord(fee.currency) ||
       typeof fee.amount !== 'string' ||
-      !/^(0|[1-9]\d*)$/.test(fee.amount)
+      !/^(0|-?[1-9]\d*)$/.test(fee.amount)
     )
       throw new FundingError(`Relay Protocol ${name} fee is malformed`)
     const amount = BigInt(fee.amount)
-    if (amount === 0n) continue
+    if (amount <= 0n) continue
     if (
       fee.currency.chainId !== request.from.chainId ||
       !same(fee.currency.address, request.from.asset)

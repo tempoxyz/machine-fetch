@@ -21,6 +21,7 @@ import { InvalidConfigurationError, InvalidPaymentError, LimitExceededError } fr
 import { immutableSnapshot } from './immutable.js'
 import {
   assertDeadlineMs,
+  assertRenamed,
   assertRequirement,
   resolvePolicy,
   withDefaultDeadline,
@@ -327,6 +328,8 @@ export function createPaymentLifecycle<context>(
   const inFlight = new Set<string>()
   // Payments prepared per request and not yet settled, keyed by the request's frozen context.
   const unsettled = new WeakMap<PaymentContext, Prepared[]>()
+  // Requests whose failure `onPaymentFailed` already reported, so settlement reports it no more.
+  const reported = new WeakSet<PaymentContext>()
   // Captured once, like policy and funders: mutating the options later changes nothing.
   const {
     onFundingComplete,
@@ -381,6 +384,7 @@ export function createPaymentLifecycle<context>(
         if (paid.has(operationId) || inFlight.has(operationId))
           throw new LimitExceededError(
             'Operation already prepared a payment; set allowRepay to pay again',
+            { hint: 'Set `allowRepay` to pay again under this operation ID, or skip the request.' },
           )
         // Reserved before any await, so concurrent payments under one ID cannot both pass.
         inFlight.add(operationId)
@@ -411,6 +415,7 @@ export function createPaymentLifecycle<context>(
       // Nothing was signed, so the operation may pay later.
       if (reserved) inFlight.delete(operationId)
       settle(authorization, 'release')
+      reported.add(context)
       throw failed(operationId, requirement, cause, unsettled.get(context)?.length ?? 0)
     }
   }
@@ -422,12 +427,14 @@ export function createPaymentLifecycle<context>(
     // Nothing was signed or sent for this payment, so the operation may pay later.
     entry.release?.()
     settle(entry.authorization, 'release')
+    reported.add(context)
     failed(context.operationId, entry.requirement, error, entries.length)
   }
 
   const paymentSettled: PaymentLifecycle<context>['paymentSettled'] = (context, outcome) => {
     const entries = unsettled.get(context)
     unsettled.delete(context)
+    const failureReported = reported.delete(context)
     const last = entries?.at(-1)
     if (!entries || !last) return
     for (const entry of entries) settle(entry.authorization, 'commit')
@@ -436,7 +443,8 @@ export function createPaymentLifecycle<context>(
     const credentials = entries.length
     if (outcome === undefined) return
     if ('error' in outcome) {
-      failed(operationId, requirement, outcome.error, credentials)
+      // One event per request: a rejected retry or signing failure was already reported.
+      if (!failureReported) failed(operationId, requirement, outcome.error, credentials)
       return
     }
     const receipt = readReceipt(outcome.response)
@@ -487,6 +495,7 @@ function funderSnapshots<context>(
     funders.map((funder) => {
       const resolve = funder.resolve?.bind(funder)
       const quote = funder.quote?.bind(funder)
+      assertRenamed(funder, { defaultDeadlineSeconds: 'defaultDeadlineMs' })
       const { defaultDeadlineMs } = funder
       if (defaultDeadlineMs !== undefined) assertDeadlineMs(defaultDeadlineMs, 'defaultDeadlineMs')
       return Object.freeze({

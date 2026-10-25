@@ -370,9 +370,11 @@ with `Policy.LimitExceededError`. `remaining()` is `total` minus `spent()` and `
 response, whatever its status. It carries the amount of the last payment signed, the number of
 credentials sent (more than one only with `allowRepay`), the response status, and the decoded
 receipt with its transaction hash. `onPaymentFailed` also fires when signing fails after
-preparation, and when the paid request fails after signing. Its `credentials` counts the
-credentials already sent: at zero the operation ID may pay again, and above zero funds may have
-moved.
+preparation, and when the paid request fails after signing. It fires at most once per Fetch call:
+a retry whose preparation or signing fails after an earlier credential reports that failure, and
+the request's settlement then reports nothing more, while the earlier payments' authorizations
+still commit. Its `credentials` counts the credentials already sent: at zero the operation ID may
+pay again, and above zero funds may have moved.
 
 ### Receipts
 
@@ -395,8 +397,12 @@ without `quote`, yield `[]`.
 
 Policy fields are flat options of every wrapper, `Payment.plan`, and `MppxFetch.extension`. Policy is
 resolved once, when the wrapper or plan is created, into a frozen snapshot with defaults applied,
-which funders receive as `Funder.Context['policy']`. Any invalid value, or a leftover nested
-`policy` option, throws `Errors.InvalidConfigurationError`; `ensureBalance` rejects it too.
+which funders receive as `Funder.Context['policy']`. Any invalid value, a leftover nested
+`policy` option, or the renamed `deadlineSeconds` (now `deadlineMs`), throws
+`Errors.InvalidConfigurationError`; `ensureBalance` rejects them too. Every option that a
+millisecond one replaced is rejected the same way, naming its replacement: `deadlineSeconds` in
+`CrossChainFunder.create` and `recover`, a custom funder's `defaultDeadlineSeconds`, and
+Stargate's `quoteTtlSeconds`, so an untyped caller never silently falls back to a default.
 
 | Field | Accepted values | Default |
 | --- | --- | --- |
@@ -449,7 +455,9 @@ routes' source-asset input; custom funders are responsible for the controls they
   not. They are converted with exact integer arithmetic.
 - Atomic amounts read from payment challenges and provider quotes (x402, native Mppx, and Relay
   Protocol) must be canonical non-negative decimal integer strings: `0`, or a nonzero digit
-  followed by digits. Signs, leading zeros, whitespace, exponents, fractions, and hex are rejected,
+  followed by digits. Relay's relayer and app fees may also be canonical negative integers (a
+  rebate, such as `-3`): a negative fee is dropped like a zero one, since declared fees only raise
+  the same-currency cap. Signs, leading zeros, whitespace, exponents, fractions, and hex are rejected,
   so one amount has exactly one spelling. Adapters reject a violating challenge with
   `Policy.InvalidPaymentError`.
 
@@ -490,7 +498,7 @@ with the error itself, that `match` accepts.
 | `MachineFetch.DisposedError` | A disposed wrapper or x402 binding is called. |
 | `Errors.InvalidConfigurationError` | Policy, funder, route, store, or adapter options are invalid, or an API is misused, such as an empty operation ID, a forged plan, or a second x402 binding. |
 | `Policy.InvalidPaymentError` | A challenge is malformed (amount, network, chain ID, decimals, or x402 requirement fields), its intent is not `charge`, its currency or decimals conflict with the matching funder's, or a currency `maxPayment` or `Budget` total lacks `currency` and `decimals` vouched for by a matching funder. |
-| `Policy.LimitExceededError` | The payment exceeds `maxPayment` or what remains of a `Budget`, its asset has no `maxPayment` entry or is outside an asset `Budget`, the official x402 client's spend controls or policies reject every requirement, or, without `allowRepay`, its operation ID already prepared a payment. Funding over `maxFundingSpend` makes quotes ineligible and raises `Funder.NoRouteError` instead, with a `Funder.FundingLimitError` for each refused quote among its causes. |
+| `Policy.LimitExceededError` | The payment exceeds `maxPayment` or what remains of a `Budget`, its asset has no `maxPayment` entry or is outside an asset `Budget`, the official x402 client's spend controls or policies reject every requirement, or, without `allowRepay`, its operation ID already prepared a payment. Its `hint` names the limit to change: `maxPayment`, the budget, or `allowRepay`. Funding over `maxFundingSpend` makes quotes ineligible and raises `Funder.NoRouteError` instead, with a `Funder.FundingLimitError` for each refused quote among its causes. |
 | `Funder.FundingError` | Funding failed before any funds could have moved. |
 | `Funder.NoRouteError` | No trusted route can acquire the payment asset; `cause` preserves one quote failure or aggregates several. |
 | `Funder.InsufficientFundsError` | `EvmFunder.create` finds no configured input with spendable balance. Cross-chain funders do not read the source balance; a route that cannot fund fails its quote. |
@@ -542,7 +550,7 @@ A polyfilled `globalThis.fetch` pays without machine-fetch's limits. `MppxFetch.
 any Mppx payment wrapper replaces `globalThis.fetch` or is the client's raw Fetch. Create the Mppx
 client with `polyfill: false`. `MppxFetch.create` builds its own Mppx client, which unwraps any
 Mppx payment wrapper, the polyfill included, into the Fetch beneath it, so a polyfill never answers
-its challenges.
+its challenges; every supported Mppx release (0.13.6 and later) unwraps it.
 
 Mppx selects native MPP or x402 challenges, creates their credentials, and retries requests. Mppx
 event listeners are observational and swallow errors, so each request runs through a request-local
@@ -585,7 +593,10 @@ that fails any of these checks, or names no asset, is rejected with `Policy.Inva
 ### Official x402 client
 
 `X402Fetch.from(client, options?)` creates a paid Fetch function from an existing official x402 client.
-Its optional `fetch` transport is used for initial requests and paid retries and exposed as `raw`.
+Its optional `fetch` transport, `globalThis.fetch` by default, is used for initial requests and
+paid retries and exposed as `raw`. A transport that is an Mppx payment wrapper, such as the
+polyfill `Mppx.create` installs by default, would pay Mppx challenges without machine-fetch's
+limits, so it throws `Errors.InvalidConfigurationError` when the client is created.
 `X402Fetch.client(client, options?)` exposes that client as a `Payment.Client` for the core constructor.
 
 Existing scheme registrations, extensions, selection policy, spend controls, and hooks remain
@@ -601,7 +612,9 @@ One active binding is allowed per x402 client; a second `bind` throws `Errors.In
 The upstream hook has no request context. The adapter matches each hook call to the request that
 started it by the identity of its parsed challenge and hands the hook that request's whole payment
 context. Requests and their funding run concurrently; only signing is serialized per client, and a
-request cancelled or disposed while waiting to sign never signs. The hook fails closed: credential creation that the current binding did not start
+request cancelled or disposed while waiting to sign never signs. It stops waiting as soon as it is
+cancelled or disposed, even while an earlier signer hangs, so it rejects and releases its
+preparation; its place in the queue passes on only once the signer before it finishes. The hook fails closed: credential creation that the current binding did not start
 through its `fetch`, such as direct use of a bound client or a request whose binding was disposed or
 replaced, is rejected rather than allowed to skip policy. A request never runs under another
 binding's hook. Only x402 version 2 challenges are supported, amounts must follow the atomic
@@ -773,7 +786,7 @@ count the same balance. `EvmFunder.create` declares `enforcesFundingSpend` and c
 
 ### EVM route shape
 
-`EvmRoute.from(route)` validates a route (a non-empty `name`, a known `executionMode`, and `quote` and
+`EvmRoute.from(route)` validates a route (a non-empty `name`, a known `executionMode`, rejecting the renamed `'provider-managed'` by name, and `quote` and
 `execute` functions, otherwise `Errors.InvalidConfigurationError`) and returns a frozen `EvmRoute.EvmRoute` whose
 methods are bound to the original route. It does not preserve other members of the input. The
 route implementation owns router allowlisting, allowance strategy, quote validation, simulation,
@@ -866,9 +879,10 @@ written by earlier versions are not reconciled by payment funding.
 
 Operations may carry caller `metadata` (a JSON object of at most 4096 bytes), set per funder
 (`metadata`, an object or a function of `{ operationId, requirement }`) or per `ensureBalance`.
-Invalid metadata rejects with `Errors.InvalidConfigurationError` before quoting. After a submitted
-operation is confirmed, the funder calls the store's `complete(id)` when present; a failing
-`complete` does not fail the payment.
+Invalid metadata rejects with `Errors.InvalidConfigurationError` before quoting. After an
+operation is confirmed, the funder calls the store's `complete(id)` when present, including for an
+operation recovered without a submission reference, so it can be pruned; a failing `complete` does
+not fail the payment.
 
 `CrossChain.BoundedQuote` requires `amountOut`, `minAmountOut`, `maxAmountIn`, `expiresAt`, and
 complete itemized `fees`. Minimum delivery must cover the requested shortfall; overdelivery is
@@ -903,8 +917,9 @@ at most 4096 bytes of UTF-8 JSON, with finite numbers and at most 32 levels of n
 persist it unchanged and return it from `get` and `list`. `list()` returns `{ operations, errors }`:
 each record that cannot be read is reported in `errors` with its backend `key` (localStorage key or
 file name) and an `Errors.OperationStoreError`, and the other operations are still listed. Stores
-may implement `complete(id)`, which records `completedAt` (Unix milliseconds, store clock) once for
-an operation with a reference and rejects one without, and `prune({ completedBefore })`, which
+may implement `complete(id)`, which records `completedAt` (Unix milliseconds, store clock) once,
+for an operation with or without a reference (recovery may confirm a submission that saved none);
+`release` and `setReference` then reject a completed operation without a reference, and `prune({ completedBefore })`, which
 deletes operations whose `completedAt` is before the given `Date` and returns their IDs. Prune never
 deletes unreadable records, and an invalid cutoff throws `Errors.InvalidConfigurationError`.
 `OperationStore.serialize` and `OperationStore.deserialize` expose the built-in record format for
@@ -915,7 +930,11 @@ must not exceed the output plus `maxSlippageBps`, rounded up, converted to the s
 parity and rounded up again, plus the `provider` fees it declares inside `amountIn` in the source
 asset; otherwise the quote is ineligible. This applies to provider-managed estimates that name a
 `maxAmountIn` too. A bounded route that reports a completed `amountIn` above the saved
-`maxAmountIn` raises `Funder.FundingRecoveryError`. `resolve` vouches for the destination's
+`maxAmountIn` raises `Funder.FundingRecoveryError`. An EVM route that reports an `amountIn` that
+is not a non-negative bigint raises it too, whatever its execution mode. `CrossChainFunder.create`
+rejects a route whose `executionMode` is neither `'bounded'`, `'providerManaged'`, nor absent with
+`Errors.InvalidConfigurationError`, naming the rename for `'provider-managed'`, so an old route
+never reads as bounded. `resolve` vouches for the destination's
 configured `currency` and `decimals`.
 
 A crash between broadcast and the saved reference would otherwise leave `status` only the
@@ -1067,10 +1086,13 @@ Elsewhere it sends each call in order and waits for its receipt. Before each sig
 gas limit times its maximum fee per gas must be positive and fit in what remains of the saved gas
 fee, and the request must not be cancelled. The quote must not have expired before the first
 signature; once an approval is broadcast, its deposit follows. A reverted source transaction fails
-the submission. It returns Relay's request ID as the reference. With the default `submit`, the
-route awaits `saveReference` with that request ID first, so nothing is signed until the reference
-is saved; a failed save submits nothing. A custom `submit` keeps its own reference: the route does
-not save the request ID, and the funder saves the reference the callback returns once it settles.
+the submission. It returns Relay's request ID as the reference. With the default `submit` or the
+default `status`, the route awaits `saveReference` with that request ID first, so nothing is signed
+until the reference is saved; a failed save submits nothing. The default `status` polls Relay by
+that request ID, so with it the route returns the request ID whatever a custom `submit` returns,
+and never polls Relay with another reference. Only a custom `submit` with a custom `status` keeps
+its own reference: the route does not save the request ID, and the funder saves the reference the
+callback returns once it settles.
 
 The default `status` polls Relay's `/intents/status/v3` by the saved reference, or else the quoted
 request ID. `refund` is `refunded`, `failure` is `actionRequired`, `waiting`, which means Relay
@@ -1290,23 +1312,35 @@ it throws `Errors.OperationStoreError` when it cannot create the directory, and
 by group or others, or the platform has no user IDs.
 It publishes flushed immutable files with atomic hard links; filenames hash IDs, directories default
 to `0700`, and records to `0600`. Existing directory modes are retained. It syncs the directory
-before returning publication success. A claim creates at most 100 numbered generations per ID; a
-claim past the last throws `Errors.OperationStoreError`. Reads walk every existing generation, so
-an operation that an earlier, unbounded version claimed beyond the limit stays visible to `get` and
-`list`; a generation's single
-reference file records either its reference or a release marker, so a release and a reference can
-never both succeed, and releasing lets the next claim start a new generation. Records are deleted
-only by `prune`.
-Generation 0 keeps the original file names, so stores and workers from earlier versions contend for
-the same claims. Concurrent claim losers never submit; a reference cannot overwrite a different
-winner. Temporary files older than one hour, left by interrupted writes, are removed when the store
-is created; newer ones are ignored.
+before returning publication success. A claim creates at most 100 numbered generations per ID
+since its last prune; a claim past the last throws `Errors.OperationStoreError`. Reads walk every
+existing generation, so an operation that an earlier, unbounded version claimed beyond the limit
+stays visible to `get` and `list`; a generation's single reference file records either its
+reference, a release marker, or the completion of an operation recovered without a reference, so a
+release and a reference can never both succeed, and releasing lets the next claim start a new
+generation. Records are deleted only by `prune`.
+`prune` first publishes a marker naming the generation after the pruned one, then deletes the
+pruned generations' files, newest first. Reads start past every marker, so a pruned ID reads as
+absent at once and its next claim starts a new generation that no leftover file can reach. Every
+read checks that no marker appeared while it read, and reads again otherwise, so concurrent workers
+never see a half-deleted generation, such as a submitted one without its reference; a claim that a
+prune overtakes claims again past it, and a reference, release, or completion that a prune
+overtakes throws `Errors.OperationStoreError` (`Unknown operation`). A prune interrupted while
+deleting leaves files no read reaches, and the next `prune` finishes deleting them. Markers stay, a
+few bytes per pruned ID.
+Generation 0 keeps the original file names and records stay in the format 0.4 reads, so workers on
+0.4 and on this version can share a store during a rolling upgrade or a rollback and contend for
+the same claims. Workers on 0.4 know neither prune markers nor completions without a reference:
+call `prune` only once every worker sharing the directory runs this version. Concurrent claim
+losers never submit; a reference cannot overwrite a different winner. Temporary files older than
+one hour, left by interrupted writes, are removed when the store is created; newer ones are
+ignored.
 
 All stores implement `get`, `list`, `claim`, `setReference`, `release`, `complete`, and `prune`.
 `list` returns every claimed, unreleased, unpruned operation with its reference when attached;
 operations are retained until pruned, so applications reconcile listed operations without
 `completedAt` with `recover`. The file store derives listed IDs from
-generation-0 records and rejects a record whose ID does not hash to its file name. `release` removes
+generation-0 records and prune markers and rejects a record whose ID does not hash to its file name. `release` removes
 only an operation without a reference. Returned snapshots cannot mutate stored state. Same-reference
 retries are idempotent; missing operations, conflicting references, and empty or NUL-containing
 references fail, whether written or loaded. Persistent stores use versioned JSON with
@@ -1317,10 +1351,14 @@ Persistent stores validate every loaded record against the operation schema: non
 and slippage, and complete EVM accounts; a `quote` with bigint amounts, a non-empty `reference`, an
 integer `expiresAt`, and bigint `maxAmountIn` and fees when present; and a valid optional
 `reference`. Anything else throws `Errors.OperationStoreError`. Invalid records and I/O or quota errors are
-never interpreted as missing operations. Records are format version 2, with times in Unix
-milliseconds; a version 1 record, written by machine-fetch 0.4 with `request.deadline` and
-`quote.expiresAt` in Unix seconds, is converted on read. There is no automatic deletion, other
-migration, retry submission, or memory fallback; `prune` deletes only when called.
+never interpreted as missing operations. Records are format version 1, which machine-fetch 0.4
+reads, so a store shared with 0.4 workers, including localStorage shared with tabs running an older
+bundle, stays readable by both: `request.deadline` and `quote.expiresAt` are in Unix seconds,
+rounded so a 0.4 reader never sees a deadline pass early or a quote outlive its expiry, and a
+top-level `milliseconds` object, which 0.4 ignores, holds the exact `deadlineAt` and `expiresAt`.
+Readers use `milliseconds` when it matches the seconds, the seconds otherwise (0.4 drops it when it
+rewrites a record), and reject a mismatched one. There is no automatic deletion, other migration,
+retry submission, or memory fallback; `prune` deletes only when called.
 
 Browser retention depends on browser storage policy and user clearing; the memory implementation
 has no restart durability. File storage is not a distributed database or network-filesystem lock.
