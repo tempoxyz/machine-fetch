@@ -281,15 +281,18 @@ async function selectCandidate(acquisition: Acquisition, amountOut: bigint): Pro
       if (!quoted) return undefined
       const quote = Object.freeze(quoted)
       if (quote.amountIn <= 0n || !isLive(quote)) return undefined
-      const maxAmountIn = addSlippage(quote.amountIn, slippageBps)
-      // Within one currency, a route's own quote cannot raise the price above par plus slippage.
-      if (
-        isSameCurrency(tokenIn, resolved.token) &&
-        maxAmountIn > addSlippage(atDecimals(amountOut, resolved.token, tokenIn), slippageBps)
-      )
+      // Within one currency, a route's own quote cannot raise the price above par plus slippage:
+      // a quote above that bound is refused, and the on-chain maximum input is clamped to it, so
+      // fees and price impact use up the slippage allowance rather than adding to it.
+      const parityBound = isSameCurrency(tokenIn, resolved.token)
+        ? addSlippage(atDecimals(amountOut, resolved.token, tokenIn), slippageBps)
+        : undefined
+      if (parityBound !== undefined && quote.amountIn > parityBound)
         throw new FundingError(
           `EVM route ${route.name} quote exceeds the same-currency price bound`,
         )
+      const slipped = addSlippage(quote.amountIn, slippageBps)
+      const maxAmountIn = parityBound !== undefined && parityBound < slipped ? parityBound : slipped
       if (limits) {
         const debit = { network: requirement.network, asset: tokenIn.address }
         const limit = limits.find((entry) => assetKey(entry) === assetKey(debit))?.amount ?? 0n

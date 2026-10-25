@@ -1549,9 +1549,15 @@ describe('evmFunder funding bounds', () => {
   test.each([
     { name: 'a same-currency quote at par', token: usdc, amountIn: 100n, maxAmountIn: 101n },
     {
-      name: 'a same-currency quote above par',
+      name: 'a same-currency quote above par within slippage, clamped to par plus slippage',
       token: usdc,
       amountIn: 101n,
+      maxAmountIn: 101n,
+    },
+    {
+      name: 'a same-currency quote above par plus slippage',
+      token: usdc,
+      amountIn: 102n,
       maxAmountIn: undefined,
     },
     {
@@ -1567,13 +1573,30 @@ describe('evmFunder funding bounds', () => {
       maxAmountIn: 101n * 10n ** 12n,
     },
     {
-      name: 'an 18-decimal quote above par',
+      name: 'an 18-decimal quote above par within slippage',
       token: dai,
       amountIn: 10n ** 14n + 1n,
+      maxAmountIn: 101n * 10n ** 12n,
+    },
+    {
+      name: 'an 18-decimal quote above par plus slippage',
+      token: dai,
+      amountIn: 101n * 10n ** 12n + 1n,
       maxAmountIn: undefined,
     },
     { name: 'a 2-decimal quote rounded up to par', token: centUsd, amountIn: 1n, maxAmountIn: 2n },
-    { name: 'a 2-decimal quote above par', token: centUsd, amountIn: 2n, maxAmountIn: undefined },
+    {
+      name: 'a 2-decimal quote above par within slippage',
+      token: centUsd,
+      amountIn: 2n,
+      maxAmountIn: 2n,
+    },
+    {
+      name: 'a 2-decimal quote above par plus slippage',
+      token: centUsd,
+      amountIn: 3n,
+      maxAmountIn: undefined,
+    },
     { name: 'a cross-currency quote', token: eurc, amountIn: 10_000n, maxAmountIn: 10_100n },
     {
       name: 'a quote without a currency',

@@ -666,9 +666,10 @@ The funder performs this algorithm:
    ten seconds), bounded by the funding deadline, so a hung route cannot occupy a worker
    indefinitely.
 7. Reject non-positive or expired quotes and quotes whose slippage-adjusted maximum exceeds the
-   available input balance. When the input's currency matches the requested token's, a quote whose
-   `maxAmountIn` exceeds the shortfall in the input's decimals, rounded up, plus `maxSlippageBps`
-   is ineligible, whatever the route quotes. Under `maxFundingSpend`, an input's `maxAmountIn`
+   available input balance. When the input's currency matches the requested token's, the parity bound is
+   the shortfall in the input's decimals, rounded up, plus `maxSlippageBps`. A quote whose input
+   exceeds it is ineligible, whatever the route quotes, and the route's `maxAmountIn` is clamped to
+   it, so fees and price impact use up the slippage allowance instead of adding to it. Under `maxFundingSpend`, an input's `maxAmountIn`
    above its ceiling is refused with `Funder.FundingLimitError` (limit zero for an input without an
    entry), and provider-managed routes are ineligible and not quoted. A failed or declined quote
    invalidates only that candidate.
