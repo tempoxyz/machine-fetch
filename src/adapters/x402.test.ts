@@ -1,7 +1,6 @@
 import { type PaymentCreationContext, x402Client } from '@x402/core/client'
 import { encodePaymentRequiredHeader } from '@x402/core/http'
 import type { PaymentRequired, PaymentRequirements, SchemeNetworkClient } from '@x402/core/types'
-import { usdc as viemUsdc } from 'viem/tokens'
 import { describe, expect, test, vi } from 'vitest'
 import { x402PaidFetch } from '../../test/fixtures/paid-fetch.js'
 import {
@@ -283,7 +282,7 @@ describe('fromX402', () => {
     const fetch = x402PaidFetch(client, {
       fetch: paywall(),
       maxPayment: { value: '1', currency: 'USD' },
-      tokens: [viemUsdc],
+      tokens: [{ network: 'eip155:8453', asset: usdc, currency: 'USD', decimals: 6 }],
     })
 
     const result = fetch(`https://api.example.com/?amount=${amount}`)

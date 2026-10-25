@@ -5,7 +5,7 @@
  */
 import { fundPayment, planPayment, quotePayment } from '../core/prepare.js'
 import type { PaymentPlan, PaymentPreparation, PaymentQuote } from '../interfaces/funder.js'
-import type { PaymentContext, PaymentRequirement } from '../interfaces/payment.js'
+import type { PaymentContext, PaymentRequirement, PaymentToken } from '../interfaces/payment.js'
 import type { PaymentPolicy } from '../interfaces/policy.js'
 import type * as Errors from './Errors.js'
 import type * as Funder from './Funder.js'
@@ -24,6 +24,7 @@ export type {
   PaymentFailed,
   PaymentHooks as Hooks,
   PaymentRequirement as Requirement,
+  PaymentToken as Token,
 } from '../interfaces/payment.js'
 
 /**
@@ -42,10 +43,18 @@ export const plan: <context = never>(
 
 /** Types attached to {@link plan}. */
 export declare namespace plan {
-  /** Options for {@link plan}: funders plus local policy, whose omitted fields take their defaults. */
+  /**
+   * Options for {@link plan}: funders, trusted token metadata, and local policy, whose omitted
+   * fields take their defaults.
+   */
   type Options<context = never> = Readonly<{
     /** Ordered funders; only the first match prepares funds. @default [] */
     funders?: readonly Funder.Funder<context>[] | undefined
+    /**
+     * Trusted currency and decimals per network and asset, as `MachineFetch.create` takes them,
+     * such as `Evm.token({ token: usdc, chainId: base.id })`. @default []
+     */
+    tokens?: readonly PaymentToken[] | undefined
   }> &
     PaymentPolicy
   /** Errors {@link plan} can throw. A funder's `resolve` may also throw its own errors. */

@@ -9,6 +9,7 @@ import { defineToken, usdc, usdce, ousd as viemOusd } from 'viem/tokens'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { uniswap } from '../../../examples/swap-x402/uniswap.js'
 import { LimitExceededError } from '../../../src/core/errors.js'
+import { Evm } from '../../../src/entries/evm.js'
 import { MppxFetch } from '../../../src/entries/mppx.js'
 import { X402Fetch } from '../../../src/entries/x402.js'
 import { MachineFetch } from '../../../src/index.js'
@@ -77,7 +78,7 @@ describe('runnable paid servers', () => {
     const paid = MachineFetch.create({
       client: X402Fetch.client(client),
       maxPayment: { value: '0.25', currency: 'USD' },
-      tokens: [usdc],
+      tokens: [Evm.token({ token: usdc, chainId: base.id })],
     })
     try {
       await withServer(x402Server({ onSubmitted, onSettlement }), async (origin) => {
@@ -174,7 +175,7 @@ describe('runnable paid servers', () => {
     const fetchPaid = MachineFetch.create({
       client: X402Fetch.client(client),
       maxPayment: { value: '0.25', currency: 'USD' },
-      tokens: [usdc],
+      tokens: [Evm.token({ token: usdc, chainId: base.id })],
     })
     try {
       await withServer(x402Server(), async (origin) => {
@@ -203,7 +204,7 @@ describe('runnable paid servers', () => {
     const fetchPaid = MachineFetch.create({
       client: X402Fetch.client(client),
       maxPayment: { value: '0.25', currency: 'USD' },
-      tokens: [usdc],
+      tokens: [Evm.token({ token: usdc, chainId: base.id })],
     })
     try {
       await withServer(x402Server(), async (origin) => {

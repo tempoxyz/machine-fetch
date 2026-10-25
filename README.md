@@ -103,8 +103,10 @@ mppx pays both MPP and x402 challenges. Add the `evm` method and x402 offers are
 
 ```ts
 import { MachineFetch } from 'machine-fetch'
+import { Evm } from 'machine-fetch/evm'
 import { MppxFetch } from 'machine-fetch/mppx'
 import { evm, Mppx, tempo } from 'mppx/client'
+import { base } from 'viem/chains'
 import { usdc } from 'viem/tokens'
 
 const mppx = Mppx.create({ methods: [tempo.charge({ account }), evm({ account })], polyfill: false })
@@ -112,8 +114,8 @@ const mppx = Mppx.create({ methods: [tempo.charge({ account }), evm({ account })
 const fetchPaid = MachineFetch.create({
   client: MppxFetch.client(mppx),
   maxPayment: { value: '1', currency: 'USD' },
-  // Trusted metadata: USDC is USD with 6 decimals on every chain Viem lists.
-  tokens: [usdc],
+  // Trusted metadata: Base USDC is USD with 6 decimals.
+  tokens: [Evm.token({ token: usdc, chainId: base.id })],
 })
 ```
 
@@ -129,13 +131,15 @@ npm i machine-fetch @x402/core @x402/fetch @x402/evm viem
 
 ```ts
 import { MachineFetch } from 'machine-fetch'
+import { Evm } from 'machine-fetch/evm'
 import { X402Fetch } from 'machine-fetch/x402'
+import { base } from 'viem/chains'
 import { usdc } from 'viem/tokens'
 
 const fetchPaid = MachineFetch.create({
   client: X402Fetch.client(x402),
   maxPayment: { value: '0.10', currency: 'USD' },
-  tokens: [usdc],
+  tokens: [Evm.token({ token: usdc, chainId: base.id })],
 })
 ```
 
@@ -154,17 +158,19 @@ const fetchPaid = MachineFetch.create({
 
 ### Spending limits
 
-The policy rejects any payment above the limit before anything is signed. Its fields sit directly in the options. A `Policy.Money` limit covers one currency across tokens, and applies only to payments whose currency and decimals a matching funder or a configured token vouches for; the server's own claims are never trusted. A `Policy.AssetAmount` list instead caps each asset in its own units and rejects every other asset; build one from Viem tokens with `Evm.amount`.
+The policy rejects any payment above the limit before anything is signed. Its fields sit directly in the options. A `Policy.Money` limit covers one currency across tokens, and applies only to payments whose currency and decimals a matching funder or a configured token vouches for; the server's own claims are never trusted. Build that metadata from a Viem token with `Evm.token`. A `Policy.AssetAmount` list instead caps each asset in its own units and rejects every other asset; build one from Viem tokens with `Evm.amount`.
 
 ```ts
 import { MachineFetch } from 'machine-fetch'
+import { Evm } from 'machine-fetch/evm'
 import { MppxFetch } from 'machine-fetch/mppx'
+import { base } from 'viem/chains'
 import { usdc } from 'viem/tokens'
 
 MachineFetch.create({
   client: MppxFetch.client(mppx),
   maxPayment: { value: '0.25', currency: 'USD' },  // or [Evm.amount({ token, chainId, value })]
-  tokens: [usdc],                                    // trusted metadata for USD tokens
+  tokens: [Evm.token({ token: usdc, chainId: base.id })], // trusted metadata for Base USDC
   maxSlippageBps: 50,                                // default 100
   deadlineMs: 30_000,                                // default 30_000; cross-chain 300_000
 })

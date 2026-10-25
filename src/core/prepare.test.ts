@@ -1,8 +1,7 @@
-import { defineToken } from 'viem/tokens'
 import { describe, expect, test, vi } from 'vitest'
 import { type ObservedEvent as MachineFetchEvent, observe } from '../../test/observe.js'
 import type { Funder, PaymentPlan, PaymentPreparation, TrustedField } from '../interfaces/funder.js'
-import type { PaymentContext, PaymentRequirement } from '../interfaces/payment.js'
+import type { PaymentContext, PaymentRequirement, PaymentToken } from '../interfaces/payment.js'
 import { InvalidConfigurationError, InvalidPaymentError, LimitExceededError } from './errors.js'
 import { resolvePolicy } from './policy.js'
 import { createBeforePayment, createPaymentLifecycle, fundPayment, planPayment } from './prepare.js'
@@ -535,16 +534,13 @@ describe('planPayment', () => {
 })
 
 describe('configured tokens', () => {
-  const usd = defineToken({
-    addresses: { 8453: checksum(asset) as `0x${string}` },
+  const usd: PaymentToken = {
+    network: 'eip155:8453',
+    asset: checksum(asset),
     currency: 'USD',
     decimals: 6,
-  })
-  const eur = defineToken({
-    addresses: { 8453: asset as `0x${string}` },
-    currency: 'EUR',
-    decimals: 6,
-  })
+  }
+  const eur: PaymentToken = { network: 'eip155:8453', asset, currency: 'EUR', decimals: 6 }
   const cap = { maxPayment: { value: '0.1', currency: 'USD' } }
   const conflict = new InvalidPaymentError(
     'Payment currency or decimals conflict with token configuration',
@@ -625,6 +621,23 @@ describe('configured tokens', () => {
       requirement: selected,
       trusted: [],
     })
+  })
+
+  test('trusts a configured non-EVM asset exactly as listed', async () => {
+    const sol: PaymentToken = {
+      network: solana.network,
+      asset: 'mint',
+      currency: 'USD',
+      decimals: 6,
+    }
+
+    await expect(planPayment(solana, { ...cap, tokens: [sol] })).resolves.toMatchObject({
+      requirement: { currency: 'USD', decimals: 6 },
+      trusted: ['currency', 'decimals'],
+    })
+    await expect(
+      planPayment(solana, { ...cap, tokens: [{ ...sol, asset: 'MINT' }] }),
+    ).rejects.toStrictEqual(untrusted)
   })
 
   test('prefers metadata a matching funder vouches for', async () => {

@@ -9,7 +9,7 @@ import { readReceipt } from '../core/receipt.js'
 import * as refusals from '../core/refusals.js'
 import { crossChainFunder, OperationMismatchError } from '../funders/cross-chain.js'
 import { evmFunder, evmRoute } from '../funders/evm.js'
-import { evmAmount, evmTokenAccount } from '../funders/tokens.js'
+import { evmAmount, evmToken, evmTokenAccount } from '../funders/tokens.js'
 import * as root from '../index.js'
 import { privyCrossChainRoute, privyEvmRoute } from '../routes/privy.js'
 import { relayProtocolRoute } from '../routes/relay-protocol.js'
@@ -89,7 +89,7 @@ const entries: readonly {
     name: 'machine-fetch/evm',
     entry: evm,
     modules: {
-      Evm: { amount: evmAmount, tokenAccount: evmTokenAccount },
+      Evm: { amount: evmAmount, token: evmToken, tokenAccount: evmTokenAccount },
       EvmFunder: { create: evmFunder },
       EvmRoute: { from: evmRoute },
     },

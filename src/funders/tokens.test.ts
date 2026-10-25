@@ -3,8 +3,7 @@ import { base, tempo } from 'viem/chains'
 import { defineToken, ousd, type Token, usdc } from 'viem/tokens'
 import { describe, expect, test } from 'vitest'
 import { InvalidConfigurationError } from '../core/errors.js'
-import { assetKey } from '../core/validate.js'
-import { evmAmount, evmTokenAccount, tokenMetadata } from './tokens.js'
+import { evmAmount, evmToken, evmTokenAccount } from './tokens.js'
 
 const owner = '0x1111111111111111111111111111111111111111'
 const baseUsdc = getAddress(usdc.addresses[base.id])
@@ -169,101 +168,61 @@ describe('evmTokenAccount', () => {
   })
 })
 
-describe('tokenMetadata', () => {
-  const key = assetKey({ network: 'eip155:8453', asset: baseUsdc })
-  const invalid = (message: string) => new InvalidConfigurationError(message)
-
-  test.each<{ name: string; tokens: readonly Token[] | undefined; size: number }>([
-    { name: 'no tokens', tokens: undefined, size: 0 },
-    { name: 'an empty list', tokens: [], size: 0 },
+describe('evmToken', () => {
+  test.each<{ name: string; token: Token; chainId: number; asset: string; currency: string }>([
+    { name: 'a Viem token', token: usdc, chainId: base.id, asset: baseUsdc, currency: 'USD' },
     {
-      name: 'a Viem token on every chain it lists',
-      tokens: [usdc],
-      size: Object.keys(usdc.addresses).length,
+      name: 'a lowercase address, checksummed',
+      token: token({ addresses: { [base.id]: baseUsdc.toLowerCase() as `0x${string}` } }),
+      chainId: base.id,
+      asset: baseUsdc,
+      currency: 'USD',
     },
-    { name: 'a plain token object', tokens: [{ ...token() } as Token], size: 1 },
     {
-      name: 'tokens agreeing on one address, in any currency case',
-      tokens: [
-        token(),
-        token({
-          currency: 'usd',
-          addresses: { [base.id]: baseUsdc.toLowerCase() as `0x${string}` },
-        }),
-      ],
-      size: 1,
+      name: 'a token on another chain',
+      token: ousd,
+      chainId: tempo.id,
+      asset: getAddress(ousd.addresses[tempo.id]),
+      currency: 'USD',
     },
-  ])('accepts $name', ({ tokens, size }) => {
-    const metadata = tokenMetadata(tokens)
-    expect(metadata.size).toBe(size)
-    if (size > 0) expect(metadata.get(key)).toMatchObject({ decimals: 6 })
+  ])('builds frozen metadata from $name', ({ token, chainId, asset, currency }) => {
+    const metadata = evmToken({ token, chainId })
+    expect(metadata).toStrictEqual({ network: `eip155:${chainId}`, asset, currency, decimals: 6 })
+    expect(Object.isFrozen(metadata)).toBe(true)
   })
 
-  test.each<{ name: string; tokens: unknown; error: string }>([
-    { name: 'a non-array', tokens: usdc, error: 'tokens must be an array' },
-    { name: 'a null token', tokens: [null], error: 'Each token must be a Viem token' },
-    { name: 'a string token', tokens: ['usdc'], error: 'Each token must be a Viem token' },
+  test.each<{ name: string; options: Parameters<typeof evmToken>[0]; message: string }>([
     {
-      name: 'no currency',
-      tokens: [token({ currency: undefined })],
-      error: 'Token currency is required',
+      name: 'a token without a currency',
+      options: { token: token({ currency: undefined }), chainId: base.id },
+      message: 'Token currency is required',
     },
     {
       name: 'a blank currency',
-      tokens: [token({ currency: ' ' })],
-      error: 'Token currency is required',
+      options: { token: token({ currency: ' ' }), chainId: base.id },
+      message: 'Token currency is required',
+    },
+    {
+      name: 'a non-string currency',
+      options: { token: token({ currency: 1 as unknown as string }), chainId: base.id },
+      message: 'Token currency is required',
     },
     {
       name: 'fractional decimals',
-      tokens: [token({ decimals: 6.5 })],
-      error: 'Token decimals must be an integer from 0 to 255',
+      options: { token: token({ decimals: 6.5 }), chainId: base.id },
+      message: 'Token decimals must be an integer from 0 to 255',
     },
     {
-      name: 'decimals past 255',
-      tokens: [token({ decimals: 256 })],
-      error: 'Token decimals must be an integer from 0 to 255',
-    },
-    {
-      name: 'string decimals',
-      tokens: [{ ...token(), decimals: '6' }],
-      error: 'Token decimals must be an integer from 0 to 255',
-    },
-    {
-      name: 'no addresses',
-      tokens: [{ ...token(), addresses: null }],
-      error: 'Token addresses must be an object',
-    },
-    {
-      name: 'chain ID 0',
-      tokens: [token({ addresses: { 0: baseUsdc } })],
-      error: 'Token chain IDs must be positive safe integers',
-    },
-    {
-      name: 'an unsafe chain ID',
-      tokens: [token({ addresses: { '9007199254740993': baseUsdc } as never })],
-      error: 'Token chain IDs must be positive safe integers',
+      name: 'a chain the token is not on',
+      options: { token: usdc, chainId: 999_999 },
+      message: 'Token has no address on chain 999999',
     },
     {
       name: 'a malformed address',
-      tokens: [token({ addresses: { [base.id]: '0x1234' } })],
-      error: 'Token address on chain 8453 must be an EVM address',
+      options: { token: token({ addresses: { [base.id]: '0x1234' } }), chainId: base.id },
+      message: 'Token has no address on chain 8453',
     },
-    {
-      name: 'an address-like object',
-      tokens: [token({ addresses: { [base.id]: addressLike } })],
-      error: 'Token address on chain 8453 must be an EVM address',
-    },
-    {
-      name: 'conflicting currencies for one address',
-      tokens: [token(), token({ currency: 'EUR' })],
-      error: `Tokens configure conflicting metadata for ${baseUsdc} on chain 8453`,
-    },
-    {
-      name: 'conflicting decimals for one address',
-      tokens: [token(), token({ decimals: 18 })],
-      error: `Tokens configure conflicting metadata for ${baseUsdc} on chain 8453`,
-    },
-  ])('rejects $name', ({ tokens, error }) => {
-    expect(() => tokenMetadata(tokens as never)).toThrow(invalid(error))
+  ])('rejects $name', ({ options, message }) => {
+    expect(() => evmToken(options)).toThrow(new InvalidConfigurationError(message))
   })
 })

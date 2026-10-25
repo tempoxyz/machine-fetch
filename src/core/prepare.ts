@@ -1,4 +1,3 @@
-import { type TokenMetadata, tokenMetadata } from '../funders/tokens.js'
 import type {
   Funder,
   FunderResolution,
@@ -29,6 +28,7 @@ import {
 } from './policy.js'
 import { readReceipt } from './receipt.js'
 import { neverAborted } from './time.js'
+import { type TokenMetadata, tokenMetadata } from './tokens.js'
 import {
   assertOperationId,
   assertPayer,

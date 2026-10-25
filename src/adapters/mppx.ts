@@ -3,6 +3,7 @@ import { Mppx, type Transport } from 'mppx/client'
 import { Types as X402 } from 'mppx/x402'
 import { InvalidConfigurationError } from '../core/errors.js'
 import { immutableSnapshot } from '../core/immutable.js'
+import { assertAdapterOptions } from '../core/options.js'
 import { createPaymentLifecycle } from '../core/prepare.js'
 import { neverAborted } from '../core/time.js'
 import { assertOperationId, assertPayer, isPayer, isRecord } from '../core/validate.js'
@@ -126,6 +127,7 @@ export function fromMppx<
   client: MppxClient<methods, transport>,
   options: FromMppxOptions<methods, transport> = {},
 ): PaymentClient<unknown> {
+  assertAdapterOptions(options, 'MppxFetch.client')
   assertNotPolyfilled(client.rawFetch)
   return createMppxPayment({
     methods: client.methods,

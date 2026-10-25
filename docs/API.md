@@ -822,7 +822,7 @@ Errors `plan` can throw. A funder's `resolve` may also throw its own errors.
 
 #### `Payment.plan.Options`
 
-Options for `plan`: funders plus local policy, whose omitted fields take their defaults.
+Options for `plan`: funders, trusted token metadata, and local policy, whose omitted fields take their defaults.
 
 #### `Payment.quote`
 
@@ -1006,6 +1006,23 @@ type Requirement = Readonly<{
     unboundedFunding?: boolean | undefined;
     /** Protocol data may be untrusted. Never include credentials, signatures, or private keys. */
     metadata?: Readonly<Record<string, unknown>> | undefined;
+}>;
+```
+
+#### `Payment.Token`
+
+Trusted metadata an integrator configures for one asset on one network. It never comes from a challenge or another server response.
+
+```ts
+type Token = Readonly<{
+    /** CAIP-2 network the asset is paid on, such as `eip155:8453`. */
+    network: string;
+    /** Asset identifier on `network`, such as an ERC-20 address; EVM addresses match in any case. */
+    asset: string;
+    /** Reference currency the asset counts as, such as `USD`; compared case-insensitively. */
+    currency: string;
+    /** Decimals of the asset's atomic unit, an integer from 0 to 255. */
+    decimals: number;
 }>;
 ```
 
@@ -1578,7 +1595,7 @@ EVM limits and accounts from Viem tokens (`Evm`), and same-chain swaps before pa
 
 ### `Evm`
 
-EVM types shared by funders and routes, and helpers that build limits and accounts from Viem tokens.
+EVM types shared by funders and routes, and helpers that build limits, trusted token metadata, and accounts from Viem tokens.
 
 #### `Evm.amount`
 
@@ -1603,6 +1620,30 @@ Errors `amount` can throw.
 #### `Evm.amount.Options`
 
 Options for `amount`.
+
+#### `Evm.token`
+
+Trusted metadata for a Viem token on one chain, as the `tokens` option of `MachineFetch.create` and `Payment.plan` takes it: a payment in the token's address there counts as its `currency` with its `decimals`.
+
+```ts
+import { base } from 'viem/chains'
+import { usdc } from 'viem/tokens'
+
+Evm.token({ token: usdc, chainId: base.id })
+// { network: 'eip155:8453', asset: '0x8335…2913', currency: 'USD', decimals: 6 }
+```
+
+```ts
+const token: (options: token.Options) => Payment.Token
+```
+
+#### `Evm.token.ErrorType`
+
+Errors `token` can throw.
+
+#### `Evm.token.Options`
+
+Options for `token`.
 
 #### `Evm.tokenAccount`
 

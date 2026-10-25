@@ -39,6 +39,7 @@ declare namespace Evm {
         EvmClient as Client,
         EvmToken as Token,
         amount,
+        token,
         tokenAccount
     }
 }
@@ -136,6 +137,18 @@ const from: (route: EvmRoute_2) => EvmRoute_2;
 // @public
 namespace from {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+}
+
+// @public
+const token: (options: token.Options) => PaymentToken;
+
+// @public
+namespace token {
+    type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+    type Options = Readonly<{
+        token: Token;
+        chainId: number;
+    }>;
 }
 
 // @public

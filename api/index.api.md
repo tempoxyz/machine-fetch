@@ -5,7 +5,6 @@
 ```ts
 
 import type { Address } from 'viem';
-import type { Token } from 'viem/tokens';
 
 // @public
 type AcquiredReceipt = Readonly<{
@@ -445,6 +444,7 @@ declare namespace Payment {
         PaymentFailed,
         PaymentHooks as Hooks,
         PaymentRequirement as Requirement,
+        PaymentToken as Token,
         plan,
         fund,
         quote
@@ -564,6 +564,14 @@ type PaymentRequirement = Readonly<{
 }>;
 
 // @public
+type PaymentToken = Readonly<{
+    network: string;
+    asset: string;
+    currency: string;
+    decimals: number;
+}>;
+
+// @public
 const plan: <context = never>(requirement: PaymentRequirement, options?: plan.Options<context>) => Promise<PaymentPlan<context>>;
 
 // @public
@@ -571,6 +579,7 @@ namespace plan {
     type ErrorType = Errors.InvalidConfigurationErrorType | Policy.InvalidPaymentErrorType | Policy.LimitExceededErrorType | Errors.GlobalErrorType;
     type Options<context = never> = Readonly<{
         funders?: readonly Funder.Funder<context>[] | undefined;
+        tokens?: readonly PaymentToken[] | undefined;
     }> & PaymentPolicy;
 }
 

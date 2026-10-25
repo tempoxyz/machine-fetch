@@ -4,6 +4,7 @@ import type {
   MachineFetchRequestInit,
 } from '../interfaces/payment.js'
 import { DisposedError, InvalidConfigurationError } from './errors.js'
+import { assertMachineFetchOptions } from './options.js'
 import { createPaymentLifecycle } from './prepare.js'
 import { neverAborted } from './time.js'
 import { assertOperationId, assertPayer, isRecord } from './validate.js'
@@ -17,6 +18,7 @@ export function machineFetch<context = never>(
     throw new InvalidConfigurationError(
       'client must be a Payment.Client, such as MppxFetch.client(mppx) or X402Fetch.client(x402)',
     )
+  assertMachineFetchOptions(options)
   const { payer } = options
   if (payer !== undefined) assertPayer(payer)
   const funders = [...(options.funders ?? []), ...(options.client.funders ?? [])]

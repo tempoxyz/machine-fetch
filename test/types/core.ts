@@ -2,7 +2,7 @@
  * Compile-time contracts for the public core types. Every `@ts-expect-error` line must fail to
  * compile; `pnpm check:tests` reports any that unexpectedly succeed.
  */
-import { type Errors, Funder, MachineFetch, type Payment, Policy } from 'machine-fetch'
+import { type Errors, Funder, MachineFetch, Payment, Policy } from 'machine-fetch'
 import type { CrossChainFunder } from 'machine-fetch/cross-chain'
 import { Evm } from 'machine-fetch/evm'
 import { base } from 'viem/chains'
@@ -178,13 +178,24 @@ MachineFetch.create({ client: noContextClient, allowRepay: true })
 // @ts-expect-error allowRepay is a boolean
 MachineFetch.create({ client: noContextClient, allowRepay: 'yes' })
 
-// Trusted token metadata takes Viem tokens, never bare addresses.
+// Trusted token metadata names a network and asset with its currency and decimals; Evm.token builds
+// it from a Viem token, and MachineFetch.create and Payment.plan take it alike.
+export const baseUsdc: Payment.Token = Evm.token({ token: usdc, chainId: base.id })
 MachineFetch.create({
   client: noContextClient,
   maxPayment: { value: '1', currency: 'USD' },
-  tokens: [usdc],
+  tokens: [baseUsdc, { network: 'eip155:1', asset: '0xa0b8…', currency: 'USD', decimals: 6 }],
 })
-// @ts-expect-error tokens are Viem tokens carrying their chain addresses, currency, and decimals
+declare const requirement: Payment.Requirement
+export const tokenPlan: Promise<Payment.Plan> = Payment.plan(requirement, {
+  maxPayment: { value: '1', currency: 'USD' },
+  tokens: [baseUsdc],
+})
+// @ts-expect-error tokens are trusted metadata entries, never bare addresses
 MachineFetch.create({ client: noContextClient, tokens: [usdc.addresses[base.id]] })
+// @ts-expect-error a Viem token lists several chains; Evm.token picks one
+Payment.plan(requirement, { tokens: [usdc] })
+// @ts-expect-error trusted metadata needs its decimals
+MachineFetch.create({ client: noContextClient, tokens: [{ ...baseUsdc, decimals: undefined }] })
 // @ts-expect-error the protocol client is required
 MachineFetch.create({ maxPayment: { value: '1', currency: 'USD' } })

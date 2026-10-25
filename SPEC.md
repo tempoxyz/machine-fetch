@@ -159,6 +159,13 @@ throws. Options that still carry the removed nested `policy` key, even `policy: 
 rejected with `Errors.InvalidConfigurationError` rather than ignored, so a caller migrating from the
 old shape never loses its limits silently.
 
+Options in the wrong constructor are rejected the same way, even with an `undefined` value, naming
+the constructor that takes them. `MppxFetch.client` and `X402Fetch.client` throw for any
+`MachineFetch.create` option: a policy field, `funders`, `tokens`, `payer`, `allowRepay`,
+`authorize`, or an `on<Event>` observer. `MachineFetch.create` throws for an adapter option:
+`autoSwap`, `attestation`, `acceptPaymentPolicy`, `maxPaymentRetries`, `orderChallenges`, and
+`paymentPreferences` (`MppxFetch.client`), and `fetch` (`X402Fetch.client`).
+
 `dispose()` marks the wrapper disposed, then releases adapter state. Every later call rejects with
 `MachineFetch.DisposedError` before validating its init or reaching the payment client. `raw` is unaffected. Dispose only after pending requests finish.
 
@@ -442,23 +449,27 @@ total cannot be bounded before signing: any payment whose intent is not `charge`
 ### Trusted token metadata
 
 `tokens`, an option of `MachineFetch.create`, `Payment.plan`, and `MppxFetch.extension`, lists
-integrator-configured Viem tokens (`usdc` from `viem/tokens`, or `defineToken`), the same shape
-`EvmFunder.create` and `autoSwap` take. It is validated once, when the wrapper, plan, or extension
-is created: the option must be an array, and every token an object or Viem token function with a
-non-blank `currency`, integer `decimals` from 0 to 255, and an `addresses` object whose keys are
-positive safe-integer chain IDs and whose values are EVM addresses. Two tokens that list one address
-on one chain with a different currency (compared case-insensitively) or decimals are rejected.
-Anything else throws `Errors.InvalidConfigurationError`.
+integrator-configured metadata entries, `Payment.Token`: `{ network, asset, currency, decimals }`.
+Entries are chain-agnostic data; the payment core never loads a chain library to read them.
+`Evm.token({ token, chainId })` in `machine-fetch/evm` builds one from a Viem token (`usdc` from
+`viem/tokens`, or `defineToken`) on one chain: `network` is `eip155:<chainId>`, `asset` the token's
+checksummed address there, and `currency` and `decimals` the token's; a token without a non-blank
+`currency`, with `decimals` outside 0 to 255, or without an address on that chain is rejected. The
+`tokens` option is validated once, when the wrapper, plan, or extension is created: it must be an
+array, and every entry an object with a non-blank `network`, `asset`, and `currency` and integer
+`decimals` from 0 to 255. Two entries that name one asset on one network with a different currency
+(compared case-insensitively) or decimals are rejected. Anything else throws
+`Errors.InvalidConfigurationError`.
 
-A token matches a payment whose `network` is `eip155:<chainId>` for one of its chains and whose
-`asset` is its address there, compared case-insensitively. When the matching funder vouched for
-both `currency` and `decimals`, tokens are not consulted. Otherwise, a matching token sets the
-payment's `currency` and `decimals` to its own and vouches for both, so a currency `maxPayment` or
-`Budget` total applies to it. A `currency` or `decimals` the payment already carries, from the
-server or from a funder that vouched for one field, must agree with the token's (currency
-case-insensitively), or the payment is rejected with `Policy.InvalidPaymentError`. A payment no
-token matches keeps its metadata untrusted. Tokens never fund a payment or change its asset, amount,
-or recipient.
+An entry matches a payment whose `network` equals its own and whose `asset` equals its own under the
+network's identifier rules: EVM addresses on `eip155` networks compare case-insensitively, and every
+other identifier exactly. When the matching funder vouched for both `currency` and `decimals`,
+tokens are not consulted. Otherwise, a matching entry sets the payment's `currency` and `decimals`
+to its own and vouches for both, so a currency `maxPayment` or `Budget` total applies to it. A
+`currency` or `decimals` the payment already carries, from the server or from a funder that
+vouched for one field, must agree with the entry's (currency case-insensitively), or the payment is
+rejected with `Policy.InvalidPaymentError`. A payment no entry matches keeps its metadata
+untrusted. Tokens never fund a payment or change its asset, amount, or recipient.
 - A payment above its ceiling is rejected with `Policy.LimitExceededError`.
 
 Every payment, with or without a ceiling, must have a non-negative `amount` and, when present,

@@ -24,11 +24,12 @@ configuration, never from the challenge; a bare requirement vouches for nothing.
 charge, so sessions, subscriptions, and other intents are rejected.
 
 The `tokens` option of `MachineFetch.create` is trusted metadata too: when no matching funder
-vouches for both fields, a payment whose network and asset match a configured Viem token takes that
-token's `currency` and `decimals`, and a server value that conflicts with them is rejected. List
-only tokens you have checked, from `viem/tokens` or your own `defineToken` configuration, never
-from a challenge or another server response: a wrong address or decimals there changes what a
-currency ceiling allows. Tokens never fund a payment or change its asset, amount, or recipient.
+vouches for both fields, a payment whose network and asset match a configured entry takes that
+entry's `currency` and `decimals`, and a server value that conflicts with them is rejected. List
+only tokens you have checked, built with `Evm.token` from `viem/tokens` or your own `defineToken`
+configuration, or written out by hand, never from a challenge or another server response: a wrong
+asset or decimals there changes what a currency ceiling allows. Tokens never fund a payment or
+change its asset, amount, or recipient.
 
 Without `allowRepay`, a wrapper signs at most one payment per operation ID, and mppx clients make
 one paid attempt per request. An ID whose credential was never produced, because signing failed or

@@ -9,13 +9,15 @@ assume your application has already configured its signer and trusted payment cl
 
 ```ts
 import { MachineFetch } from 'machine-fetch'
+import { Evm } from 'machine-fetch/evm'
 import { X402Fetch } from 'machine-fetch/x402'
+import { base } from 'viem/chains'
 import { usdc } from 'viem/tokens'
 
 const fetchPaid = MachineFetch.create({
   client: X402Fetch.client(x402, { fetch: instrumentedFetch }),
   maxPayment: { value: '0.10', currency: 'USD' },
-  tokens: [usdc],
+  tokens: [Evm.token({ token: usdc, chainId: base.id })],
 })
 
 try {
@@ -30,9 +32,10 @@ try {
 `instrumentedFetch` is your Fetch-compatible transport. Omit `fetch` to use global Fetch; an mppx
 payment wrapper is rejected as the transport. The ceiling allows at most $0.10 per payment. A
 currency ceiling applies only to payments whose currency and decimals a matching funder or a
-configured token vouches for, never the server's claims: `tokens: [usdc]` makes USDC on every chain
-Viem lists count as USD with 6 decimals, and a payment in any other asset is rejected. Without
-`tokens`, cap each asset instead, such as
+configured token vouches for, never the server's claims: `Evm.token({ token: usdc, chainId: base.id })`
+makes Base USDC count as USD with 6 decimals, and a payment in any other asset is rejected. A
+`tokens` entry is plain data, `{ network, asset, currency, decimals }`, so a non-EVM asset is listed
+the same way. Without `tokens`, cap each asset instead, such as
 `[Evm.amount({ token: usdc, chainId: base.id, value: '0.10' })]`.
 
 One active wrapper is allowed per x402 client. For a long-lived service, dispose during shutdown
@@ -516,7 +519,8 @@ resolve(requirement) {
 ```
 
 A bare requirement vouches for nothing, so a currency `maxPayment` rejects the payment. To vouch
-for token metadata without funding, pass Viem tokens as `tokens` to `MachineFetch.create` instead.
+for token metadata without funding, pass `tokens` to `MachineFetch.create` instead, such as
+`[Evm.token({ token: usdc, chainId: base.id })]`.
 
 A funder that returns credential context declares its type, such as `Funder.Funder<{ mode: 'push' }>`, and
 then works only with clients that accept that context. Use the operation ID as the idempotency key for

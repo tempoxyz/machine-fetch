@@ -1,7 +1,9 @@
 import { MachineFetch } from 'machine-fetch'
+import { Evm } from 'machine-fetch/evm'
 import { MppxFetch } from 'machine-fetch/mppx'
 import { evm, Mppx, tempo } from 'mppx/client'
 import { privateKeyToAccount } from 'viem/accounts'
+import { base } from 'viem/chains'
 import { ousd, usdc } from 'viem/tokens'
 
 const account = privateKeyToAccount(process.env.EVM_PRIVATE_KEY as `0x${string}`)
@@ -16,7 +18,7 @@ const fetchPaid = MachineFetch.create({
   // Tempo stablecoins are known; USDC's configured metadata lets the same USD limit check x402
   // offers on Base, which no funder resolves.
   maxPayment: { value: '1', currency: 'USD' },
-  tokens: [usdc],
+  tokens: [Evm.token({ token: usdc, chainId: base.id })],
   maxSlippageBps: 50,
 })
 

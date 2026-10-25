@@ -1,4 +1,3 @@
-import type { Token } from 'viem/tokens'
 import type { Funder, FundingReceipt, PaymentPlan, PaymentPreparation } from './funder.js'
 import type { PaymentPolicy } from './policy.js'
 
@@ -214,17 +213,32 @@ export type MachineFetchOptions<context = never> = Readonly<{
    */
   authorize?: Authorize<context> | undefined
   /**
-   * Integrator-configured token metadata, such as `usdc` from `viem/tokens` or a `defineToken`
-   * token. When no matching funder vouches for a payment's currency and decimals, a payment in a
-   * listed token on one of its chains takes the token's `currency` and `decimals` as trusted
-   * metadata, so a currency `maxPayment` can check it. A server value that conflicts with them
-   * rejects the payment. Each token needs a `currency`.
+   * Integrator-configured token metadata, one entry per network and asset, such as
+   * `Evm.token({ token: usdc, chainId: base.id })` from `machine-fetch/evm`. When no matching
+   * funder vouches for a payment's currency and decimals, a payment in a listed asset on its network
+   * takes the entry's `currency` and `decimals` as trusted metadata, so a currency `maxPayment`
+   * can check it. A server value that conflicts with them rejects the payment.
    * @default []
    */
-  tokens?: readonly Token[] | undefined
+  tokens?: readonly PaymentToken[] | undefined
 }> &
   PaymentPolicy &
   PaymentObservers
+
+/**
+ * Trusted metadata an integrator configures for one asset on one network. It never comes from a
+ * challenge or another server response.
+ */
+export type PaymentToken = Readonly<{
+  /** CAIP-2 network the asset is paid on, such as `eip155:8453`. */
+  network: string
+  /** Asset identifier on `network`, such as an ERC-20 address; EVM addresses match in any case. */
+  asset: string
+  /** Reference currency the asset counts as, such as `USD`; compared case-insensitively. */
+  currency: string
+  /** Decimals of the asset's atomic unit, an integer from 0 to 255. */
+  decimals: number
+}>
 
 /** Options of `MachineFetch.create`: the protocol client plus {@link MachineFetchOptions}. */
 export type MachineFetchCreateOptions<context = never> = MachineFetchOptions<context> &

@@ -7,6 +7,7 @@ import {
   InvalidConfigurationError,
   LimitExceededError,
 } from '../core/errors.js'
+import { assertAdapterOptions } from '../core/options.js'
 import type {
   BeforePayment,
   PaymentClient,
@@ -62,6 +63,7 @@ export type FromX402Options = Readonly<{
  * on it is rejected. After `dispose`, the binding's fetch rejects and the client may be rebound.
  */
 export function fromX402(client: x402Client, options: FromX402Options = {}): PaymentClient<never> {
+  assertAdapterOptions(options, 'X402Fetch.client')
   const raw = options.fetch ?? globalThis.fetch
   // It would pay any mppx challenge itself, without machine-fetch's limits.
   if (isMppxWrapper(raw))
