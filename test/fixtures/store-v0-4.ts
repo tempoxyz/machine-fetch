@@ -1,7 +1,11 @@
 /**
- * machine-fetch 0.4 record reader, copied from its src/stores/serialization.ts, so tests prove that
- * records this version writes stay readable by workers still running 0.4.
+ * machine-fetch 0.4 record reader and file store, copied from its src/stores/serialization.ts and
+ * src/stores/file.ts, so tests prove that records and directories this version writes stay readable
+ * by workers still running 0.4.
  */
+import { createHash, randomUUID } from 'node:crypto'
+import { link, readdir, readFile, unlink, writeFile } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
 import { OperationStoreError } from '../../src/core/errors.js'
 import { isEvmAddress, isRecord, isTokenDecimals } from '../../src/core/validate.js'
 import type {
@@ -174,4 +178,114 @@ function isReference(value: unknown): boolean {
 
 function isText(value: unknown): value is string {
   return typeof value === 'string' && value !== ''
+}
+
+/**
+ * machine-fetch 0.4's file store, copied from its src/stores/file.ts with this reader, so tests
+ * prove that a directory this version writes stays usable by workers still running 0.4.
+ */
+export function fileStore(directory: string): FileStore {
+  const root = resolve(directory)
+  const hash = (id: string) => createHash('sha256').update(id).digest('hex')
+  const path = (id: string, generation: number, suffix: 'json' | 'reference') =>
+    join(root, `${hash(id)}${generation ? `.${generation}` : ''}.${suffix}`)
+  const latest = async (id: string) => {
+    let found: { generation: number; record: string } | undefined
+    for (let generation = 0; ; generation++) {
+      const record = await read(path(id, generation, 'json'))
+      if (record === undefined) break
+      found = { generation, record }
+    }
+    if (!found) return undefined
+    return { ...found, reference: await read(path(id, found.generation, 'reference')) }
+  }
+  const live = async (id: string) => {
+    const current = await latest(id)
+    if (!current || current.reference === releasedReference) return undefined
+    const operation = deserialize(current.record, id)
+    if (current.reference === undefined) return { generation: current.generation, operation }
+    checkReference(operation, current.reference)
+    return {
+      generation: current.generation,
+      operation: { ...operation, reference: current.reference },
+    }
+  }
+  const settle = async (id: string, generation: number, value: string) =>
+    (await publish(path(id, generation, 'reference'), value))
+      ? value
+      : await read(path(id, generation, 'reference'))
+  return {
+    get: async (id) => (await live(id))?.operation,
+    // 0.4's list returned the operations alone and failed on any unreadable record.
+    async list() {
+      const operations: CrossChainOperation[] = []
+      for (const name of await readdir(root)) {
+        const digest = /^([\da-f]{64})\.json$/.exec(name)?.[1]
+        if (!digest) continue
+        const id = recordId(String(await readFile(join(root, name))))
+        if (hash(id) !== digest) throw new OperationStoreError('Invalid operation record')
+        const current = await live(id)
+        if (current) operations.push(current.operation)
+      }
+      return operations
+    },
+    claim(operation) {
+      const id = operation.id
+      const record = serialize(operation)
+      return (async () => {
+        const current = await latest(id)
+        if (current && current.reference !== releasedReference) return false
+        const generation = current ? current.generation + 1 : 0
+        return publish(path(id, generation, 'json'), record)
+      })()
+    },
+    async setReference(id, reference) {
+      const current = await live(id)
+      if (!current) throw new OperationStoreError('Unknown operation')
+      checkReference(current.operation, reference)
+      const winner = await settle(id, current.generation, reference)
+      if (winner === releasedReference) throw new OperationStoreError('Unknown operation')
+      if (winner !== reference) throw new OperationStoreError('Conflicting operation reference')
+    },
+    async release(id) {
+      const current = await live(id)
+      if (!current) throw new OperationStoreError('Unknown operation')
+      checkRelease(current.operation)
+      if ((await settle(id, current.generation, releasedReference)) !== releasedReference)
+        throw new OperationStoreError('Cannot release a submitted operation')
+    },
+  }
+}
+
+/** The methods 0.4's file store had. */
+export type FileStore = Readonly<{
+  get(id: string): Promise<CrossChainOperation | undefined>
+  list(): Promise<CrossChainOperation[]>
+  claim(operation: CrossChainOperation): Promise<boolean>
+  setReference(id: string, reference: string): Promise<void>
+  release(id: string): Promise<void>
+}>
+
+async function read(path: string): Promise<string | undefined> {
+  try {
+    return await readFile(path, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw error
+  }
+}
+
+/** 0.4's atomic publish, without its directory syncs, which tests do not need. */
+async function publish(destination: string, value: string): Promise<boolean> {
+  const temporary = join(dirname(destination), `${randomUUID()}.tmp`)
+  await writeFile(temporary, value, { mode: 0o600, flag: 'wx' })
+  try {
+    await link(temporary, destination)
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    return false
+  } finally {
+    await unlink(temporary)
+  }
 }

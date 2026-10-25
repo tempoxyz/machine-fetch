@@ -203,4 +203,8 @@ enough that no retry or recovery for them can still arrive. `FileStore` publishe
 before deleting anything, and every read and claim checks it, so a worker racing a prune never sees
 a submitted operation as unsubmitted or attaches a stale reference or release to a later claim.
 Workers on 0.4 do not check prune markers: prune a shared directory only once every worker runs
-this version.
+this version. They also ignore completion files, so, as before this version, a 0.4 worker may
+release an operation completed without a reference, and a 0.4 claim may then start a new generation
+for its ID; release only follows a submission proven not to have happened, so this does not open a
+second submission of a landed one. Reference files hold only what 0.4 reads, so 0.4 workers keep
+listing and reading every operation.

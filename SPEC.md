@@ -919,7 +919,8 @@ each record that cannot be read is reported in `errors` with its backend `key` (
 file name) and an `Errors.OperationStoreError`, and the other operations are still listed. Stores
 may implement `complete(id)`, which records `completedAt` (Unix milliseconds, store clock) once,
 for an operation with or without a reference (recovery may confirm a submission that saved none);
-`release` and `setReference` then reject a completed operation without a reference, and `prune({ completedBefore })`, which
+`release` and `setReference` then reject a completed operation without a reference (in `FileStore`,
+a reference that races the completion may still attach), and `prune({ completedBefore })`, which
 deletes operations whose `completedAt` is before the given `Date` and returns their IDs. Prune never
 deletes unreadable records, and an invalid cutoff throws `Errors.InvalidConfigurationError`.
 `OperationStore.serialize` and `OperationStore.deserialize` expose the built-in record format for
@@ -1315,10 +1316,19 @@ to `0700`, and records to `0600`. Existing directory modes are retained. It sync
 before returning publication success. A claim creates at most 100 numbered generations per ID
 since its last prune; a claim past the last throws `Errors.OperationStoreError`. Reads walk every
 existing generation, so an operation that an earlier, unbounded version claimed beyond the limit
-stays visible to `get` and `list`; a generation's single reference file records either its
-reference, a release marker, or the completion of an operation recovered without a reference, so a
-release and a reference can never both succeed, and releasing lets the next claim start a new
-generation. Records are deleted only by `prune`.
+stays visible to `get` and `list`. Every file is published only if absent, so the first value
+wins. A generation's reference file records either its reference or a release marker, so a release
+and a reference can never both succeed. Its completion file records either the time `complete`
+first recorded or the release marker, so a release and a completion can never both succeed either:
+a release publishes its marker in the reference file, then in the completion file, and throws
+`Errors.OperationStoreError` (`Cannot release a completed operation`) when a completion time is
+there first, in which case the operation stays completed; a completion that finds the release marker
+there throws `Unknown operation`. A read that finds a released reference file without a completion
+file, as a 0.4 worker's release or an interrupted one leaves it, publishes the release marker there
+first, so a generation reads as released, and the next claim starts a new generation, only once no
+completion can follow. A reference that races the completion of an operation without one may still
+attach, and the operation then reads as completed with that reference. Records are deleted only by
+`prune`.
 `prune` first publishes a marker naming the generation after the pruned one, then deletes the
 pruned generations' files, newest first. Reads start past every marker, so a pruned ID reads as
 absent at once and its next claim starts a new generation that no leftover file can reach. Every
@@ -1328,10 +1338,14 @@ prune overtakes claims again past it, and a reference, release, or completion th
 overtakes throws `Errors.OperationStoreError` (`Unknown operation`). A prune interrupted while
 deleting leaves files no read reaches, and the next `prune` finishes deleting them. Markers stay, a
 few bytes per pruned ID.
-Generation 0 keeps the original file names and records stay in the format 0.4 reads, so workers on
-0.4 and on this version can share a store during a rolling upgrade or a rollback and contend for
-the same claims. Workers on 0.4 know neither prune markers nor completions without a reference:
-call `prune` only once every worker sharing the directory runs this version. Concurrent claim
+Generation 0 keeps the original file names, records stay in the format 0.4 reads, and reference
+files hold only references and release markers, as 0.4 writes them, so workers on 0.4 and on this
+version can share a store during a rolling upgrade or a rollback and contend for the same claims.
+Workers on 0.4 ignore completion files: as before this version, they may release, or attach a
+reference to, an operation completed without a reference, which this version still reads as
+completed, and once a 0.4 worker released it, a 0.4 claim may start a new generation for its ID.
+They also do not know prune markers: call `prune` only once every worker sharing the directory runs
+this version. Concurrent claim
 losers never submit; a reference cannot overwrite a different winner. Temporary files older than
 one hour, left by interrupted writes, are removed when the store is created; newer ones are
 ignored.
