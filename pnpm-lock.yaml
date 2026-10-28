@@ -101,8 +101,8 @@ importers:
         specifier: 4.20260730.0
         version: 4.20260730.0(bufferutil@4.1.0)(utf-8-validate@6.0.6)
       mppx:
-        specifier: 0.15.0
-        version: 0.15.0(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(@x402/core@2.28.0)(express@5.2.1)(hono@4.13.13)(typescript@7.0.2)(viem@2.57.1(bufferutil@4.1.0)(typescript@7.0.2)(utf-8-validate@6.0.6)(zod@4.6.7))
+        specifier: 0.16.0
+        version: 0.16.0(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(@x402/core@2.28.0)(express@5.2.1)(hono@4.13.13)(typescript@7.0.2)(viem@2.57.1(bufferutil@4.1.0)(typescript@7.0.2)(utf-8-validate@6.0.6)(zod@4.6.7))
       opentype.js:
         specifier: 2.0.0
         version: 2.0.0
@@ -2376,8 +2376,8 @@ packages:
     resolution: {integrity: sha512-vpLQEs+VLCr1nU0BXS07maYoFwlDAH0gngQuuttxIwutDFEMHq2blX+8vpgxDdK3J1PwjCJiep77OitTZ4Ll1A==}
     engines: {node: 18 || 20 || >=22}
 
-  mppx@0.15.0:
-    resolution: {integrity: sha512-RfxkgBPO8ZGQvIWcYd4ojU6fqYbfjLeCX1vJ0TqPS2eE5ItvFsfx/vQVzEdyElnZPPhsH7HkEZ8Wf8PRdt5FXQ==}
+  mppx@0.16.0:
+    resolution: {integrity: sha512-bZRK82fwy5HczsCGUmHqzen8vCVMh5DlkQD/B30JYfAvn9QIGyLsFTS7Wbpc6CXMB9eQeMRI+rgYGR1DfN9D9g==}
     hasBin: true
     peerDependencies:
       '@modelcontextprotocol/sdk': '>=1.25.0'
@@ -5358,7 +5358,7 @@ snapshots:
     dependencies:
       brace-expansion: 5.0.12
 
-  mppx@0.15.0(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(@x402/core@2.28.0)(express@5.2.1)(hono@4.13.13)(typescript@7.0.2)(viem@2.57.1(bufferutil@4.1.0)(typescript@7.0.2)(utf-8-validate@6.0.6)(zod@4.6.7)):
+  mppx@0.16.0(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(@x402/core@2.28.0)(express@5.2.1)(hono@4.13.13)(typescript@7.0.2)(viem@2.57.1(bufferutil@4.1.0)(typescript@7.0.2)(utf-8-validate@6.0.6)(zod@4.6.7)):
     dependencies:
       '@stripe/stripe-js': 9.17.0
       eventsource-parser: 4.1.1

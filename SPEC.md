@@ -163,7 +163,7 @@ Options in the wrong constructor are rejected the same way, even with an `undefi
 the constructor that takes them. `MppxFetch.client` and `X402Fetch.client` throw for any
 `MachineFetch.create` option: a policy field, `funders`, `tokens`, `payer`, `allowRepay`,
 `authorize`, or an `on<Event>` observer. `MachineFetch.create` throws for an adapter option:
-`autoSwap`, `attestation`, `acceptPaymentPolicy`, `maxPaymentRetries`, `orderChallenges`, and
+`autoSwap`, `identity` (`attestation` before mppx 0.16), `acceptPaymentPolicy`, `maxPaymentRetries`, `orderChallenges`, and
 `paymentPreferences` (`MppxFetch.client`), and `fetch` (`X402Fetch.client`).
 
 `dispose()` marks the wrapper disposed, then releases adapter state. Every later call rejects with
@@ -576,7 +576,7 @@ bounded generic error.
 `MppxFetch.client(client, options?)` adapts an mppx client into a `Payment.Client` for
 `MachineFetch.create`. mppx pays both MPP and x402 challenges. The adapter reuses the client's
 methods, transport, and raw Fetch implementation; create-time mppx settings that the client does not
-expose (`attestation`, `acceptPaymentPolicy`, `maxPaymentRetries`, `orderChallenges`, and
+expose (`identity`, or `attestation` before mppx 0.16, `acceptPaymentPolicy`, `maxPaymentRetries`, `orderChallenges`, and
 `paymentPreferences`) must be supplied again through `options`. Omitted settings take mppx's
 defaults for an unpolyfilled client; in particular `acceptPaymentPolicy` defaults to `'always'`,
 paying challenges from any origin. `maxPaymentRetries` defaults to 1, so one request signs at most

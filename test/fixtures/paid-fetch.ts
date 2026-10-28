@@ -15,6 +15,9 @@ export type MppxPaidFetchOptions<
     MachineFetchOptions<unknown>
 >
 
+/** mppx's identity setting: `identity` since mppx 0.16, `attestation` before; the fixture forwards either. */
+type IdentityOptions = Readonly<{ attestation?: unknown; identity?: unknown }>
+
 /**
  * A paid Fetch function over a fresh unpolyfilled mppx client, built the way integrators do:
  * `MachineFetch.create({ client: MppxFetch.client(mppx, settings), ...options })`.
@@ -26,6 +29,7 @@ export function mppxPaidFetch<
   const {
     acceptPaymentPolicy,
     attestation,
+    identity,
     autoSwap,
     fetch,
     maxPaymentRetries,
@@ -34,7 +38,7 @@ export function mppxPaidFetch<
     paymentPreferences,
     transport,
     ...core
-  } = options as unknown as MppxPaidFetchOptions
+  } = options as unknown as MppxPaidFetchOptions & IdentityOptions
   const mppx = Mppx.create({
     methods,
     polyfill: false,
@@ -45,6 +49,7 @@ export function mppxPaidFetch<
     Object.entries({
       acceptPaymentPolicy,
       attestation,
+      identity,
       autoSwap,
       maxPaymentRetries,
       orderChallenges,

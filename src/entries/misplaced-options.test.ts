@@ -65,6 +65,7 @@ describe('adapter options passed to MachineFetch.create', () => {
     { key: 'attestation', value: {}, adapter: 'MppxFetch.client' },
     { key: 'autoSwap', value: false, adapter: 'MppxFetch.client' },
     { key: 'fetch', value: globalThis.fetch, adapter: 'X402Fetch.client' },
+    { key: 'identity', value: [], adapter: 'MppxFetch.client' },
     { key: 'maxPaymentRetries', value: 1, adapter: 'MppxFetch.client' },
     { key: 'orderChallenges', value: () => [], adapter: 'MppxFetch.client' },
     { key: 'paymentPreferences', value: {}, adapter: 'MppxFetch.client' },
