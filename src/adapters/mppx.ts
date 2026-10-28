@@ -99,8 +99,8 @@ export type MppxClient<
 }>
 
 /**
- * mppx create-time settings that an existing client does not expose: `attestation`,
- * `acceptPaymentPolicy`, `maxPaymentRetries`, `orderChallenges`, and `paymentPreferences`.
+ * mppx create-time settings that an existing client does not expose: `identity` (`attestation`
+ * before mppx 0.16), `acceptPaymentPolicy`, `maxPaymentRetries`, `orderChallenges`, and `paymentPreferences`.
  */
 export type FromMppxOptions<
   methods extends Mppx.Methods = Mppx.Methods,
@@ -115,7 +115,7 @@ export type FromMppxOptions<
 
 /**
  * Adapts an existing mppx client, reusing its methods, transport, and raw fetch. mppx does not
- * expose its other create-time settings, so supply `attestation`, `acceptPaymentPolicy`,
+ * expose its other create-time settings, so supply `identity` (`attestation` before mppx 0.16), `acceptPaymentPolicy`,
  * `maxPaymentRetries`, `orderChallenges`, and `paymentPreferences` again in `options`; omitted
  * settings take mppx's defaults for an unpolyfilled client, so `acceptPaymentPolicy` defaults to
  * `'always'`. The client's `onChallenge` and event handlers are not used.

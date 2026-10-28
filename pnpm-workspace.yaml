@@ -21,6 +21,7 @@ minimumReleaseAgeExclude:
   - "@modelcontextprotocol/sdk@1.31.0"
   - "@biomejs/*"
   - mppx@0.12.0
+  - mppx@0.16.0
   - ox@0.14.45
   - qs@6.16.0
   - viem@2.57.1
