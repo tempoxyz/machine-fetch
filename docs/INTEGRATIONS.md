@@ -283,8 +283,8 @@ Factories for [x402](https://github.com/tempoxyz/machine-fetch/blob/main/example
 The CLI factory's result should be the default export of your config file; mppx 0.12 and later
 support CLI extensions. The mppx CLI does not pass an operation ID to extensions, so each CLI
 payment funds under a random ID and cannot be resumed after a crash; hosts that need recovery
-[drive mppx themselves](#drive-an-mppx-client-yourself) and pass `operationId` to the
-extension's `preparePayment`.
+[drive mppx themselves](#drive-an-mppx-client-yourself) and pass `operationId` to
+`MppxFetch.createCredential`.
 
 Pass a list as `from` to fund from several source accounts: the funder quotes every route from each
 and funds from the cheapest eligible quote. The funder's `quote` previews them without moving
@@ -362,9 +362,9 @@ under `errors` instead of failing, and `prune` never deletes them.
 
 ## Drive an mppx client yourself
 
-A host that runs mppx's challenge loop itself, such as an agent runtime or a wallet CLI, gates
-signing with `MppxFetch.extension`: mppx selects the challenge, the extension checks policy and funds it,
-and only then does the host sign with the context it returns:
+A host that runs mppx's challenge loop itself, such as an agent runtime, signs through
+`MppxFetch.createCredential`. mppx selects the challenge, the extension checks policy and funds it,
+and only then does mppx sign:
 
 ```ts
 import { MppxFetch } from 'machine-fetch/mppx'
@@ -373,21 +373,21 @@ import { Mppx, tempo } from 'mppx/client'
 const mppx = Mppx.create({ methods: [tempo.charge({ account })], polyfill: false })
 const extension = MppxFetch.extension({ maxPayment: { value: '0.25', currency: 'USD' } })
 
-const response = await mppx.rawFetch(url)
-if (response.status === 402) {
-  const payment = await mppx.preparePayment(response)
-  const prepared = await extension.preparePayment({ challenge: payment.challenge, operationId })
-  const credential = await payment.createCredential(prepared?.credentialContext as never)
-  await mppx.rawFetch(url, { headers: { Authorization: credential } })
+const challenge = await mppx.rawFetch(url)
+if (challenge.status === 402) {
+  const credential = await MppxFetch.createCredential(mppx, challenge, { extension, operationId })
+  const response = await mppx.rawFetch(url, { headers: { Authorization: credential } })
 }
 ```
 
-Any policy or funding rejection means nothing may be signed. The result also carries the funder's
-`funding` receipt, when it reported one. The payment counts as settled once `preparePayment`
-returns, so check your own cancellation before signing. Do not call `extension.preparePayment` from
-mppx's `onChallengeReceived` or another event listener: mppx ignores listener errors, so a policy
-rejection there would not stop the payment. To persist an `operationId` across restarts, key it by
-`Payment.requirementKey({ requirement: MppxFetch.requirement(challenge) })` and reuse it only for the same payment.
+Any policy or funding rejection stops signing, and a credential that answers a different challenge
+than the one checked is rejected. Do not call `extension.preparePayment` from mppx's
+`onChallengeReceived` or another event listener: mppx ignores listener errors, so a policy rejection
+there would not stop the payment.
+
+`Payment.requirementKey({ requirement })` identifies a payment's terms, not a purchase: two
+separate purchases at the same price share a key. Use a fresh `operationId` for every new payment,
+and the key only to confirm that a retry after a crash is for the same payment as the ID you saved.
 
 ## Cap total spend with a budget
 

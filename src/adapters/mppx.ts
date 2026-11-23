@@ -1,4 +1,4 @@
-import type { Challenge } from 'mppx'
+import { type Challenge, Credential } from 'mppx'
 import { Mppx, type Transport } from 'mppx/client'
 import { Types as X402 } from 'mppx/x402'
 import { InvalidConfigurationError } from '../core/errors.js'
@@ -152,6 +152,17 @@ function assertNotPolyfilled(rawFetch: unknown): void {
     throw new InvalidConfigurationError('The Mppx client raw fetch must not be a payment wrapper')
 }
 
+/** An extension preparation whose settlement waits for the caller: an error fails it. */
+type DeferredPreparation = (context: Parameters<MppxExtension['preparePayment']>[0]) => Promise<
+  Readonly<{
+    prepared: MppxPreparation | undefined
+    settle: (error?: unknown) => void
+  }>
+>
+
+/** Extensions made by {@link mppxExtension}, which settle after signing in {@link mppxCreateCredential}. */
+const deferred = new WeakMap<MppxExtension, DeferredPreparation>()
+
 /**
  * Creates an mppx CLI extension backed by machine-fetch policy and funders. Each payment uses the
  * host's operation ID, or a random one, and the host's signal, when it supplies one. The host
@@ -176,13 +187,13 @@ export function mppxExtension(options: MppxExtensionOptions = {}): MppxExtension
       {},
     )
   }
-  const preparePayment = async ({
+  const prepare: DeferredPreparation = async ({
     operationId = crypto.randomUUID(),
     challenge,
     credentialContext,
     payer: requestPayer,
     signal,
-  }: Parameters<MppxExtension['preparePayment']>[0]): Promise<MppxPreparation | undefined> => {
+  }) => {
     assertOperationId(operationId)
     if (requestPayer !== undefined) assertPayer(requestPayer)
     if (configuredPayer !== undefined && !isPayer(requestPayer, configuredPayer))
@@ -195,30 +206,109 @@ export function mppxExtension(options: MppxExtensionOptions = {}): MppxExtension
       ...(payer === undefined ? {} : { payer }),
     })
     const prepared = await lifecycle.beforePayment(mppxRequirement(challenge), paymentContext)
+    const settle = (error?: unknown) => {
+      if (error === undefined) lifecycle.paymentSettled(paymentContext)
+      else lifecycle.paymentFailed(signingError(error), paymentContext)
+    }
     try {
       const funding = prepared?.funding ? { funding: immutableSnapshot(prepared.funding) } : {}
       const context = preparedContext(challenge, prepared?.context)
-      const result =
-        context === undefined
-          ? prepared?.funding
-            ? Object.freeze(funding)
-            : undefined
-          : Object.freeze({
-              // Machine-fetch's own Tempo context sets only `autoSwap`, outside `compose`, which sees
-              // only the configured funders' contexts.
-              credentialContext: isTempoContext(context)
-                ? withAutoSwap(credentialContext, context)
-                : combine(credentialContext, context),
-              ...funding,
-            })
-      lifecycle.paymentSettled(paymentContext)
-      return result
+      if (context === undefined)
+        return { prepared: prepared?.funding ? Object.freeze(funding) : undefined, settle }
+      return {
+        prepared: Object.freeze({
+          // Machine-fetch's own Tempo context sets only `autoSwap`, outside `compose`, which sees
+          // only the configured funders' contexts.
+          credentialContext: isTempoContext(context)
+            ? withAutoSwap(credentialContext, context)
+            : combine(credentialContext, context),
+          ...funding,
+        }),
+        settle,
+      }
     } catch (error) {
-      lifecycle.paymentFailed(signingError(error), paymentContext)
+      settle(error)
       throw error
     }
   }
-  return Object.freeze({ preparePayment }) satisfies MppxExtension
+  const extension: MppxExtension = Object.freeze({
+    async preparePayment(context: Parameters<DeferredPreparation>[0]) {
+      const { prepared, settle } = await prepare(context)
+      settle()
+      return prepared
+    },
+  })
+  deferred.set(extension, prepare)
+  return extension
+}
+
+/**
+ * The part of an mppx client {@link mppxCreateCredential} drives: mppx's own challenge selection
+ * and signing. Any `Mppx.create` client fits.
+ */
+export type MppxCredentialClient<transport extends Transport.AnyTransport = Transport.Transport> =
+  Readonly<{
+    preparePayment(response: Transport.ResponseOf<transport>): Promise<
+      Readonly<{
+        challenge: Challenge.Challenge
+        createCredential(context?: never): Promise<string>
+      }>
+    >
+  }>
+
+/** Options for {@link mppxCreateCredential}. */
+export type MppxCreateCredentialOptions = Readonly<{
+  /** Extension from {@link mppxExtension} whose policy and funders gate signing. */
+  extension: MppxExtension
+  /** Method-specific credential context the host would pass to Mppx. */
+  credentialContext?: unknown
+  /**
+   * Caller-chosen operation ID. Persist it before calling so funding interrupted by a crash can be
+   * recovered; use one ID per payment.
+   * @default crypto.randomUUID()
+   */
+  operationId?: string | undefined
+  /** Cancels preparation; checked again just before signing. */
+  signal?: AbortSignal | undefined
+  /** Account that will sign the credential; see {@link MppxExtension}. */
+  payer?: string | undefined
+}>
+
+/**
+ * Creates the credential for a 402 response through machine-fetch: mppx selects the challenge, the
+ * extension resolves, checks policy, and funds it, and only then does mppx sign. Any rejection
+ * stops signing. The signed credential must answer the prepared challenge.
+ */
+export async function mppxCreateCredential<const transport extends Transport.AnyTransport>(
+  mppx: MppxCredentialClient<transport>,
+  response: Transport.ResponseOf<transport>,
+  options: MppxCreateCredentialOptions,
+): Promise<string> {
+  const { credentialContext, extension, operationId, payer, signal } = options
+  const payment = await mppx.preparePayment(response)
+  const { challenge } = payment
+  const request = { challenge, credentialContext, operationId, payer, signal }
+  // An extension from mppxExtension settles after signing, so a signing failure releases the
+  // payment; any other extension settles on its own terms.
+  const prepare = deferred.get(extension)
+  const { prepared, settle } = prepare
+    ? await prepare(request)
+    : { prepared: await extension.preparePayment(request), settle: () => undefined }
+  try {
+    signal?.throwIfAborted()
+    const context =
+      prepared?.credentialContext === undefined ? credentialContext : prepared.credentialContext
+    const credential = await payment.createCredential(context as never)
+    // A challenge.received listener may substitute its own credential; never return one for a
+    // challenge policy did not check.
+    if (Credential.deserialize(credential).challenge.id !== challenge.id)
+      throw new InvalidConfigurationError('The signed credential answers a different challenge')
+    settle()
+    return credential
+  } catch (error) {
+    settle(error)
+    throw error
+  }
 }
 
 function createMppxPayment<

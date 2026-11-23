@@ -118,8 +118,9 @@ export declare namespace quote {
 
 /**
  * The identity of a payment's terms, the key a cross-chain operation records as its
- * `requirementKey`: two requirements with the same key are the same payment. Persist it beside an
- * `operationId` to reuse that ID only for the same payment after a restart.
+ * `requirementKey`. It identifies terms, not a purchase: two separate payments at the same price share
+ * a key, so use a fresh `operationId` for each new payment and the key only to confirm that a retry
+ * after a restart is for the payment an `operationId` was saved with.
  *
  * @example
  * ```ts

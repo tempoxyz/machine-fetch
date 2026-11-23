@@ -364,7 +364,8 @@ After metadata resolution and policy validation, and before funding, machine-fet
 signed. The hook may return `{ commit, release }`, and machine-fetch calls exactly one of them, at
 most once. `release` runs when funding or signing fails, so nothing was sent. `commit` runs when a
 credential may have reached the server: the paid request returned a response or failed after
-signing, or `MppxFetch.extension` handed the payment to the host, when `preparePayment` returns.
+signing, or `MppxFetch` handed the credential to the host (`MppxFetch.extension` commits when
+`preparePayment` returns; `MppxFetch.createCredential` commits after signing).
 
 ### Budget
 
@@ -614,13 +615,13 @@ the configured funders' contexts: the built-in Tempo context sets only `autoSwap
 object context, and a non-object host context for a Tempo payment is rejected with
 `Errors.InvalidConfigurationError`.
 
-A host that drives an mppx client itself selects the challenge with mppx (`mppx.preparePayment(response)`),
-passes it to the extension's `preparePayment`, and signs with the returned `credentialContext` only once
-that resolves. The extension resolves, checks policy, and funds the payment; any rejection means
-nothing may be signed. The payment counts as settled when `preparePayment` returns, so the host
-checks its own cancellation before signing and sends only a credential for the challenge it
-prepared. Running the extension from mppx's `onChallengeReceived` or another event listener is
-unsupported: mppx ignores listener errors, so a policy rejection there would not stop signing.
+A host that drives an mppx client itself calls `MppxFetch.createCredential(mppx, response, options)`
+with the 402 response and an extension. mppx selects the challenge; the extension resolves, checks
+policy, and funds it; only then does mppx sign. Any rejection, or cancellation observed before
+signing, stops signing, and a credential that answers a different challenge than the one checked
+rejects with `Errors.InvalidConfigurationError`. Running the extension from mppx's
+`onChallengeReceived` or another event listener is unsupported: mppx ignores listener errors, so a
+policy rejection there would not stop signing.
 
 Native MPP request bodies are method-defined. The adapter normalizes their common amount, asset,
 network, recipient, currency, and decimal fields. The amount must follow the atomic grammar, chain

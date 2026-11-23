@@ -2,6 +2,7 @@ import { x402Client } from '@x402/core/client'
 import { encodePaymentRequiredHeader, encodePaymentResponseHeader } from '@x402/core/http'
 import type { PaymentRequired, SchemeNetworkClient } from '@x402/core/types'
 import { Challenge, Credential, Method, Receipt, z } from 'mppx'
+import { Mppx } from 'mppx/client'
 import { describe, expect, test, vi } from 'vitest'
 import { mppxPaidFetch, x402PaidFetch } from '../../test/fixtures/paid-fetch.js'
 import { LimitExceededError } from '../core/errors.js'
@@ -10,7 +11,7 @@ import type {
   PaymentFailedEvent,
   PaymentObservers,
 } from '../interfaces/payment.js'
-import { mppxExtension } from './mppx.js'
+import { mppxCreateCredential, mppxExtension } from './mppx.js'
 
 const hash = `0x${'12'.repeat(32)}` as const
 
@@ -143,6 +144,28 @@ describe('Mppx extension lifecycle', () => {
     await flush()
     expect(log).toEqual(['release'])
     expect(failed).toHaveLength(1)
+  })
+
+  test.each([
+    { name: 'commits after signing', fail: undefined, log: ['commit'] },
+    { name: 'releases when signing fails', fail: new Error('signer offline'), log: ['release'] },
+  ])('createCredential $name', async ({ fail, log: expected }) => {
+    const { log, options } = recorder()
+    const mppx = Mppx.create({ methods: [mppxMethod(fail)], fetch: mppxServer(), polyfill: false })
+    const run = mppxCreateCredential(mppx, mppxChallenge(), { extension: mppxExtension(options) })
+    if (fail) await expect(run).rejects.toBe(fail)
+    else await run
+    expect(log).toEqual(expected)
+  })
+
+  test('createCredential accepts any extension', async () => {
+    const mppx = Mppx.create({ methods: [mppxMethod()], fetch: mppxServer(), polyfill: false })
+    const preparePayment = vi.fn(async () => undefined)
+    const credential = await mppxCreateCredential(mppx, mppxChallenge(), {
+      extension: { preparePayment },
+    })
+    expect(Credential.deserialize(credential).challenge.id).toBe('challenge-1')
+    expect(preparePayment).toHaveBeenCalledOnce()
   })
 })
 

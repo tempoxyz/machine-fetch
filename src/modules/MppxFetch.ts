@@ -1,6 +1,6 @@
 /**
- * mppx integration: adapt an mppx client for `MachineFetch.create`, gate the signing of a host that
- * drives mppx itself (the mppx CLI, a wallet) with an extension, or normalize an mppx challenge.
+ * mppx integration: adapt an mppx client for `MachineFetch.create`, extend the mppx CLI, create
+ * credentials for hosts that drive mppx, or normalize an mppx challenge.
  * @module
  */
 import type { Challenge } from 'mppx'
@@ -9,8 +9,11 @@ import {
   type FromMppxOptions,
   fromMppx,
   type MppxClient,
+  type MppxCreateCredentialOptions,
+  type MppxCredentialClient,
   type MppxExtension,
   type MppxExtensionOptions,
+  mppxCreateCredential,
   mppxExtension,
   mppxRequirement,
 } from '../adapters/mppx.js'
@@ -19,10 +22,13 @@ import type {
   PaymentRequirement,
 } from '../interfaces/payment.js'
 import type * as Errors from './Errors.js'
+import type * as Funder from './Funder.js'
+import type * as Policy from './Policy.js'
 
 export type {
   MppxAutoSwapOptions as AutoSwapOptions,
   MppxClient as Client,
+  MppxCredentialClient as CredentialClient,
   MppxExtension as Extension,
   MppxPreparation as Preparation,
 } from '../adapters/mppx.js'
@@ -81,33 +87,13 @@ export declare namespace client {
 }
 
 /**
- * Creates an extension that gates a host's own mppx signing (the mppx CLI, a wallet) with
- * machine-fetch policy and funders. Each payment uses the host's operation ID, or a random one,
- * and the host's signal, when it supplies one. Without `allowRepay`, one extension prepares at most
- * one payment per operation ID.
+ * Creates an mppx CLI extension backed by machine-fetch policy and funders. Each payment uses the
+ * host's operation ID, or a random one, and the host's signal, when it supplies one. Without
+ * `allowRepay`, one extension prepares at most one payment per operation ID.
  *
- * Call `preparePayment` with the challenge mppx selected, then sign with the returned
- * `credentialContext`, and only if it resolved: a rejection means nothing may be signed. The payment
- * counts as settled (its authorization commits) once `preparePayment` returns, so stop if the
- * signal aborted in between, and never call it from mppx's `onChallengeReceived` or another event
- * listener: mppx ignores listener errors, so a policy rejection there would not stop signing.
- *
- * @example
- * ```ts
- * import { MppxFetch } from 'machine-fetch/mppx'
- * import { Mppx, tempo } from 'mppx/client'
- *
- * const mppx = Mppx.create({ methods: [tempo.charge({ account })], polyfill: false })
- * const extension = MppxFetch.extension({ maxPayment: { value: '0.25', currency: 'USD' } })
- *
- * const response = await mppx.rawFetch(url)
- * if (response.status === 402) {
- *   const payment = await mppx.preparePayment(response)
- *   const prepared = await extension.preparePayment({ challenge: payment.challenge, operationId })
- *   const credential = await payment.createCredential(prepared?.credentialContext as never)
- *   await mppx.rawFetch(url, { headers: { Authorization: credential } })
- * }
- * ```
+ * A host that drives mppx itself must call {@link createCredential}. Never call `preparePayment`
+ * from mppx's `onChallengeReceived` or another event listener: mppx ignores listener errors, so a
+ * policy rejection there would not stop signing.
  */
 export const extension: (options?: extension.Options) => MppxExtension = mppxExtension
 
@@ -121,3 +107,44 @@ export declare namespace extension {
 
 /** Normalizes an mppx challenge into the payment requirement policy and funders evaluate. */
 export const requirement: (challenge: Challenge.Challenge) => PaymentRequirement = mppxRequirement
+
+/**
+ * Creates the credential for a 402 response, the supported pattern for hosts that drive an mppx
+ * client directly. mppx selects the challenge; the extension then resolves it, checks policy, and
+ * funds it; only then does mppx sign. Any rejection stops signing, and a credential that answers a
+ * different challenge than the one checked is rejected. Do not run the extension from mppx's
+ * `onChallengeReceived`, where mppx ignores its errors.
+ *
+ * @example
+ * ```ts
+ * import { MppxFetch } from 'machine-fetch/mppx'
+ * import { Mppx, tempo } from 'mppx/client'
+ *
+ * const mppx = Mppx.create({ methods: [tempo.charge({ account })], polyfill: false })
+ * const extension = MppxFetch.extension({ maxPayment: { value: '0.25', currency: 'USD' } })
+ *
+ * const challenge = await mppx.rawFetch(url)
+ * if (challenge.status === 402) {
+ *   const credential = await MppxFetch.createCredential(mppx, challenge, { extension, operationId })
+ *   const response = await mppx.rawFetch(url, { headers: { Authorization: credential } })
+ * }
+ * ```
+ */
+export const createCredential: <const transport extends Transport.AnyTransport>(
+  mppx: MppxCredentialClient<transport>,
+  response: Transport.ResponseOf<transport>,
+  options: createCredential.Options,
+) => Promise<string> = mppxCreateCredential
+
+/** Types attached to {@link createCredential}. */
+export declare namespace createCredential {
+  /** Options for {@link createCredential}. */
+  type Options = MppxCreateCredentialOptions
+  /** Errors {@link createCredential} can throw before or while signing. */
+  type ErrorType =
+    | Errors.InvalidConfigurationErrorType
+    | Policy.InvalidPaymentErrorType
+    | Policy.LimitExceededErrorType
+    | Funder.FundingErrorType
+    | Errors.GlobalErrorType
+}
