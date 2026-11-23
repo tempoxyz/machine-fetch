@@ -1,8 +1,7 @@
 import { x402Client } from '@x402/core/client'
 import { ExactEvmScheme } from '@x402/evm/exact/client'
 import { MachineFetch } from 'machine-fetch'
-import { CrossChainFunder } from 'machine-fetch/cross-chain'
-import { StargateRoute } from 'machine-fetch/stargate'
+import { CrossChainFunder, StargateRoute } from 'machine-fetch/cross-chain'
 import { X402Fetch } from 'machine-fetch/x402'
 import type { PrivateKeyAccount } from 'viem'
 

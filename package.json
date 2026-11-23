@@ -23,16 +23,13 @@
   "sideEffects": false,
   "files": [
     "dist",
-    "src",
-    "!src/**/*.test.ts",
     "CHANGELOG.md",
     "docs/API.md",
     "docs/INTEGRATIONS.md",
     "LICENSE-APACHE",
     "LICENSE-MIT",
     "README.md",
-    "SECURITY.md",
-    "SPEC.md"
+    "SECURITY.md"
   ],
   "publishConfig": {
     "access": "public",
@@ -61,30 +58,10 @@
       "types": "./dist/entries/cross-chain.d.ts",
       "default": "./dist/entries/cross-chain.js"
     },
-    "./relay": {
-      "types": "./dist/entries/relay.d.ts",
-      "default": "./dist/entries/relay.js"
-    },
-    "./stargate": {
-      "types": "./dist/entries/stargate.d.ts",
-      "default": "./dist/entries/stargate.js"
-    },
-    "./privy": {
-      "types": "./dist/entries/privy.d.ts",
-      "default": "./dist/entries/privy.js"
-    },
-    "./stores/memory": {
-      "types": "./dist/entries/stores/memory.d.ts",
-      "default": "./dist/entries/stores/memory.js"
-    },
-    "./stores/local-storage": {
-      "types": "./dist/entries/stores/local-storage.d.ts",
-      "default": "./dist/entries/stores/local-storage.js"
-    },
-    "./stores/file": {
-      "types": "./dist/entries/stores/file.d.ts",
-      "node": "./dist/entries/stores/file.js",
-      "default": "./dist/entries/stores/file-unsupported.js"
+    "./stores": {
+      "types": "./dist/entries/stores.d.ts",
+      "node": "./dist/entries/stores.js",
+      "default": "./dist/entries/stores-portable.js"
     }
   },
   "scripts": {

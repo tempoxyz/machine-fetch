@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { getOrderId } from '@relay-protocol/settlement-sdk'
-import type { CrossChain } from 'machine-fetch/cross-chain'
-import type { RelayProtocolRoute } from 'machine-fetch/relay'
+import type { CrossChain, RelayProtocolRoute } from 'machine-fetch/cross-chain'
 
 import {
   type Address,

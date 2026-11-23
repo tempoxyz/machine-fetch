@@ -36,6 +36,13 @@ new export.
   `X402Fetch`, `EvmFunder`, `EvmRoute`, `Evm`, `CrossChainFunder`, `CrossChain`,
   `RelayProtocolRoute`, `StargateRoute`, `PrivyRoute`, `MemoryStore`, `LocalStorageStore`, `FileStore`.
   Subpaths are flat: `machine-fetch/mppx`, not `machine-fetch/adapters/mppx`.
+- There are six entries, one per concern, and a new module joins the one it belongs to: the root
+  (protocol- and chain-neutral core), one per optional protocol peer (`machine-fetch/mppx`,
+  `machine-fetch/x402`), `machine-fetch/evm` (same-chain EVM funding), `machine-fetch/cross-chain`
+  (cross-chain funding and its provider routes), and `machine-fetch/stores` (operation stores). A
+  new subpath needs a new concern, optional peer, or runtime condition, never one module alone.
+  Tree-shaking, which `pnpm check:size` checks module by module, keeps unused modules out of
+  bundles.
 - A module's main type shares its name: `Funder.Funder`, `MachineFetch.MachineFetch`.
 - Functions are `create` when they build something new and `from` when they adapt or validate an
   input: `MachineFetch.create`, `EvmFunder.create`, `EvmRoute.from`. `client` adapts an existing
@@ -92,8 +99,9 @@ new export.
   resolution, emitting declarations so a public type a consumer cannot name fails (TS2742). A project
   without `mppx` must then type-check and import every other entry point. It needs the npm registry;
   run it after `pnpm build`.
-- `pnpm check:size` bundles each entry point and fails past its gzipped budget or when an entry other
-  than `machine-fetch/mppx` pulls in Mppx. `pnpm test:workerd` loads every entry point in workerd.
+- `pnpm check:size` bundles each entry point, and each module of a multi-module entry alone, and
+  fails past its gzipped budget or when an entry other than `machine-fetch/mppx` pulls in Mppx.
+  `pnpm test:workerd` loads every entry point in workerd.
 - CI also builds, type-checks, and tests against the lowest supported peers (the floors of the peer
   ranges) and the newest in-range peers, and the weekly workflow fails when a peer's newest release
   falls outside its range.

@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert'
 import { MachineFetch } from 'machine-fetch'
 import { MppxFetch } from 'machine-fetch/mppx'
-import { MemoryStore } from 'machine-fetch/stores/memory'
+import { MemoryStore } from 'machine-fetch/stores'
 import { evm, Mppx } from 'mppx/client'
 import { createClient, type Hex, http } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'

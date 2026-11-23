@@ -1,10 +1,10 @@
 /**
- * `machine-fetch/stores/file` outside Node.js. FileStore keeps operations on the local filesystem,
- * so this stand-in imports without `node:fs` and `FileStore.create` throws instead.
- * @packageDocumentation
+ * `FileStore` outside Node.js. It keeps operations on the local filesystem, so this stand-in
+ * imports without `node:fs` and `FileStore.create` throws instead.
+ * @module
  */
-import { InvalidConfigurationError } from '../../core/errors.js'
-import type * as Module from '../../modules/FileStore.js'
+import { InvalidConfigurationError } from '../core/errors.js'
+import type * as Module from '../modules/FileStore.js'
 
 function create(): never {
   throw new InvalidConfigurationError(

@@ -1,3 +1,4 @@
+import type { PaymentRequirement } from '../interfaces/payment.js'
 import type { AssetAmount } from '../interfaces/policy.js'
 import { InvalidConfigurationError } from './errors.js'
 
@@ -37,6 +38,27 @@ export function canonicalIdentifier<identifier extends string | undefined>(
 /** Key identifying an asset on a network, consistent with {@link canonicalIdentifier}. */
 export function assetKey(asset: Readonly<{ network: string; asset: string }>): string {
   return JSON.stringify([asset.network, canonicalIdentifier(asset.network, asset.asset)])
+}
+
+/**
+ * Identity of a payment's terms: protocol, method, intent, network, asset, amount, recipient, and
+ * resource, encoded unambiguously (network and resource values themselves contain colons), with EVM
+ * addresses compared case-insensitively.
+ */
+export function requirementKey({
+  requirement,
+}: Readonly<{ requirement: PaymentRequirement }>): string {
+  const { network } = requirement
+  return JSON.stringify([
+    requirement.protocol,
+    requirement.method,
+    requirement.intent,
+    network,
+    canonicalIdentifier(network, requirement.asset),
+    requirement.amount.toString(),
+    canonicalIdentifier(network, requirement.recipient) ?? null,
+    requirement.resource ?? null,
+  ])
 }
 
 /** Rejects operation IDs that cannot identify a request. */

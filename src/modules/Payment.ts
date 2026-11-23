@@ -4,6 +4,7 @@
  * @module
  */
 import { fundPayment, planPayment, quotePayment } from '../core/prepare.js'
+import { requirementKey as keyOf } from '../core/validate.js'
 import type { PaymentPlan, PaymentPreparation, PaymentQuote } from '../interfaces/funder.js'
 import type { PaymentContext, PaymentRequirement, PaymentToken } from '../interfaces/payment.js'
 import type { PaymentPolicy } from '../interfaces/policy.js'
@@ -113,4 +114,26 @@ export declare namespace quote {
   type Context = Partial<Pick<PaymentContext, 'payer' | 'signal'>>
   /** Errors {@link quote} can throw. A funder's `quote` may also throw its own errors. */
   type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType
+}
+
+/**
+ * The identity of a payment's terms, the key a cross-chain operation records as its
+ * `requirementKey`. It identifies terms, not a purchase: two separate payments at the same price share
+ * a key, so use a fresh `operationId` for each new payment and the key only to confirm that a retry
+ * after a restart is for the payment an `operationId` was saved with.
+ *
+ * @example
+ * ```ts
+ * const key = Payment.requirementKey({ requirement: MppxFetch.requirement(challenge) })
+ * ```
+ */
+export const requirementKey: (options: requirementKey.Options) => string = keyOf
+
+/** Types attached to {@link requirementKey}. */
+export declare namespace requirementKey {
+  /** Options for {@link requirementKey}. */
+  type Options = Readonly<{
+    /** The payment terms to identify. */
+    requirement: PaymentRequirement
+  }>
 }

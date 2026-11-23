@@ -1,7 +1,6 @@
 import type { Funder } from 'machine-fetch'
-import { type CrossChain, CrossChainFunder } from 'machine-fetch/cross-chain'
+import { type CrossChain, CrossChainFunder, RelayProtocolRoute } from 'machine-fetch/cross-chain'
 import { Evm } from 'machine-fetch/evm'
-import { RelayProtocolRoute } from 'machine-fetch/relay'
 import { base, tempo } from 'viem/chains'
 import { ousd, usdc } from 'viem/tokens'
 

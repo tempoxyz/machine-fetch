@@ -41,10 +41,7 @@ body:
         - machine-fetch/x402
         - machine-fetch/evm
         - machine-fetch/cross-chain
-        - machine-fetch/relay
-        - machine-fetch/stargate
-        - machine-fetch/privy
-        - machine-fetch/stores/*
+        - machine-fetch/stores
     validations:
       required: false
 

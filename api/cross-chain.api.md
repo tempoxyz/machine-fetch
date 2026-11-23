@@ -4,7 +4,11 @@
 
 ```ts
 
-import type { Address } from 'viem';
+import type { Account } from 'viem';
+import { Address } from 'viem';
+import type { Chain } from 'viem';
+import type { Client } from 'viem';
+import type { Transport } from 'viem';
 
 // @public
 type BoundedCrossChainQuote = CrossChainQuoteBase & Readonly<{
@@ -22,6 +26,24 @@ const create: (options: create.Options) => CrossChainFunder_2;
 namespace create {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
     type Options = CrossChainFunderOptions;
+}
+
+// @public
+const create_2: (options: create_2.Options) => RelayProtocolRoute_2;
+
+// @public
+namespace create_2 {
+    type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+    type Options = RelayProtocolRouteOptions;
+}
+
+// @public
+const create_3: (options: create_3.Options) => StargateRoute_2;
+
+// @public
+namespace create_3 {
+    type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+    type Options = StargateRouteOptions;
 }
 
 declare namespace CrossChain {
@@ -44,6 +66,14 @@ declare namespace CrossChain {
     }
 }
 export { CrossChain }
+
+// @public
+const crossChain: (options: PrivyRouteOptions) => CrossChainRoute_2;
+
+// @public
+namespace crossChain {
+    type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+}
 
 // @public
 type CrossChainFee = AssetAmount & Readonly<{
@@ -163,6 +193,10 @@ type CrossChainRoute<quote extends CrossChainQuote = CrossChainQuote> = Readonly
 }>;
 
 // @public
+interface CrossChainRoute_2 extends CrossChainRoute<EstimatedCrossChainQuote> {
+}
+
+// @public
 type CrossChainStatus = Readonly<{
     status: 'pending' | 'completed' | 'refunded' | 'actionRequired';
     amountIn?: bigint | undefined;
@@ -175,14 +209,6 @@ type DeliveredReader = (input: Readonly<{
     account: EvmTokenAccount;
     transaction: string;
 }>) => bigint | Promise<bigint>;
-
-// @public
-const deserialize: (serialized: string, id: string) => CrossChainOperation;
-
-// @public
-namespace deserialize {
-    type ErrorType = Errors.OperationStoreErrorType | Errors.GlobalErrorType;
-}
 
 // @public
 type EnsureBalanceOptions = Readonly<{
@@ -201,7 +227,16 @@ type EstimatedCrossChainQuote = CrossChainQuoteBase & Readonly<{
 }>;
 
 // @public
-const maxMetadataBytes: number;
+const evm: (options: PrivyRouteOptions) => EvmRoute;
+
+// @public
+namespace evm {
+    type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+}
+
+// @public
+interface EvmRoute extends EvmRoute_2 {
+}
 
 // @public
 class OperationMismatchError extends BaseError {
@@ -216,25 +251,202 @@ type OperationMismatchErrorType = OperationMismatchError & {
     name: 'CrossChainFunder.OperationMismatchError';
 };
 
-declare namespace OperationStore {
+// @public
+interface Preset extends Readonly<Omit<StargateRouteOptions, 'clients'>> {
+}
+
+// @public
+type PrivyAction = Readonly<{
+    id: string;
+    type: string;
+    status: 'pending' | 'succeeded' | 'rejected' | 'failed';
+    wallet_id: string;
+    caip2: string;
+    destination_caip2?: string;
+    input_token: string;
+    output_token: string;
+    input_amount: string | null;
+    output_amount: string | null;
+}>;
+
+// @public
+type PrivyAuthorizationContext = Readonly<{
+    authorization_private_keys?: string[];
+    user_jwts?: string[];
+    signatures?: string[];
+    sign_fns?: ((payload: Uint8Array) => Promise<string>)[];
+}>;
+
+// @public
+type PrivyClient = Readonly<{
+    wallets(): Readonly<{
+        swaps(): Readonly<{
+            quote(walletId: string, parameters: PrivySwapRequest): Promise<PrivyQuoteResponse>;
+            execute(walletId: string, parameters: PrivySwapRequest): Promise<PrivyAction>;
+        }>;
+        actions: Readonly<{
+            get(actionId: string, parameters: Readonly<{
+                wallet_id: string;
+            }>): Promise<unknown>;
+        }>;
+    }>;
+}>;
+
+// @public
+type PrivyQuoteResponse = Readonly<{
+    caip2: string;
+    destination_caip2?: string;
+    input_token: string;
+    output_token: string;
+    input_amount: string;
+    est_output_amount: string;
+    minimum_output_amount: string;
+    expires_at?: number | undefined;
+}>;
+
+declare namespace PrivyRoute {
     export {
-        OperationStore_2 as OperationStore,
-        maxMetadataBytes,
-        serialize,
-        deserialize
+        EvmRoute,
+        CrossChainRoute_2 as CrossChainRoute,
+        PrivyAction as Action,
+        PrivyAuthorizationContext as AuthorizationContext,
+        PrivyClient as Client,
+        PrivyQuoteResponse as QuoteResponse,
+        PrivyRouteOptions as Options,
+        PrivySwapRequest as SwapRequest,
+        PrivyWallet as Wallet,
+        evm,
+        crossChain
     }
 }
-export { OperationStore }
+export { PrivyRoute }
 
 // @public
-type OperationStore_2 = CrossChainOperationStore;
+type PrivyRouteOptions = Readonly<{
+    client: PrivyClient;
+    wallet: PrivyWallet;
+    authorizationContext?: PrivyAuthorizationContext | undefined;
+    pollIntervalMs?: number | undefined;
+}>;
 
 // @public
-const serialize: (operation: CrossChainOperation) => string;
+type PrivySwapRequest = Readonly<{
+    base_amount: string;
+    amount_type: 'exact_output';
+    source: Readonly<{
+        asset_address: string;
+        caip2: string;
+    }>;
+    destination: Readonly<{
+        asset_address: string;
+        caip2: string;
+        destination_address?: string;
+    }>;
+    slippage_bps: number;
+    authorization_context?: PrivyAuthorizationContext;
+    idempotency_key?: string;
+}>;
 
 // @public
-namespace serialize {
-    type ErrorType = Errors.OperationStoreErrorType | Errors.GlobalErrorType;
+type PrivyWallet = Readonly<{
+    id: string;
+    address: Address;
+}>;
+
+// @public
+type RelayApiQuote = Readonly<Record<string, unknown>> & Readonly<{
+    details: Readonly<Record<string, unknown>> & Readonly<{
+        currencyIn: RelayProtocolCurrencyAmount;
+        currencyOut: RelayProtocolCurrencyAmount;
+        recipient: string;
+        sender: string;
+    }>;
+    steps: readonly RelayStep[];
+}>;
+
+// @public
+type RelayItem = Readonly<Record<string, unknown>> & Readonly<{
+    check?: (Readonly<Record<string, unknown>> & Readonly<{
+        endpoint?: string | undefined;
+        method?: string | undefined;
+    }>) | undefined;
+    data?: RelayTx | undefined;
+    status?: string | undefined;
+}>;
+
+// @public
+type RelayProtocolCurrencyAmount = Readonly<Record<string, unknown>> & Readonly<{
+    amount: string;
+    currency: Readonly<Record<string, unknown>> & Readonly<{
+        address: string;
+        chainId: number;
+    }>;
+}>;
+
+// @public
+type RelayProtocolLimits = Pick<BoundedCrossChainQuote, 'maxAmountIn' | 'fees' | 'expiresAt'>;
+
+declare namespace RelayProtocolRoute {
+    export {
+        RelayProtocolRoute_2 as RelayProtocolRoute,
+        RelayApiQuote as ApiQuote,
+        RelayItem as Item,
+        RelayProtocolCurrencyAmount as CurrencyAmount,
+        RelayProtocolLimits as Limits,
+        RelayStep as Step,
+        RelayTx as Tx,
+        SpendLimit,
+        create_2 as create
+    }
 }
+export { RelayProtocolRoute }
+
+// @public
+interface RelayProtocolRoute_2 extends CrossChainRoute<BoundedCrossChainQuote> {
+}
+
+// @public
+type RelayStep = Readonly<Record<string, unknown>> & Readonly<{
+    id?: string | undefined;
+    items?: readonly RelayItem[] | undefined;
+    kind?: string | undefined;
+    requestId?: string | undefined;
+    depositAddress?: string | undefined;
+}>;
+
+// @public
+type RelayTx = Readonly<Record<string, unknown>> & Readonly<{
+    chainId?: number | undefined;
+    data?: string | undefined;
+    from?: string | undefined;
+    gas?: string | undefined;
+    to?: string | undefined;
+    value?: string | undefined;
+}>;
+
+// @public
+type SpendLimit = (input: Readonly<{
+    network: string;
+    token: Address;
+    owner: Address;
+}>) => bigint | undefined | Promise<bigint | undefined>;
+
+declare namespace StargateRoute {
+    export {
+        StargateRoute_2 as StargateRoute,
+        SpendLimit,
+        create_3 as create,
+        tempoUsdce,
+        Preset
+    }
+}
+export { StargateRoute }
+
+// @public
+interface StargateRoute_2 extends CrossChainRoute<BoundedCrossChainQuote> {
+}
+
+// @public
+const tempoUsdce: Preset;
 
 ```

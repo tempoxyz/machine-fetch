@@ -1,10 +1,8 @@
 /**
- * Declaration-emit contract: a consumer exporting values it built from the store entries with inferred types.
- * `pnpm check:package` emits declarations, so a type the entry does not name fails (TS2742).
+ * Declaration-emit contract: a consumer exporting values it built from machine-fetch/stores with inferred
+ * types. `pnpm check:package` emits declarations, so a type the entry does not name fails (TS2742).
  */
-import { FileStore } from 'machine-fetch/stores/file'
-import { LocalStorageStore } from 'machine-fetch/stores/local-storage'
-import { MemoryStore } from 'machine-fetch/stores/memory'
+import { FileStore, LocalStorageStore, MemoryStore } from 'machine-fetch/stores'
 
 export const memory = MemoryStore.create()
 export const localStorage = LocalStorageStore.create()

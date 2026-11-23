@@ -21,13 +21,13 @@ import { neverAborted, sleep, untilDeadline, withTimeout } from '../core/time.js
 import {
   assertQuoteOptions,
   assetKey,
-  canonicalIdentifier,
   isEvmAddress,
   isPayer,
   isPositive,
   isRecord,
   isText,
   isTokenDecimals,
+  requirementKey as requirementKeyOf,
 } from '../core/validate.js'
 import type {
   BoundedCrossChainQuote,
@@ -175,7 +175,7 @@ export function crossChainFunder(options: CrossChainFunderOptions): CrossChainFu
     if (sources.length === 0)
       throw new NoRouteError('Cross-chain source and destination currencies do not match')
     assertOperationId(operationId)
-    const requirementKey = requirementKeyOf(requirement)
+    const requirementKey = requirementKeyOf({ requirement })
     const deadline = Date.now() + policy.deadlineMs
     // Once funding work starts, another worker sharing this ID may claim and submit it at any time,
     // so expiry and cancellation always require reconciliation.
@@ -731,21 +731,6 @@ async function beforeDeadline<result>(
 
 function matchesDestination(requirement: PaymentRequirement, to: EvmTokenAccount): boolean {
   return assetKey(requirement) === assetKey(to)
-}
-
-/** Encodes payment terms unambiguously; network and resource values themselves contain colons. */
-function requirementKeyOf(requirement: PaymentRequirement): string {
-  const { network } = requirement
-  return JSON.stringify([
-    requirement.protocol,
-    requirement.method,
-    requirement.intent,
-    network,
-    canonicalIdentifier(network, requirement.asset),
-    requirement.amount.toString(),
-    canonicalIdentifier(network, requirement.recipient) ?? null,
-    requirement.resource ?? null,
-  ])
 }
 
 function assertOperationId(operationId: string): void {

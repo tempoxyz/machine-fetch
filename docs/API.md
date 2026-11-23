@@ -7,15 +7,10 @@ Behavior is specified in [SPEC.md](../SPEC.md); guides are in [INTEGRATIONS.md](
 | Entry point | Modules |
 | --- | --- |
 | [`machine-fetch`](#machine-fetch) | [`Budget`](#budget), [`Errors`](#errors), [`Funder`](#funder), [`MachineFetch`](#machinefetch), [`Payment`](#payment), [`Policy`](#policy) |
-| [`machine-fetch/cross-chain`](#machine-fetchcross-chain) | [`CrossChain`](#crosschain), [`CrossChainFunder`](#crosschainfunder), [`OperationStore`](#operationstore) |
+| [`machine-fetch/cross-chain`](#machine-fetchcross-chain) | [`CrossChain`](#crosschain), [`CrossChainFunder`](#crosschainfunder), [`PrivyRoute`](#privyroute), [`RelayProtocolRoute`](#relayprotocolroute), [`StargateRoute`](#stargateroute) |
 | [`machine-fetch/evm`](#machine-fetchevm) | [`Evm`](#evm), [`EvmFunder`](#evmfunder), [`EvmRoute`](#evmroute) |
 | [`machine-fetch/mppx`](#machine-fetchmppx) | [`MppxFetch`](#mppxfetch) |
-| [`machine-fetch/privy`](#machine-fetchprivy) | [`PrivyRoute`](#privyroute) |
-| [`machine-fetch/relay`](#machine-fetchrelay) | [`RelayProtocolRoute`](#relayprotocolroute) |
-| [`machine-fetch/stargate`](#machine-fetchstargate) | [`StargateRoute`](#stargateroute) |
-| [`machine-fetch/stores/file`](#machine-fetchstoresfile) | [`FileStore`](#filestore) |
-| [`machine-fetch/stores/local-storage`](#machine-fetchstoreslocal-storage) | [`LocalStorageStore`](#localstoragestore) |
-| [`machine-fetch/stores/memory`](#machine-fetchstoresmemory) | [`MemoryStore`](#memorystore) |
+| [`machine-fetch/stores`](#machine-fetchstores) | [`FileStore`](#filestore), [`LocalStorageStore`](#localstoragestore), [`MemoryStore`](#memorystore), [`OperationStore`](#operationstore) |
 | [`machine-fetch/x402`](#machine-fetchx402) | [`X402Fetch`](#x402fetch) |
 
 ## `machine-fetch`
@@ -45,9 +40,23 @@ const create: <const total extends Budget.Total>(options: create.Options<total>)
 
 Errors `create` can throw while validating `total`.
 
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+```
+
 #### `Budget.create.Options`
 
 Options for `create`.
+
+```ts
+type Options<total extends Budget.Total = Budget.Total> = Readonly<{
+    /**
+     * Most the budget lets payments spend. A currency total counts only payments whose currency and
+     * decimals a matching funder vouched for; an asset total counts only payments in that asset.
+     */
+    total: total;
+}>;
+```
 
 #### `Budget.Amount`
 
@@ -596,9 +605,20 @@ const create: <context = never>(options: create.Options<context>) => MachineFetc
 
 Errors `create` can throw while validating options.
 
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+```
+
 #### `MachineFetch.create.Options`
 
 Options for `create`: the protocol client plus `MachineFetch.Options`.
+
+```ts
+type Options<context = never> = MachineFetchOptions<context> & Readonly<{
+    /** Protocol adapter responsible for negotiation, signing, and paid retries. */
+    client: Payment.Client<context>;
+}>;
+```
 
 #### `MachineFetch.receipt`
 
@@ -803,6 +823,10 @@ const fund: <context = never>(plan: Payment.Plan<context>, context?: Partial<Pay
 
 Errors `fund` can throw.
 
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Funder.FundingErrorType | Funder.NoRouteErrorType | Funder.InsufficientFundsErrorType | Funder.SourceBalanceErrorType | Funder.FundingLimitErrorType | Funder.FundingRecoveryErrorType | Errors.OperationStoreErrorType | Errors.GlobalErrorType;
+```
+
 #### `Payment.plan`
 
 Resolves metadata, selects one funder, and validates policy without moving funds.
@@ -820,9 +844,25 @@ const plan: <context = never>(requirement: Payment.Requirement, options?: plan.O
 
 Errors `plan` can throw. A funder's `resolve` may also throw its own errors.
 
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Policy.InvalidPaymentErrorType | Policy.LimitExceededErrorType | Errors.GlobalErrorType;
+```
+
 #### `Payment.plan.Options`
 
 Options for `plan`: funders, trusted token metadata, and local policy, whose omitted fields take their defaults.
+
+```ts
+type Options<context = never> = Readonly<{
+        /** Ordered funders; only the first match prepares funds. @default [] */
+        funders?: readonly Funder.Funder<context>[] | undefined;
+        /**
+         * Trusted currency and decimals per network and asset, as `MachineFetch.create` takes them,
+         * such as `Evm.token({ token: usdc, chainId: base.id })`. @default []
+         */
+        tokens?: readonly Payment.Token[] | undefined;
+    }> & Policy.Policy;
+```
 
 #### `Payment.quote`
 
@@ -842,9 +882,40 @@ const quote: <context = never>(plan: Payment.Plan<context>, context?: quote.Cont
 
 Optional cancellation and payer passed to the funder's `quote`.
 
+```ts
+type Context = Partial<Pick<Payment.Context, 'payer' | 'signal'>>;
+```
+
 #### `Payment.quote.ErrorType`
 
 Errors `quote` can throw. A funder's `quote` may also throw its own errors.
+
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+```
+
+#### `Payment.requirementKey`
+
+The identity of a payment's terms, the key a cross-chain operation records as its `requirementKey`. It identifies terms, not a purchase: two separate payments at the same price share a key, so use a fresh `operationId` for each new payment and the key only to confirm that a retry after a restart is for the payment an `operationId` was saved with.
+
+```ts
+const key = Payment.requirementKey({ requirement: MppxFetch.requirement(challenge) })
+```
+
+```ts
+const requirementKey: (options: requirementKey.Options) => string
+```
+
+#### `Payment.requirementKey.Options`
+
+Options for `requirementKey`.
+
+```ts
+type Options = Readonly<{
+        /** The payment terms to identify. */
+        requirement: Payment.Requirement;
+    }>;
+```
 
 #### `Payment.BeforePayment`
 
@@ -1143,7 +1214,7 @@ type Policy = Policy.Funding & Readonly<{
 
 ## `machine-fetch/cross-chain`
 
-Acquire the payment token on another chain through a route, with durable operations (`CrossChainFunder`, `CrossChain`, `OperationStore`).
+Acquire the payment token on another chain through a route, with durable operations (`CrossChainFunder`, `CrossChain`), and the provider routes: Relay Protocol, Stargate, and Privy (`RelayProtocolRoute`, `StargateRoute`, `PrivyRoute`).
 
 ### `CrossChain`
 
@@ -1443,9 +1514,63 @@ const create: (options: create.Options) => CrossChainFunder.CrossChainFunder
 
 Errors `create` can throw while validating options.
 
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+```
+
 #### `CrossChainFunder.create.Options`
 
 Options for `create`.
+
+```ts
+type Options = Readonly<{
+    /**
+     * Read the destination balance independently of the relay; return atomic units.
+     * @default the first route's `balance`, such as a `RelayProtocolRoute` created with `clients`
+     */
+    balance?: ((account: Evm.TokenAccount) => bigint | Promise<bigint>) | undefined;
+    /**
+     * Reads what one destination transaction delivered, independently of the relay; return atomic
+     * units. Lets `recover` confirm a completed operation from the `destinationTxs` its route names
+     * after the destination balance was spent.
+     * @default the first route's `delivered`, if any
+     */
+    delivered?: CrossChain.DeliveredReader | undefined;
+    /**
+     * Source accounts the funder may spend, in priority order. Every route is quoted from every
+     * source, and the cheapest eligible quote wins: sources are grouped by currency in the order the
+     * group first appears, and within a currency quotes compare by source cost scaled to the same
+     * decimals; ties keep the earlier source, then the earlier route.
+     */
+    from: Evm.TokenAccount | readonly Evm.TokenAccount[];
+    /**
+     * Metadata saved with each payment's operation, such as an order ID: a JSON object of at most
+     * 4096 bytes, or a function that returns one for the operation. Never put secrets in it.
+     */
+    metadata?: CrossChain.OperationMetadata | ((input: Readonly<{
+        operationId: string;
+        requirement: Payment.Requirement;
+    }>) => CrossChain.OperationMetadata | undefined) | undefined;
+    routes: readonly CrossChain.Route[];
+    to: Evm.TokenAccount;
+    /** Maximum simultaneous route quote calls. @default 4 */
+    concurrency?: number | undefined;
+    /** Maximum time allowed for one route quote. @default 10000 */
+    timeoutMs?: number | undefined;
+    /** Durable storage; atomic claims must survive process restarts. */
+    operations: CrossChain.OperationStore;
+    /** Status polling interval. @default 1000 */
+    pollIntervalMs?: number | undefined;
+    /**
+     * Funding deadline in milliseconds, an integer from 1 to 86400000, for payments whose policy
+     * leaves `deadlineMs` unset, and for `ensureBalance` and `recover` without one. Bridges
+     * routinely outlast the 30-second policy default, so an explicit policy deadline applies to
+     * cross-chain funding only when set.
+     * @default 300000
+     */
+    deadlineMs?: number | undefined;
+}>;
+```
 
 #### `class CrossChainFunder.OperationMismatchError`
 
@@ -1511,82 +1636,513 @@ type OperationMismatchErrorType = CrossChainFunder.OperationMismatchError & {
 };
 ```
 
-### `OperationStore`
+### `PrivyRoute`
 
-The record format the built-in operation stores persist, for custom stores to reuse: versioned JSON that round-trips bigints and validates every field on both write and read.
+Routes that fund through Privy wallet actions.
 
-#### `OperationStore.deserialize`
+#### `PrivyRoute.crossChain`
 
-Decodes and validates a record that `serialize` wrote for operation `id`. A corrupt, incompatible, or incomplete record, or one for another ID, throws instead of reading as absent.
+Creates a cross-chain route for `CrossChainFunder.create` through Privy wallet actions.
 
 ```ts
-const deserialize: (serialized: string, id: string) => CrossChain.Operation
+const crossChain: (options: PrivyRoute.Options) => CrossChain.Route
 ```
 
-#### `OperationStore.deserialize.ErrorType`
+#### `PrivyRoute.crossChain.ErrorType`
 
-Errors `deserialize` can throw.
-
-#### `OperationStore.serialize`
-
-Encodes an operation as one versioned JSON string, after validating it exactly as `deserialize` validates a stored record, so an operation that could not be read back is never written. Strings that look like the format's internal tags are escaped.
+Errors `crossChain` can throw while validating options.
 
 ```ts
-const serialize: (operation: CrossChain.Operation) => string
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
 ```
 
-#### `OperationStore.serialize.ErrorType`
+#### `PrivyRoute.evm`
 
-Errors `serialize` can throw.
-
-#### `OperationStore.maxMetadataBytes`
-
-Largest operation `metadata`, in bytes of UTF-8 JSON.
+Creates a same-chain swap route for `EvmFunder.create` through Privy wallet actions.
 
 ```ts
-const maxMetadataBytes: number
+const evm: (options: PrivyRoute.Options) => EvmRoute
 ```
 
-#### `OperationStore.OperationStore`
+#### `PrivyRoute.evm.ErrorType`
 
-Durable storage for cross-chain operations; the same type as `CrossChain.OperationStore`.
+Errors `evm` can throw while validating options.
 
 ```ts
-type OperationStore = Readonly<{
-    get(id: string): CrossChain.Operation | undefined | Promise<CrossChain.Operation | undefined>;
-    /**
-     * Every claimed operation that was neither released nor pruned, with its reference when attached,
-     * in no particular order, and each record that could not be read under `errors`. Operations are
-     * retained until pruned, so reconcile each one without `completedAt` with `recover`.
-     */
-    list(): CrossChain.OperationList | Promise<CrossChain.OperationList>;
-    /**
-     * Validates the operation like a stored record, then atomically inserts it only when its ID is
-     * absent. Rejects an operation that carries `completedAt`.
-     */
-    claim(operation: CrossChain.Operation): boolean | Promise<boolean>;
-    /** Atomically attach a reference; reject attempts to replace a different reference. */
-    setReference(id: string, reference: string): void | Promise<void>;
-    /**
-     * Remove a claimed operation that was never submitted, so its ID can be retried with a fresh
-     * quote. Must reject when a reference is attached. Without it, such operations stay claimed.
-     */
-    release?: ((id: string) => void | Promise<void>) | undefined;
-    /**
-     * Records that an operation settled, setting `completedAt` to the store's clock once; later
-     * calls keep the first time. The funder calls it only after confirming delivery, which recovery
-     * may do for a submission that saved no reference, so it must accept one without a reference;
-     * `release` and `setReference` must then reject that operation.
-     */
-    complete?: ((id: string) => void | Promise<void>) | undefined;
-    /**
-     * Deletes every operation whose `completedAt` is before `completedBefore` and returns their
-     * IDs. A pruned ID can be claimed again, so never reuse an operation ID after pruning it.
-     */
-    prune?: ((options: Readonly<{
-        completedBefore: Date;
-    }>) => readonly string[] | Promise<readonly string[]>) | undefined;
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+```
+
+#### `PrivyRoute.Action`
+
+Privy wallet-action fields used for reconciliation and actual-spend reporting.
+
+```ts
+type Action = Readonly<{
+    id: string;
+    type: string;
+    status: 'pending' | 'succeeded' | 'rejected' | 'failed';
+    wallet_id: string;
+    caip2: string;
+    destination_caip2?: string;
+    input_token: string;
+    output_token: string;
+    input_amount: string | null;
+    output_amount: string | null;
 }>;
+```
+
+#### `PrivyRoute.AuthorizationContext`
+
+Privy request authorization material passed directly to the SDK. Like the other request types here, it mirrors the SDK's shape exactly, so optional fields do not accept `undefined`.
+
+```ts
+type AuthorizationContext = Readonly<{
+    authorization_private_keys?: string[];
+    user_jwts?: string[];
+    signatures?: string[];
+    sign_fns?: ((payload: Uint8Array) => Promise<string>)[];
+}>;
+```
+
+#### `PrivyRoute.Client`
+
+Narrow Privy SDK surface consumed by the adapters.
+
+```ts
+type Client = Readonly<{
+    wallets(): Readonly<{
+        swaps(): Readonly<{
+            quote(walletId: string, parameters: PrivyRoute.SwapRequest): Promise<PrivyRoute.QuoteResponse>;
+            execute(walletId: string, parameters: PrivyRoute.SwapRequest): Promise<PrivyRoute.Action>;
+        }>;
+        actions: Readonly<{
+            get(actionId: string, parameters: Readonly<{
+                wallet_id: string;
+            }>): Promise<unknown>;
+        }>;
+    }>;
+}>;
+```
+
+#### `PrivyRoute.Options`
+
+Configuration for Privy-managed swap routes.
+
+```ts
+type Options = Readonly<{
+    client: PrivyRoute.Client;
+    wallet: PrivyRoute.Wallet;
+    /** Privy signer authorization; retained privately and never copied into quotes or receipts. */
+    authorizationContext?: PrivyRoute.AuthorizationContext | undefined;
+    /** Status polling interval for same-chain swaps. @default 1000 */
+    pollIntervalMs?: number | undefined;
+}>;
+```
+
+#### `PrivyRoute.QuoteResponse`
+
+Privy quote fields validated by machine-fetch.
+
+```ts
+type QuoteResponse = Readonly<{
+    caip2: string;
+    destination_caip2?: string;
+    input_token: string;
+    output_token: string;
+    input_amount: string;
+    est_output_amount: string;
+    minimum_output_amount: string;
+    expires_at?: number | undefined;
+}>;
+```
+
+#### `PrivyRoute.SwapRequest`
+
+Exact-output request body shared by Privy quote and execution calls.
+
+```ts
+type SwapRequest = Readonly<{
+    base_amount: string;
+    amount_type: 'exact_output';
+    source: Readonly<{
+        asset_address: string;
+        caip2: string;
+    }>;
+    destination: Readonly<{
+        asset_address: string;
+        caip2: string;
+        destination_address?: string;
+    }>;
+    slippage_bps: number;
+    authorization_context?: PrivyRoute.AuthorizationContext;
+    idempotency_key?: string;
+}>;
+```
+
+#### `PrivyRoute.Wallet`
+
+Privy wallet identity used for signing and wallet actions.
+
+```ts
+type Wallet = Readonly<{
+    id: string;
+    address: Address;
+}>;
+```
+
+#### `PrivyRoute.CrossChainRoute`
+
+The estimated cross-chain route `crossChain` returns: a `CrossChain.Route` through Privy.
+
+```ts
+interface CrossChainRoute extends CrossChainRouteBase<CrossChain.EstimatedQuote>
+```
+
+#### `PrivyRoute.EvmRoute`
+
+The same-chain swap route `evm` returns: an `EvmRoute.EvmRoute` through Privy.
+
+```ts
+interface EvmRoute extends EvmRouteBase
+```
+
+### `RelayProtocolRoute`
+
+A cross-chain route through Relay Protocol.
+
+#### `RelayProtocolRoute.create`
+
+Creates a bounded cross-chain route that quotes, submits, and tracks Relay Protocol requests.
+
+```ts
+const create: (options: create.Options) => RelayProtocolRoute
+```
+
+#### `RelayProtocolRoute.create.ErrorType`
+
+Errors `create` can throw while validating options.
+
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+```
+
+#### `RelayProtocolRoute.create.Options`
+
+Options for `create`.
+
+```ts
+type Options = Readonly<{
+    /**
+     * Viem clients by chain ID. The source chain's client signs as the `from` owner; the destination
+     * chain's client confirms delivery receipts and reads balances. Required unless both
+     * `guarantees` and `submit` are supplied.
+     */
+    clients?: Readonly<Record<number, Evm.Client>> | undefined;
+    /** Route name; set distinct names to configure several Relay endpoints. @default relay-protocol */
+    name?: string | undefined;
+    /** Relay API base URL. @default https://api.relay.link */
+    url?: string | undefined;
+    /** Fetch implementation override. @default globalThis.fetch */
+    fetch?: typeof globalThis.fetch | undefined;
+    /** Request a strict single-use deposit address; unsupported origins reject the quote. */
+    useDepositAddress?: boolean | undefined;
+    /**
+     * Relay depository addresses the application trusts, by chain ID, as a plain object. A chain
+     * listed here is used only while Relay's `/chains` registry names the same depository for it, so
+     * a changed or tampered registry cannot redirect an approval or a deposit. `quote` checks the
+     * pins before any callback runs, so they hold with custom `guarantees` and `submit`; the default
+     * `guarantees` also refuses an order paying any other depository. Unlisted chains use the
+     * registry's depository. Applies to contract deposits; deposit-address quotes read no registry.
+     * @default {}
+     */
+    depositories?: Readonly<Record<number, Address>> | undefined;
+    /**
+     * Reads the funding account's balance of the source asset before a quote is returned, and
+     * refuses the quote with `Funder.SourceBalanceError` when it holds less than the quoted input,
+     * before gas is estimated, or less than `maxAmountIn` plus the fees `guarantees` charges in the
+     * source asset, such as Tempo gas paid in the source token, rather than sign a deposit that
+     * reverts. `true` reads it through the source chain's client in `clients`; a function, called
+     * with these options as `this`, reads it itself, in atomic units.
+     * @default false
+     */
+    balance?: boolean | ((account: Evm.TokenAccount) => bigint | Promise<bigint>) | undefined;
+    /**
+     * Reads how much of a token the source account's signer may still spend, in atomic units, or
+     * `undefined` when it is unrestricted, such as an access key's remaining spending limit from
+     * Viem's `Actions.accessKey.getRemainingLimit`; called with these options as `this`. Each
+     * approval of the input and each pull of it counts against the limit, so a contract deposit
+     * with its approval needs twice the quoted input and a deposit-address transfer once. A quote
+     * the limit cannot cover is refused with `Funder.FundingLimitError` (`setting: 'spendLimit'`)
+     * before gas is estimated.
+     */
+    spendLimit?: MppxFetch.AutoSwapSpendLimit | undefined;
+    /**
+     * Validate executable source debits, gas maxima, and quote validity before submission. Return
+     * gas and other fees outside Relay's itemization: `quote` adds the relayer and app fees Relay
+     * itemizes in the source asset as provider fees inside the input.
+     * @default verifies the steps against a recomputed Relay order and bounds gas with the source client
+     */
+    guarantees?: ((input: Readonly<{
+        quote: RelayProtocolRoute.ApiQuote;
+        request: CrossChain.Request;
+    }>) => RelayProtocolRoute.Limits | Promise<RelayProtocolRoute.Limits>) | undefined;
+    /**
+     * Sign and submit the revalidated quote within the saved `limits`. With the default `status`,
+     * which polls Relay by request ID, Relay's request ID is saved before this callback runs and
+     * names the submission, so the `reference` it returns is not saved. With a custom `status`, the
+     * returned `reference` names the submission for `status` and recovery, such as a custody
+     * transaction ID, and is saved once this callback returns, so a crash while it broadcasts leaves
+     * the operation without a reference.
+     * @default signs the verified steps with the source client, refusing any transaction whose gas could exceed `limits`
+     */
+    submit?: ((input: Readonly<{
+        quote: RelayProtocolRoute.ApiQuote;
+        limits: RelayProtocolRoute.Limits;
+        request: CrossChain.Request;
+    }>) => {
+        reference: string;
+    } | Promise<{
+        reference: string;
+    }>) | undefined;
+    /**
+     * Recover via operation.quote.reference even when no submission reference was saved.
+     * @default polls Relay's intent status and checks destination receipts with the destination client
+     */
+    status?: CrossChain.Route<CrossChain.BoundedQuote>['status'] | undefined;
+}>;
+```
+
+#### `RelayProtocolRoute.ApiQuote`
+
+A parsed Relay Protocol quote response. Typed fields are validated, and `details` matches the request; other provider-specific fields are untrusted. The `relayer` and `app` entries of `fees` are validated too, and `quote` declares them as provider fees inside the input.
+
+```ts
+type ApiQuote = Readonly<Record<string, unknown>> & Readonly<{
+    details: Readonly<Record<string, unknown>> & Readonly<{
+        currencyIn: RelayProtocolRoute.CurrencyAmount;
+        currencyOut: RelayProtocolRoute.CurrencyAmount;
+        recipient: string;
+        sender: string;
+    }>;
+    steps: readonly RelayProtocolRoute.Step[];
+}>;
+```
+
+#### `RelayProtocolRoute.CurrencyAmount`
+
+A source or destination amount in a Relay Protocol quote.
+
+```ts
+type CurrencyAmount = Readonly<Record<string, unknown>> & Readonly<{
+    /** Canonical decimal integer string in atomic units. */
+    amount: string;
+    currency: Readonly<Record<string, unknown>> & Readonly<{
+        address: string;
+        chainId: number;
+    }>;
+}>;
+```
+
+#### `RelayProtocolRoute.Item`
+
+One executable or checkable item in a Relay Protocol step.
+
+```ts
+type Item = Readonly<Record<string, unknown>> & Readonly<{
+    check?: (Readonly<Record<string, unknown>> & Readonly<{
+        endpoint?: string | undefined;
+        method?: string | undefined;
+    }>) | undefined;
+    data?: RelayProtocolRoute.Tx | undefined;
+    status?: string | undefined;
+}>;
+```
+
+#### `RelayProtocolRoute.Limits`
+
+Executable spending bounds; `submit` enforces them against the signed wallet actions.
+
+```ts
+type Limits = Pick<CrossChain.BoundedQuote, 'maxAmountIn' | 'fees' | 'expiresAt'>;
+```
+
+#### `RelayProtocolRoute.SpendLimit`
+
+Reads how much of a token the signer of a source account may still spend, in atomic units, or `undefined` when it is unrestricted, such as an access key's remaining spending limit.
+
+```ts
+type SpendLimit = (input: Readonly<{
+    /** Network of the token. */
+    network: string;
+    /** Token the limit applies to. */
+    token: Address;
+    /** Account that holds the token; its signer, such as an access key, carries the limit. */
+    owner: Address;
+}>) => bigint | undefined | Promise<bigint | undefined>;
+```
+
+#### `RelayProtocolRoute.Step`
+
+One Relay Protocol execution step.
+
+```ts
+type Step = Readonly<Record<string, unknown>> & Readonly<{
+    id?: string | undefined;
+    items?: readonly RelayProtocolRoute.Item[] | undefined;
+    kind?: string | undefined;
+    requestId?: string | undefined;
+    depositAddress?: string | undefined;
+}>;
+```
+
+#### `RelayProtocolRoute.Tx`
+
+Transaction fields returned in a Relay Protocol step. Execution must validate them before use.
+
+```ts
+type Tx = Readonly<Record<string, unknown>> & Readonly<{
+    chainId?: number | undefined;
+    data?: string | undefined;
+    from?: string | undefined;
+    /** Provider gas estimate; used only as an upper bound, never as the signed gas limit. */
+    gas?: string | undefined;
+    to?: string | undefined;
+    value?: string | undefined;
+}>;
+```
+
+#### `RelayProtocolRoute.RelayProtocolRoute`
+
+The bounded cross-chain route `create` returns, through Relay Protocol. An interface, so consumers' inferred types name it.
+
+```ts
+interface RelayProtocolRoute extends CrossChain.Route<CrossChain.BoundedQuote>
+```
+
+### `StargateRoute`
+
+A cross-chain route through Stargate's OFT from Tempo, signed with Viem clients.
+
+#### `StargateRoute.create`
+
+Creates a bounded route that bridges a token from Tempo through Stargate's OFT, delivering the exact output. It sizes the amount sent so the receipt covers the output, wraps the LayerZero fee into LZD, and sends every call in one atomic Tempo transaction, paying fees in the source token. It saves the signed transaction's hash before broadcasting and tracks delivery through LayerZero Scan.
+
+```ts
+const route = StargateRoute.create({
+  ...StargateRoute.tempoUsdce,
+  clients: { [tempo.id]: tempoClient, [base.id]: baseClient },
+  balance: true,
+})
+```
+
+```ts
+const create: (options: create.Options) => StargateRoute
+```
+
+#### `StargateRoute.create.ErrorType`
+
+Errors `create` can throw while validating options.
+
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+```
+
+#### `StargateRoute.create.Options`
+
+Options for `create`.
+
+```ts
+type Options = Readonly<{
+    /**
+     * Viem clients by chain ID. The Tempo source chain's client reads quotes and signs as the `from`
+     * owner; a destination chain's client confirms delivery receipts and reads balances.
+     */
+    clients: Readonly<Record<number, Evm.Client>>;
+    /** Stargate's OFT for `token` on the source chain. */
+    oft: Address;
+    /** The source token the OFT bridges, such as USDC.e on Tempo. */
+    token: Address;
+    /** LZEndpointDollar, which wraps `token` into the token LayerZero's messaging fee is paid in. */
+    feeWrapper: Address;
+    /** LayerZero endpoint ID of each destination chain, by chain ID. */
+    endpointIds: Readonly<Record<number, number>>;
+    /** The token Stargate delivers on each destination chain, by chain ID, such as native USDC. */
+    destinationTokens: Readonly<Record<number, Address>>;
+    /** Route name; set distinct names to configure several OFTs. @default stargate */
+    name?: string | undefined;
+    /**
+     * LayerZero Scan API base URL, which reports delivery; an absolute HTTP(S) URL.
+     * @default https://scan.layerzero-api.com
+     */
+    scanUrl?: string | undefined;
+    /** Fetch implementation override. @default globalThis.fetch */
+    fetch?: typeof globalThis.fetch | undefined;
+    /**
+     * Validity of a quote, and of the transaction signed for it, in milliseconds, an integer from
+     * 1000 to 25000: messaging fees move with gas prices, and 25 seconds is the longest an expiring
+     * nonce allows. The transaction's `validBefore` rounds it down to a whole second.
+     * @default 25000
+     */
+    quoteTtlMs?: number | undefined;
+    /**
+     * Reads the funding account's balance of `token`, and refuses a quote with
+     * `Funder.SourceBalanceError` when it holds less than the amount plus the messaging fee, before
+     * gas is estimated, or less than that plus the declared gas fee, which is also paid in `token`.
+     * `true` reads it through the source client; a function, called with these options as `this`,
+     * reads it itself, in atomic units.
+     * @default false
+     */
+    balance?: boolean | ((account: Evm.TokenAccount) => bigint | Promise<bigint>) | undefined;
+    /**
+     * Reads how much of a token the source account's signer may still spend, in atomic units, or
+     * `undefined` when it is unrestricted, such as an access key's remaining spending limit from
+     * Viem's `Actions.accessKey.getRemainingLimit`; called with these options as `this`. A send
+     * approves and pulls both the amount and the messaging fee in `token`, so it needs twice the
+     * quoted input of `token`, and approves and pulls the wrapped fee in `feeWrapper`, twice the
+     * fee. A quote either limit cannot cover is refused with `Funder.FundingLimitError`
+     * (`setting: 'spendLimit'`) before gas is estimated.
+     */
+    spendLimit?: MppxFetch.AutoSwapSpendLimit | undefined;
+}>;
+```
+
+#### `StargateRoute.tempoUsdce`
+
+Stargate's USDC.e OFT on Tempo mainnet (`0x8c76…4392`), its LZEndpointDollar fee wrapper (`0x0cEb…4cBb`), and native USDC on Base, LayerZero endpoint 30184. Spread it into `create` with `clients`.
+
+```ts
+const tempoUsdce: Preset
+```
+
+#### `StargateRoute.SpendLimit`
+
+Reads how much of a token the signer of a source account may still spend, in atomic units, or `undefined` when it is unrestricted, such as an access key's remaining spending limit.
+
+```ts
+type SpendLimit = (input: Readonly<{
+    /** Network of the token. */
+    network: string;
+    /** Token the limit applies to. */
+    token: Address;
+    /** Account that holds the token; its signer, such as an access key, carries the limit. */
+    owner: Address;
+}>) => bigint | undefined | Promise<bigint | undefined>;
+```
+
+#### `StargateRoute.Preset`
+
+A route preset: every `create` option except `clients`.
+
+```ts
+interface Preset extends Readonly<Omit<StargateRoute.create.Options, 'clients'>>
+```
+
+#### `StargateRoute.StargateRoute`
+
+The bounded cross-chain route `create` returns, through Stargate's OFT. An interface, so consumers' inferred types name it.
+
+```ts
+interface StargateRoute extends CrossChain.Route<CrossChain.BoundedQuote>
 ```
 
 ## `machine-fetch/evm`
@@ -1617,9 +2173,24 @@ const amount: (options: amount.Options) => Policy.AssetAmount
 
 Errors `amount` can throw.
 
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+```
+
 #### `Evm.amount.Options`
 
 Options for `amount`.
+
+```ts
+type Options = Readonly<{
+        /** Viem token, such as `usdc` from `viem/tokens`. */
+        token: ViemToken;
+        /** Chain the token is paid on; the token must have an address there. */
+        chainId: number;
+        /** Decimal amount in the token's units, such as `'0.10'`. Atomic bigints are rejected. */
+        value: string;
+    }>;
+```
 
 #### `Evm.token`
 
@@ -1641,9 +2212,22 @@ const token: (options: token.Options) => Payment.Token
 
 Errors `token` can throw.
 
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+```
+
 #### `Evm.token.Options`
 
 Options for `token`.
+
+```ts
+type Options = Readonly<{
+        /** Viem token with a reference currency, such as `usdc` from `viem/tokens`. */
+        token: ViemToken;
+        /** Chain the token is paid on; the token must have an address there. */
+        chainId: number;
+    }>;
+```
 
 #### `Evm.tokenAccount`
 
@@ -1661,9 +2245,24 @@ const tokenAccount: (options: tokenAccount.Options) => Evm.TokenAccount
 
 Errors `tokenAccount` can throw.
 
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+```
+
 #### `Evm.tokenAccount.Options`
 
 Options for `tokenAccount`.
+
+```ts
+type Options = Readonly<{
+        /** Viem token with a reference currency, such as `usdc` from `viem/tokens`. */
+        token: ViemToken;
+        /** Chain the account holds the token on. */
+        chainId: number;
+        /** Address that holds the token and signs or receives funding. */
+        owner: Address;
+    }>;
+```
 
 #### `Evm.Client`
 
@@ -1720,9 +2319,38 @@ const create: (options: create.Options) => EvmFunder
 
 Errors `create` can throw while validating options.
 
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+```
+
 #### `EvmFunder.create.Options`
 
 Options for `create`.
+
+```ts
+type Options = Readonly<{
+    /** Trusted metadata for payment assets the server may request. */
+    outputs: readonly Token[];
+    /** Trusted funding assets the account may spend. */
+    inputs: readonly Token[];
+    /** Caller-trusted exact-output integrations; never populate from server metadata. */
+    routes: readonly EvmRoute[];
+    /** Resolve a client for the requested chain; undefined means unavailable. */
+    client(chainId: number): Evm.Client | undefined | Promise<Evm.Client | undefined>;
+    /** Payer address override. @default the resolved client's account */
+    account?: Address | undefined;
+    /** Maximum simultaneous route quote calls. @default 4 */
+    concurrency?: number | undefined;
+    /** Maximum time allowed for one route quote. @default 10000 */
+    timeoutMs?: number | undefined;
+    /** Override ERC-20 balanceOf reads; return atomic units for the requested token. */
+    balance?: ((parameters: Readonly<{
+        client: Evm.Client;
+        account: Address;
+        token: Evm.Token;
+    }>) => bigint | Promise<bigint>) | undefined;
+}>;
+```
 
 #### `EvmFunder.EvmFunder`
 
@@ -1747,6 +2375,10 @@ const from: (route: EvmRoute) => EvmRoute
 #### `EvmRoute.from.ErrorType`
 
 Errors `from` can throw while validating the route.
+
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+```
 
 #### `EvmRoute.ExecuteRequest`
 
@@ -1841,9 +2473,17 @@ const client: <const methods extends Mppx.Methods, const transport extends Trans
 
 Errors `client` can throw while validating options.
 
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+```
+
 #### `MppxFetch.client.Options`
 
 mppx create-time settings the existing client does not expose.
+
+```ts
+type Options<methods extends Mppx.Methods = Mppx.Methods, transport extends Transport.AnyTransport = Transport.Transport> = Readonly<Omit<Mppx.create.Config<methods, transport>, 'fetch' | 'methods' | 'onChallenge' | 'polyfill' | 'transport'> & MppxFetch.AutoSwapOptions>;
+```
 
 #### `MppxFetch.createCredential`
 
@@ -1871,9 +2511,32 @@ const createCredential: <const transport extends Transport.AnyTransport>(mppx: M
 
 Errors `createCredential` can throw before or while signing.
 
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Policy.InvalidPaymentErrorType | Policy.LimitExceededErrorType | Funder.FundingErrorType | Errors.GlobalErrorType;
+```
+
 #### `MppxFetch.createCredential.Options`
 
 Options for `createCredential`.
+
+```ts
+type Options = Readonly<{
+    /** Extension from mppxExtension whose policy and funders gate signing. */
+    extension: MppxExtension;
+    /** Method-specific credential context the host would pass to Mppx. */
+    credentialContext?: unknown;
+    /**
+     * Caller-chosen operation ID. Persist it before calling so funding interrupted by a crash can be
+     * recovered; use one ID per payment.
+     * @default crypto.randomUUID()
+     */
+    operationId?: string | undefined;
+    /** Cancels preparation; checked again just before signing. */
+    signal?: AbortSignal | undefined;
+    /** Account that will sign the credential; see MppxExtension. */
+    payer?: string | undefined;
+}>;
+```
 
 #### `MppxFetch.extension`
 
@@ -1889,9 +2552,20 @@ const extension: (options?: extension.Options) => MppxExtension
 
 Errors `extension` can throw while validating options.
 
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+```
+
 #### `MppxFetch.extension.Options`
 
 Options for `extension`.
+
+```ts
+type Options = Readonly<MachineFetchOptions<unknown> & MppxFetch.AutoSwapOptions & {
+    /** Combines existing method context with context returned by a funder. */
+    compose?: ((current: unknown, prepared: unknown) => unknown) | undefined;
+}>;
+```
 
 #### `MppxFetch.requirement`
 
@@ -1931,7 +2605,7 @@ type AutoSwap = boolean | Readonly<{
      * that limit, so an input is offered only when it covers twice the swap's maximum input. A
      * failed read of an input skips that input; a failed read of the requested token rejects.
      */
-    spendLimit?: StargateRoute.SpendLimit | undefined;
+    spendLimit?: MppxFetch.AutoSwapSpendLimit | undefined;
     /**
      * Reads the payer's balance of a Tempo token, in atomic units. With it, a payer that holds
      * the requested token is not offered a swap, and the payment gets an `available` receipt;
@@ -2070,377 +2744,9 @@ The payment client `client` returns: a `Payment.Client` that pays through Mppx.
 interface PaymentClient extends PaymentClientBase<unknown>
 ```
 
-## `machine-fetch/privy`
+## `machine-fetch/stores`
 
-Same-chain and cross-chain routes that fund through Privy wallet actions (`PrivyRoute`).
-
-### `PrivyRoute`
-
-Routes that fund through Privy wallet actions.
-
-#### `PrivyRoute.crossChain`
-
-Creates a cross-chain route for `CrossChainFunder.create` through Privy wallet actions.
-
-```ts
-const crossChain: (options: PrivyRoute.Options) => CrossChain.Route
-```
-
-#### `PrivyRoute.crossChain.ErrorType`
-
-Errors `crossChain` can throw while validating options.
-
-#### `PrivyRoute.evm`
-
-Creates a same-chain swap route for `EvmFunder.create` through Privy wallet actions.
-
-```ts
-const evm: (options: PrivyRoute.Options) => EvmRoute
-```
-
-#### `PrivyRoute.evm.ErrorType`
-
-Errors `evm` can throw while validating options.
-
-#### `PrivyRoute.Action`
-
-Privy wallet-action fields used for reconciliation and actual-spend reporting.
-
-```ts
-type Action = Readonly<{
-    id: string;
-    type: string;
-    status: 'pending' | 'succeeded' | 'rejected' | 'failed';
-    wallet_id: string;
-    caip2: string;
-    destination_caip2?: string;
-    input_token: string;
-    output_token: string;
-    input_amount: string | null;
-    output_amount: string | null;
-}>;
-```
-
-#### `PrivyRoute.AuthorizationContext`
-
-Privy request authorization material passed directly to the SDK. Like the other request types here, it mirrors the SDK's shape exactly, so optional fields do not accept `undefined`.
-
-```ts
-type AuthorizationContext = Readonly<{
-    authorization_private_keys?: string[];
-    user_jwts?: string[];
-    signatures?: string[];
-    sign_fns?: ((payload: Uint8Array) => Promise<string>)[];
-}>;
-```
-
-#### `PrivyRoute.Client`
-
-Narrow Privy SDK surface consumed by the adapters.
-
-```ts
-type Client = Readonly<{
-    wallets(): Readonly<{
-        swaps(): Readonly<{
-            quote(walletId: string, parameters: PrivyRoute.SwapRequest): Promise<PrivyRoute.QuoteResponse>;
-            execute(walletId: string, parameters: PrivyRoute.SwapRequest): Promise<PrivyRoute.Action>;
-        }>;
-        actions: Readonly<{
-            get(actionId: string, parameters: Readonly<{
-                wallet_id: string;
-            }>): Promise<unknown>;
-        }>;
-    }>;
-}>;
-```
-
-#### `PrivyRoute.Options`
-
-Configuration for Privy-managed swap routes.
-
-```ts
-type Options = Readonly<{
-    client: PrivyRoute.Client;
-    wallet: PrivyRoute.Wallet;
-    /** Privy signer authorization; retained privately and never copied into quotes or receipts. */
-    authorizationContext?: PrivyRoute.AuthorizationContext | undefined;
-    /** Status polling interval for same-chain swaps. @default 1000 */
-    pollIntervalMs?: number | undefined;
-}>;
-```
-
-#### `PrivyRoute.QuoteResponse`
-
-Privy quote fields validated by machine-fetch.
-
-```ts
-type QuoteResponse = Readonly<{
-    caip2: string;
-    destination_caip2?: string;
-    input_token: string;
-    output_token: string;
-    input_amount: string;
-    est_output_amount: string;
-    minimum_output_amount: string;
-    expires_at?: number | undefined;
-}>;
-```
-
-#### `PrivyRoute.SwapRequest`
-
-Exact-output request body shared by Privy quote and execution calls.
-
-```ts
-type SwapRequest = Readonly<{
-    base_amount: string;
-    amount_type: 'exact_output';
-    source: Readonly<{
-        asset_address: string;
-        caip2: string;
-    }>;
-    destination: Readonly<{
-        asset_address: string;
-        caip2: string;
-        destination_address?: string;
-    }>;
-    slippage_bps: number;
-    authorization_context?: PrivyRoute.AuthorizationContext;
-    idempotency_key?: string;
-}>;
-```
-
-#### `PrivyRoute.Wallet`
-
-Privy wallet identity used for signing and wallet actions.
-
-```ts
-type Wallet = Readonly<{
-    id: string;
-    address: Address;
-}>;
-```
-
-#### `PrivyRoute.CrossChainRoute`
-
-The estimated cross-chain route `crossChain` returns: a `CrossChain.Route` through Privy.
-
-```ts
-interface CrossChainRoute extends CrossChainRouteBase<CrossChain.EstimatedQuote>
-```
-
-#### `PrivyRoute.EvmRoute`
-
-The same-chain swap route `evm` returns: an `EvmRoute.EvmRoute` through Privy.
-
-```ts
-interface EvmRoute extends EvmRouteBase
-```
-
-## `machine-fetch/relay`
-
-A cross-chain route through Relay Protocol (`RelayProtocolRoute`).
-
-### `RelayProtocolRoute`
-
-A cross-chain route through Relay Protocol.
-
-#### `RelayProtocolRoute.create`
-
-Creates a bounded cross-chain route that quotes, submits, and tracks Relay Protocol requests.
-
-```ts
-const create: (options: create.Options) => RelayProtocolRoute
-```
-
-#### `RelayProtocolRoute.create.ErrorType`
-
-Errors `create` can throw while validating options.
-
-#### `RelayProtocolRoute.create.Options`
-
-Options for `create`.
-
-#### `RelayProtocolRoute.ApiQuote`
-
-A parsed Relay Protocol quote response. Typed fields are validated, and `details` matches the request; other provider-specific fields are untrusted. The `relayer` and `app` entries of `fees` are validated too, and `quote` declares them as provider fees inside the input.
-
-```ts
-type ApiQuote = Readonly<Record<string, unknown>> & Readonly<{
-    details: Readonly<Record<string, unknown>> & Readonly<{
-        currencyIn: RelayProtocolRoute.CurrencyAmount;
-        currencyOut: RelayProtocolRoute.CurrencyAmount;
-        recipient: string;
-        sender: string;
-    }>;
-    steps: readonly RelayProtocolRoute.Step[];
-}>;
-```
-
-#### `RelayProtocolRoute.CurrencyAmount`
-
-A source or destination amount in a Relay Protocol quote.
-
-```ts
-type CurrencyAmount = Readonly<Record<string, unknown>> & Readonly<{
-    /** Canonical decimal integer string in atomic units. */
-    amount: string;
-    currency: Readonly<Record<string, unknown>> & Readonly<{
-        address: string;
-        chainId: number;
-    }>;
-}>;
-```
-
-#### `RelayProtocolRoute.Item`
-
-One executable or checkable item in a Relay Protocol step.
-
-```ts
-type Item = Readonly<Record<string, unknown>> & Readonly<{
-    check?: (Readonly<Record<string, unknown>> & Readonly<{
-        endpoint?: string | undefined;
-        method?: string | undefined;
-    }>) | undefined;
-    data?: RelayProtocolRoute.Tx | undefined;
-    status?: string | undefined;
-}>;
-```
-
-#### `RelayProtocolRoute.Limits`
-
-Executable spending bounds; `submit` enforces them against the signed wallet actions.
-
-```ts
-type Limits = Pick<CrossChain.BoundedQuote, 'maxAmountIn' | 'fees' | 'expiresAt'>;
-```
-
-#### `RelayProtocolRoute.SpendLimit`
-
-Reads how much of a token the signer of a source account may still spend, in atomic units, or `undefined` when it is unrestricted, such as an access key's remaining spending limit.
-
-```ts
-type SpendLimit = (input: Readonly<{
-    /** Network of the token. */
-    network: string;
-    /** Token the limit applies to. */
-    token: Address;
-    /** Account that holds the token; its signer, such as an access key, carries the limit. */
-    owner: Address;
-}>) => bigint | undefined | Promise<bigint | undefined>;
-```
-
-#### `RelayProtocolRoute.Step`
-
-One Relay Protocol execution step.
-
-```ts
-type Step = Readonly<Record<string, unknown>> & Readonly<{
-    id?: string | undefined;
-    items?: readonly RelayProtocolRoute.Item[] | undefined;
-    kind?: string | undefined;
-    requestId?: string | undefined;
-    depositAddress?: string | undefined;
-}>;
-```
-
-#### `RelayProtocolRoute.Tx`
-
-Transaction fields returned in a Relay Protocol step. Execution must validate them before use.
-
-```ts
-type Tx = Readonly<Record<string, unknown>> & Readonly<{
-    chainId?: number | undefined;
-    data?: string | undefined;
-    from?: string | undefined;
-    /** Provider gas estimate; used only as an upper bound, never as the signed gas limit. */
-    gas?: string | undefined;
-    to?: string | undefined;
-    value?: string | undefined;
-}>;
-```
-
-#### `RelayProtocolRoute.RelayProtocolRoute`
-
-The bounded cross-chain route `create` returns, through Relay Protocol. An interface, so consumers' inferred types name it.
-
-```ts
-interface RelayProtocolRoute extends CrossChain.Route<CrossChain.BoundedQuote>
-```
-
-## `machine-fetch/stargate`
-
-A cross-chain route from Tempo through Stargate's OFT (`StargateRoute`).
-
-### `StargateRoute`
-
-A cross-chain route through Stargate's OFT from Tempo, signed with Viem clients.
-
-#### `StargateRoute.create`
-
-Creates a bounded route that bridges a token from Tempo through Stargate's OFT, delivering the exact output. It sizes the amount sent so the receipt covers the output, wraps the LayerZero fee into LZD, and sends every call in one atomic Tempo transaction, paying fees in the source token. It saves the signed transaction's hash before broadcasting and tracks delivery through LayerZero Scan.
-
-```ts
-const route = StargateRoute.create({
-  ...StargateRoute.tempoUsdce,
-  clients: { [tempo.id]: tempoClient, [base.id]: baseClient },
-  balance: true,
-})
-```
-
-```ts
-const create: (options: create.Options) => StargateRoute
-```
-
-#### `StargateRoute.create.ErrorType`
-
-Errors `create` can throw while validating options.
-
-#### `StargateRoute.create.Options`
-
-Options for `create`.
-
-#### `StargateRoute.tempoUsdce`
-
-Stargate's USDC.e OFT on Tempo mainnet (`0x8c76…4392`), its LZEndpointDollar fee wrapper (`0x0cEb…4cBb`), and native USDC on Base, LayerZero endpoint 30184. Spread it into `create` with `clients`.
-
-```ts
-const tempoUsdce: Preset
-```
-
-#### `StargateRoute.SpendLimit`
-
-Reads how much of a token the signer of a source account may still spend, in atomic units, or `undefined` when it is unrestricted, such as an access key's remaining spending limit.
-
-```ts
-type SpendLimit = (input: Readonly<{
-    /** Network of the token. */
-    network: string;
-    /** Token the limit applies to. */
-    token: Address;
-    /** Account that holds the token; its signer, such as an access key, carries the limit. */
-    owner: Address;
-}>) => bigint | undefined | Promise<bigint | undefined>;
-```
-
-#### `StargateRoute.Preset`
-
-A route preset: every `create` option except `clients`.
-
-```ts
-interface Preset extends Readonly<Omit<StargateRouteOptions, 'clients'>>
-```
-
-#### `StargateRoute.StargateRoute`
-
-The bounded cross-chain route `create` returns, through Stargate's OFT. An interface, so consumers' inferred types name it.
-
-```ts
-interface StargateRoute extends CrossChain.Route<CrossChain.BoundedQuote>
-```
-
-## `machine-fetch/stores/file`
-
-A Node.js operation store with one file per operation (`FileStore`).
+Operation stores that make cross-chain funding durable (`MemoryStore`, `LocalStorageStore`, `FileStore`), and the record format they persist, for custom stores (`OperationStore`). `FileStore` needs Node.js; elsewhere `FileStore.create` throws `Errors.InvalidConfigurationError`.
 
 ### `FileStore`
 
@@ -2458,9 +2764,20 @@ const create: (options: create.Options) => FileStore
 
 Errors `create` can throw.
 
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.OperationStoreErrorType | Errors.GlobalErrorType;
+```
+
 #### `FileStore.create.Options`
 
 Options for `create`.
+
+```ts
+type Options = Readonly<{
+    /** Directory that holds the records; must not be shared with other data. */
+    directory: string;
+}>;
+```
 
 #### `FileStore.FileStore`
 
@@ -2469,10 +2786,6 @@ The operation store `create` returns: a `CrossChain.OperationStore` kept in file
 ```ts
 interface FileStore extends CrossChain.OperationStore
 ```
-
-## `machine-fetch/stores/local-storage`
-
-A browser operation store backed by `localStorage` (`LocalStorageStore`).
 
 ### `LocalStorageStore`
 
@@ -2490,9 +2803,24 @@ const create: (options?: create.Options) => LocalStorageStore
 
 Errors `create` can throw.
 
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.OperationStoreErrorType | Errors.GlobalErrorType;
+```
+
 #### `LocalStorageStore.create.Options`
 
 Options for `create`.
+
+```ts
+type Options = Readonly<{
+    /** Namespace within localStorage. @default machine-fetch:operations */
+    prefix?: string | undefined;
+    /** Storage to write; `key` and `length` enumerate operations for `list`. @default globalThis.localStorage */
+    storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'> | undefined;
+    /** Lock manager for atomic cross-tab claims. @default navigator.locks */
+    locks?: Pick<LockManager, 'request'> | undefined;
+}>;
+```
 
 #### `LocalStorageStore.LocalStorageStore`
 
@@ -2501,10 +2829,6 @@ The operation store `create` returns: a `CrossChain.OperationStore` kept in brow
 ```ts
 interface LocalStorageStore extends CrossChain.OperationStore
 ```
-
-## `machine-fetch/stores/memory`
-
-An in-memory operation store for tests and short-lived processes (`MemoryStore`).
 
 ### `MemoryStore`
 
@@ -2524,6 +2848,92 @@ The operation store `create` returns: a `CrossChain.OperationStore` held in memo
 
 ```ts
 interface MemoryStore extends CrossChain.OperationStore
+```
+
+### `OperationStore`
+
+The record format the built-in operation stores persist, for custom stores to reuse: versioned JSON that round-trips bigints and validates every field on both write and read.
+
+#### `OperationStore.deserialize`
+
+Decodes and validates a record that `serialize` wrote for operation `id`. A corrupt, incompatible, or incomplete record, or one for another ID, throws instead of reading as absent.
+
+```ts
+const deserialize: (serialized: string, id: string) => CrossChain.Operation
+```
+
+#### `OperationStore.deserialize.ErrorType`
+
+Errors `deserialize` can throw.
+
+```ts
+type ErrorType = Errors.OperationStoreErrorType | Errors.GlobalErrorType;
+```
+
+#### `OperationStore.serialize`
+
+Encodes an operation as one versioned JSON string, after validating it exactly as `deserialize` validates a stored record, so an operation that could not be read back is never written. Strings that look like the format's internal tags are escaped.
+
+```ts
+const serialize: (operation: CrossChain.Operation) => string
+```
+
+#### `OperationStore.serialize.ErrorType`
+
+Errors `serialize` can throw.
+
+```ts
+type ErrorType = Errors.OperationStoreErrorType | Errors.GlobalErrorType;
+```
+
+#### `OperationStore.maxMetadataBytes`
+
+Largest operation `metadata`, in bytes of UTF-8 JSON.
+
+```ts
+const maxMetadataBytes: number
+```
+
+#### `OperationStore.OperationStore`
+
+Durable storage for cross-chain operations; the same type as `CrossChain.OperationStore`.
+
+```ts
+type OperationStore = Readonly<{
+    get(id: string): CrossChain.Operation | undefined | Promise<CrossChain.Operation | undefined>;
+    /**
+     * Every claimed operation that was neither released nor pruned, with its reference when attached,
+     * in no particular order, and each record that could not be read under `errors`. Operations are
+     * retained until pruned, so reconcile each one without `completedAt` with `recover`.
+     */
+    list(): CrossChain.OperationList | Promise<CrossChain.OperationList>;
+    /**
+     * Validates the operation like a stored record, then atomically inserts it only when its ID is
+     * absent. Rejects an operation that carries `completedAt`.
+     */
+    claim(operation: CrossChain.Operation): boolean | Promise<boolean>;
+    /** Atomically attach a reference; reject attempts to replace a different reference. */
+    setReference(id: string, reference: string): void | Promise<void>;
+    /**
+     * Remove a claimed operation that was never submitted, so its ID can be retried with a fresh
+     * quote. Must reject when a reference is attached. Without it, such operations stay claimed.
+     */
+    release?: ((id: string) => void | Promise<void>) | undefined;
+    /**
+     * Records that an operation settled, setting `completedAt` to the store's clock once; later
+     * calls keep the first time. The funder calls it only after confirming delivery, which recovery
+     * may do for a submission that saved no reference, so it must accept one without a reference;
+     * `release` and `setReference` must then reject that operation.
+     */
+    complete?: ((id: string) => void | Promise<void>) | undefined;
+    /**
+     * Deletes every operation whose `completedAt` is before `completedBefore` and returns their
+     * IDs. A pruned ID can be claimed again, so never reuse an operation ID after pruning it.
+     */
+    prune?: ((options: Readonly<{
+        completedBefore: Date;
+    }>) => readonly string[] | Promise<readonly string[]>) | undefined;
+}>;
 ```
 
 ## `machine-fetch/x402`
@@ -2553,9 +2963,24 @@ const client: (client: x402Client, options?: client.Options) => Client
 
 Errors `client` can throw while validating options.
 
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+```
+
 #### `X402Fetch.client.Options`
 
 Options for `client`: the transport for paid requests.
+
+```ts
+type Options = Readonly<{
+    /**
+     * Unwrapped transport used for both the initial request and paid retry; an mppx payment wrapper,
+     * such as the polyfill `Mppx.create` installs by default, is rejected.
+     * @default globalThis.fetch
+     */
+    fetch?: typeof globalThis.fetch | undefined;
+}>;
+```
 
 #### `X402Fetch.requirement`
 

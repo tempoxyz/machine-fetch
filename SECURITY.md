@@ -186,7 +186,7 @@ overrides if tests begin compiling those packages. Security scanning remains ena
 
 ## Runtimes
 
-Every entry except `machine-fetch/stores/file` runs in browsers and Cloudflare Workers (workerd).
+Every entry runs in browsers and Cloudflare Workers (workerd).
 `FileStore` needs Node.js filesystem access and throws a configuration error elsewhere instead of
 falling back to another store.
 

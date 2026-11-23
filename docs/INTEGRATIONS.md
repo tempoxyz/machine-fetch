@@ -167,14 +167,14 @@ that already funded a different payment ([recover from a mismatch](#recover-from
 
 ## Privy-managed funding
 
-`machine-fetch/privy` connects Privy server wallets to same-chain EVM funding and resumable
+`PrivyRoute` connects Privy server wallets to same-chain EVM funding and resumable
 cross-chain funding. Create the payment signer with Privy's `createViemAccount`; machine-fetch does
 not handle or copy its authorization material.
 
 ```ts
 import { createViemAccount } from '@privy-io/node/viem'
+import { PrivyRoute } from 'machine-fetch/cross-chain'
 import { EvmFunder } from 'machine-fetch/evm'
-import { PrivyRoute } from 'machine-fetch/privy'
 import { usdc } from 'viem/tokens'
 
 const account = createViemAccount(privy, { walletId: wallet.id, address: wallet.address })
@@ -208,9 +208,8 @@ polled before the destination balance is verified.
 
 ```ts
 import { MachineFetch } from 'machine-fetch'
-import { CrossChainFunder } from 'machine-fetch/cross-chain'
+import { CrossChainFunder, RelayProtocolRoute } from 'machine-fetch/cross-chain'
 import { Evm } from 'machine-fetch/evm'
-import { RelayProtocolRoute } from 'machine-fetch/relay'
 import { X402Fetch } from 'machine-fetch/x402'
 import { createClient, http } from 'viem'
 import { base, tempo } from 'viem/chains'
@@ -244,10 +243,8 @@ To bridge USDC.e through Stargate as well, add its route; the funder executes wh
 less in the source token:
 
 ```ts
-import { CrossChainFunder } from 'machine-fetch/cross-chain'
+import { CrossChainFunder, RelayProtocolRoute, StargateRoute } from 'machine-fetch/cross-chain'
 import { Evm } from 'machine-fetch/evm'
-import { RelayProtocolRoute } from 'machine-fetch/relay'
-import { StargateRoute } from 'machine-fetch/stargate'
 import { base, tempo } from 'viem/chains'
 import { usdc, usdce } from 'viem/tokens'
 
@@ -301,9 +298,8 @@ funds.
 Let an access key spend the root account's tokens on Tempo, and pay on Base with a separate payer:
 
 ```ts
-import { CrossChainFunder } from 'machine-fetch/cross-chain'
+import { CrossChainFunder, RelayProtocolRoute } from 'machine-fetch/cross-chain'
 import { Evm } from 'machine-fetch/evm'
-import { RelayProtocolRoute } from 'machine-fetch/relay'
 import { createClient, http } from 'viem'
 import { base, tempo } from 'viem/chains'
 import { Actions } from 'viem/tempo'
@@ -392,6 +388,10 @@ Any policy or funding rejection stops signing, and a credential that answers a d
 than the one checked is rejected. Do not call `extension.preparePayment` from mppx's
 `onChallengeReceived` or another event listener: mppx ignores listener errors, so a policy rejection
 there would not stop the payment.
+
+`Payment.requirementKey({ requirement })` identifies a payment's terms, not a purchase: two
+separate purchases at the same price share a key. Use a fresh `operationId` for every new payment,
+and the key only to confirm that a retry after a crash is for the same payment as the ID you saved.
 
 ## Cap total spend with a budget
 

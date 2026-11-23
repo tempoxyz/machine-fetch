@@ -1,56 +1,68 @@
 import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { build } from 'esbuild'
 
 /**
  * Bundles every package entry point from source with its peers, as an app bundler would, and fails
  * when one grows past its minified and gzipped budget or an entry other than `machine-fetch/mppx`
- * pulls in Mppx. Budgets leave about 20% headroom; raise one only for a reviewed reason.
- * `--verbose` lists each entry's largest inputs.
+ * pulls in Mppx. Each module of an entry with several is also bundled alone, as a consumer importing
+ * only it, against its own budget, so entries stay tree-shakable: importing `CrossChainFunder` must
+ * not bundle the Relay or Stargate routes. Budgets leave about 20% headroom; raise one only for a
+ * reviewed reason. `--verbose` lists each bundle's largest inputs.
  */
 const budgets = {
   '.': 7_700,
   './mppx': 142_900,
   './x402': 25_700,
-  './evm': 18_900,
-  './cross-chain': 10_000,
-  './relay': 83_200,
-  './stargate': 75_300,
-  './privy': 3_400,
-  './stores/memory': 2_600,
-  './stores/local-storage': 3_000,
-  './stores/file': 4_400,
+  './evm': 19_200,
+  './evm#Evm': 6_700,
+  './evm#EvmFunder': 18_900,
+  './evm#EvmRoute': 1_100,
+  './cross-chain': 95_000,
+  './cross-chain#CrossChain': 100,
+  './cross-chain#CrossChainFunder': 10_000,
+  './cross-chain#PrivyRoute': 3_600,
+  './cross-chain#RelayProtocolRoute': 83_200,
+  './cross-chain#StargateRoute': 75_300,
+  './stores': 6_000,
+  './stores#FileStore': 4_400,
+  './stores#LocalStorageStore': 3_000,
+  './stores#MemoryStore': 2_600,
+  './stores#OperationStore': 2_400,
 }
 const verbose = process.argv.includes('--verbose')
 const { exports } = JSON.parse(readFileSync('package.json', 'utf8'))
 const source = (path) => path.replace(/^\.\/dist\//, 'src/').replace(/\.js$/, '.ts')
 
-let failed = false
-for (const [subpath, target] of Object.entries(exports)) {
-  // The file store needs Node.js; every other entry must also run in browsers and workers.
-  const node = target.node !== undefined
-  const result = await build({
-    entryPoints: [source(target.node ?? target.default)],
+/** Bundles `options` for `platform` as an app would, minified. */
+const bundle = (options, platform) =>
+  build({
+    ...options,
     bundle: true,
     minify: true,
     write: false,
     metafile: true,
     format: 'esm',
-    platform: node ? 'node' : 'browser',
+    platform,
     target: 'es2022',
     logLevel: 'error',
   })
+
+let failed = false
+/** Checks one bundle against its budget, and that only `machine-fetch/mppx` bundles Mppx. */
+function check(name, result) {
   const bytes = gzipSync(result.outputFiles[0].contents).length
-  const budget = budgets[subpath]
+  const budget = budgets[name]
   const mppx = Object.keys(result.metafile.inputs).filter((input) =>
     /node_modules\/(\.pnpm\/[^/]+\/node_modules\/)?mppx\//.test(input),
   )
   const problems = []
   if (budget === undefined) problems.push('has no budget')
   else if (bytes > budget) problems.push(`exceeds its budget of ${budget} bytes`)
-  if (subpath !== './mppx' && mppx.length) problems.push(`bundles mppx (${mppx[0]})`)
+  if (!name.startsWith('./mppx') && mppx.length) problems.push(`bundles mppx (${mppx[0]})`)
   console.log(
-    `machine-fetch${subpath.slice(1)}: ${bytes} bytes gzipped${problems.length ? `, ${problems.join(', ')}` : ''}`,
+    `machine-fetch${name.slice(1)}: ${bytes} bytes gzipped${problems.length ? `, ${problems.join(', ')}` : ''}`,
   )
   if (problems.length) failed = true
   if (verbose) {
@@ -60,5 +72,30 @@ for (const [subpath, target] of Object.entries(exports)) {
       .slice(0, 15)
     for (const [input, { bytesInOutput }] of largest) console.log(`  ${bytesInOutput}\t${input}`)
   }
+  return result
+}
+
+for (const [subpath, target] of Object.entries(exports)) {
+  // Node.js resolves the `node` condition; every entry must also run in browsers and workers.
+  const node = target.node !== undefined
+  const entry = resolve(source(target.node ?? target.default))
+  const platform = node ? 'node' : 'browser'
+  const whole = check(subpath, await bundle({ entryPoints: [entry] }, platform))
+  const [output] = Object.values(whole.metafile.outputs)
+  if (subpath === '.' || output.exports.length < 2) continue
+  for (const name of output.exports.sort())
+    check(
+      `${subpath}#${name}`,
+      await bundle(
+        {
+          stdin: {
+            contents: `import { ${name} } from ${JSON.stringify(entry)}\nexport default ${name}`,
+            resolveDir: process.cwd(),
+            loader: 'js',
+          },
+        },
+        platform,
+      ),
+    )
 }
 if (failed) process.exit(1)
