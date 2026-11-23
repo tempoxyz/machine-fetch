@@ -52,8 +52,16 @@
     },
     "./evm": {
       "types": "./dist/entries/evm.d.ts",
-      "node": "./dist/entries/evm.js",
-      "default": "./dist/entries/evm-portable.js"
+      "default": "./dist/entries/evm.js"
+    },
+    "./cross-chain": {
+      "types": "./dist/entries/cross-chain.d.ts",
+      "default": "./dist/entries/cross-chain.js"
+    },
+    "./stores": {
+      "types": "./dist/entries/stores.d.ts",
+      "node": "./dist/entries/stores.js",
+      "default": "./dist/entries/stores-portable.js"
     }
   },
   "scripts": {

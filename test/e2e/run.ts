@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { Funder, Policy } from 'machine-fetch'
-import { CrossChainFunder, StargateRoute } from 'machine-fetch/evm'
+import { CrossChainFunder, StargateRoute } from 'machine-fetch/cross-chain'
 import { type Address, createWalletClient, http } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { Actions, Addresses, Account as TempoAccount } from 'viem/tempo'

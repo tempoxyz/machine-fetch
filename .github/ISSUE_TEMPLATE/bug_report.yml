@@ -40,6 +40,8 @@ body:
         - machine-fetch/mppx
         - machine-fetch/x402
         - machine-fetch/evm
+        - machine-fetch/cross-chain
+        - machine-fetch/stores
     validations:
       required: false
 

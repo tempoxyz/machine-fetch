@@ -6,8 +6,8 @@ import { build } from 'esbuild'
 /**
  * Bundles every package entry point from source with its peers, as an app bundler would, and fails
  * when one grows past its minified and gzipped budget or an entry other than `machine-fetch/mppx`
- * pulls in Mppx. Each module of `machine-fetch/evm` is also bundled alone, as a consumer importing
- * only it, against its own budget, so the entry stays tree-shakable: importing `MemoryStore` must
+ * pulls in Mppx. Each module of an entry with several is also bundled alone, as a consumer importing
+ * only it, against its own budget, so entries stay tree-shakable: importing `CrossChainFunder` must
  * not bundle the Relay or Stargate routes. Budgets leave about 20% headroom; raise one only for a
  * reviewed reason. `--verbose` lists each bundle's largest inputs.
  */
@@ -15,19 +15,21 @@ const budgets = {
   '.': 7_700,
   './mppx': 142_900,
   './x402': 25_700,
-  './evm': 105_000,
-  './evm#CrossChain': 100,
-  './evm#CrossChainFunder': 10_000,
+  './evm': 19_200,
   './evm#Evm': 6_700,
   './evm#EvmFunder': 18_900,
   './evm#EvmRoute': 1_100,
-  './evm#FileStore': 4_400,
-  './evm#LocalStorageStore': 3_000,
-  './evm#MemoryStore': 2_600,
-  './evm#OperationStore': 2_400,
-  './evm#PrivyRoute': 3_600,
-  './evm#RelayProtocolRoute': 83_200,
-  './evm#StargateRoute': 75_300,
+  './cross-chain': 95_000,
+  './cross-chain#CrossChain': 100,
+  './cross-chain#CrossChainFunder': 10_000,
+  './cross-chain#PrivyRoute': 3_600,
+  './cross-chain#RelayProtocolRoute': 83_200,
+  './cross-chain#StargateRoute': 75_300,
+  './stores': 6_000,
+  './stores#FileStore': 4_400,
+  './stores#LocalStorageStore': 3_000,
+  './stores#MemoryStore': 2_600,
+  './stores#OperationStore': 2_400,
 }
 const verbose = process.argv.includes('--verbose')
 const { exports } = JSON.parse(readFileSync('package.json', 'utf8'))
@@ -79,8 +81,8 @@ for (const [subpath, target] of Object.entries(exports)) {
   const entry = resolve(source(target.node ?? target.default))
   const platform = node ? 'node' : 'browser'
   const whole = check(subpath, await bundle({ entryPoints: [entry] }, platform))
-  if (subpath !== './evm') continue
   const [output] = Object.values(whole.metafile.outputs)
+  if (subpath === '.' || output.exports.length < 2) continue
   for (const name of output.exports.sort())
     check(
       `${subpath}#${name}`,

@@ -5,7 +5,7 @@ import { Miniflare } from 'miniflare'
 /**
  * Loads every entry point a Cloudflare Worker can import in workerd, the Workers runtime, which
  * rejects timers, random values, and I/O in global scope. Each entry is bundled from source with its
- * peers under the `workerd` and `browser` conditions, so `machine-fetch/evm` resolves to its
+ * peers under the `workerd` and `browser` conditions, so `machine-fetch/stores` resolves to its
  * portable build, whose `FileStore` is a stand-in that throws when called. Runs offline.
  */
 const { exports } = JSON.parse(readFileSync('package.json', 'utf8'))
@@ -52,7 +52,7 @@ for (const [subpath, target] of Object.entries(exports)) {
     const { modules, fileStore } = await response.json()
     const problems = []
     if (!Object.keys(modules).length) problems.push('exports nothing')
-    if (subpath === './evm' && fileStore !== 'Errors.InvalidConfigurationError')
+    if (subpath === './stores' && fileStore !== 'Errors.InvalidConfigurationError')
       problems.push(`FileStore.create threw ${fileStore}`)
     console.log(
       `${name}: ${problems.length ? problems.join(', ') : `loads (${Object.keys(modules).join(', ')})`}`,

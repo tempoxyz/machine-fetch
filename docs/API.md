@@ -7,8 +7,10 @@ Behavior is specified in [SPEC.md](../SPEC.md); guides are in [INTEGRATIONS.md](
 | Entry point | Modules |
 | --- | --- |
 | [`machine-fetch`](#machine-fetch) | [`Budget`](#budget), [`Errors`](#errors), [`Funder`](#funder), [`MachineFetch`](#machinefetch), [`Payment`](#payment), [`Policy`](#policy) |
-| [`machine-fetch/evm`](#machine-fetchevm) | [`CrossChain`](#crosschain), [`CrossChainFunder`](#crosschainfunder), [`Evm`](#evm), [`EvmFunder`](#evmfunder), [`EvmRoute`](#evmroute), [`FileStore`](#filestore), [`LocalStorageStore`](#localstoragestore), [`MemoryStore`](#memorystore), [`OperationStore`](#operationstore), [`PrivyRoute`](#privyroute), [`RelayProtocolRoute`](#relayprotocolroute), [`StargateRoute`](#stargateroute) |
+| [`machine-fetch/cross-chain`](#machine-fetchcross-chain) | [`CrossChain`](#crosschain), [`CrossChainFunder`](#crosschainfunder), [`PrivyRoute`](#privyroute), [`RelayProtocolRoute`](#relayprotocolroute), [`StargateRoute`](#stargateroute) |
+| [`machine-fetch/evm`](#machine-fetchevm) | [`Evm`](#evm), [`EvmFunder`](#evmfunder), [`EvmRoute`](#evmroute) |
 | [`machine-fetch/mppx`](#machine-fetchmppx) | [`MppxFetch`](#mppxfetch) |
+| [`machine-fetch/stores`](#machine-fetchstores) | [`FileStore`](#filestore), [`LocalStorageStore`](#localstoragestore), [`MemoryStore`](#memorystore), [`OperationStore`](#operationstore) |
 | [`machine-fetch/x402`](#machine-fetchx402) | [`X402Fetch`](#x402fetch) |
 
 ## `machine-fetch`
@@ -1210,9 +1212,9 @@ type Policy = Policy.Funding & Readonly<{
 }>;
 ```
 
-## `machine-fetch/evm`
+## `machine-fetch/cross-chain`
 
-Funding on EVM chains: limits and accounts from Viem tokens (`Evm`), same-chain swaps (`EvmFunder`, `EvmRoute`), cross-chain funding (`CrossChainFunder`, `CrossChain`) through Relay Protocol, Stargate, or Privy (`RelayProtocolRoute`, `StargateRoute`, `PrivyRoute`), and the operation stores that make it durable (`OperationStore`, `MemoryStore`, `LocalStorageStore`, `FileStore`). `FileStore` needs Node.js; elsewhere `FileStore.create` throws `Errors.InvalidConfigurationError`.
+Acquire the payment token on another chain through a route, with durable operations (`CrossChainFunder`, `CrossChain`), and the provider routes: Relay Protocol, Stargate, and Privy (`RelayProtocolRoute`, `StargateRoute`, `PrivyRoute`).
 
 ### `CrossChain`
 
@@ -1632,484 +1634,6 @@ type EnsureBalanceOptions = Readonly<{
 type OperationMismatchErrorType = CrossChainFunder.OperationMismatchError & {
     name: 'CrossChainFunder.OperationMismatchError';
 };
-```
-
-### `Evm`
-
-EVM types shared by funders and routes, and helpers that build limits, trusted token metadata, and accounts from Viem tokens.
-
-#### `Evm.amount`
-
-A per-asset limit for `maxPayment` or `maxFundingSpend`, from a Viem token, a chain, and a decimal amount in the token's units.
-
-```ts
-import { base } from 'viem/chains'
-import { usdc } from 'viem/tokens'
-
-Evm.amount({ token: usdc, chainId: base.id, value: '0.10' })
-// { network: 'eip155:8453', asset: '0x8335…2913', amount: 100000n }
-```
-
-```ts
-const amount: (options: amount.Options) => Policy.AssetAmount
-```
-
-#### `Evm.amount.ErrorType`
-
-Errors `amount` can throw.
-
-```ts
-type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
-```
-
-#### `Evm.amount.Options`
-
-Options for `amount`.
-
-```ts
-type Options = Readonly<{
-        /** Viem token, such as `usdc` from `viem/tokens`. */
-        token: ViemToken;
-        /** Chain the token is paid on; the token must have an address there. */
-        chainId: number;
-        /** Decimal amount in the token's units, such as `'0.10'`. Atomic bigints are rejected. */
-        value: string;
-    }>;
-```
-
-#### `Evm.token`
-
-Trusted metadata for a Viem token on one chain, as the `tokens` option of `MachineFetch.create` and `Payment.plan` takes it: a payment in the token's address there counts as its `currency` with its `decimals`.
-
-```ts
-import { base } from 'viem/chains'
-import { usdc } from 'viem/tokens'
-
-Evm.token({ token: usdc, chainId: base.id })
-// { network: 'eip155:8453', asset: '0x8335…2913', currency: 'USD', decimals: 6 }
-```
-
-```ts
-const token: (options: token.Options) => Payment.Token
-```
-
-#### `Evm.token.ErrorType`
-
-Errors `token` can throw.
-
-```ts
-type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
-```
-
-#### `Evm.token.Options`
-
-Options for `token`.
-
-```ts
-type Options = Readonly<{
-        /** Viem token with a reference currency, such as `usdc` from `viem/tokens`. */
-        token: ViemToken;
-        /** Chain the token is paid on; the token must have an address there. */
-        chainId: number;
-    }>;
-```
-
-#### `Evm.tokenAccount`
-
-The account that holds a Viem token on one chain for `owner`, as `CrossChainFunder.create` takes for `from` and `to`.
-
-```ts
-Evm.tokenAccount({ token: usdc, chainId: base.id, owner: account.address })
-```
-
-```ts
-const tokenAccount: (options: tokenAccount.Options) => Evm.TokenAccount
-```
-
-#### `Evm.tokenAccount.ErrorType`
-
-Errors `tokenAccount` can throw.
-
-```ts
-type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
-```
-
-#### `Evm.tokenAccount.Options`
-
-Options for `tokenAccount`.
-
-```ts
-type Options = Readonly<{
-        /** Viem token with a reference currency, such as `usdc` from `viem/tokens`. */
-        token: ViemToken;
-        /** Chain the account holds the token on. */
-        chainId: number;
-        /** Address that holds the token and signs or receives funding. */
-        owner: Address;
-    }>;
-```
-
-#### `Evm.Client`
-
-Viem client shape accepted by EVM funders and routes.
-
-```ts
-type Client = Client<Transport, Chain | undefined, Account | undefined>;
-```
-
-#### `Evm.Token`
-
-Chain-specific token metadata resolved from a Viem token definition.
-
-```ts
-type Token = Readonly<{
-    address: Address;
-    decimals: number;
-    currency?: string | undefined;
-    name?: string | undefined;
-    symbol?: string | undefined;
-}>;
-```
-
-#### `Evm.TokenAccount`
-
-One EVM token held by one owner: the source or destination of cross-chain funding.
-
-```ts
-type TokenAccount = Readonly<{
-    /** Address that holds the token and signs or receives funding. */
-    owner: Address;
-    /** Token contract address. */
-    asset: Address;
-    chainId: number;
-    currency: string;
-    decimals: number;
-    network: `eip155:${number}`;
-}>;
-```
-
-### `EvmFunder`
-
-Swaps ERC-20 tokens into the payment token through caller-trusted routes before paying.
-
-#### `EvmFunder.create`
-
-Creates a funder that acquires the payment token on the same EVM chain through `routes`.
-
-```ts
-const create: (options: create.Options) => EvmFunder
-```
-
-#### `EvmFunder.create.ErrorType`
-
-Errors `create` can throw while validating options.
-
-```ts
-type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
-```
-
-#### `EvmFunder.create.Options`
-
-Options for `create`.
-
-```ts
-type Options = Readonly<{
-    /** Trusted metadata for payment assets the server may request. */
-    outputs: readonly Token[];
-    /** Trusted funding assets the account may spend. */
-    inputs: readonly Token[];
-    /** Caller-trusted exact-output integrations; never populate from server metadata. */
-    routes: readonly EvmRoute[];
-    /** Resolve a client for the requested chain; undefined means unavailable. */
-    client(chainId: number): Evm.Client | undefined | Promise<Evm.Client | undefined>;
-    /** Payer address override. @default the resolved client's account */
-    account?: Address | undefined;
-    /** Maximum simultaneous route quote calls. @default 4 */
-    concurrency?: number | undefined;
-    /** Maximum time allowed for one route quote. @default 10000 */
-    timeoutMs?: number | undefined;
-    /** Override ERC-20 balanceOf reads; return atomic units for the requested token. */
-    balance?: ((parameters: Readonly<{
-        client: Evm.Client;
-        account: Address;
-        token: Evm.Token;
-    }>) => bigint | Promise<bigint>) | undefined;
-}>;
-```
-
-#### `EvmFunder.EvmFunder`
-
-The funder `create` returns: a `Funder.Funder` that swaps on one EVM chain.
-
-```ts
-interface EvmFunder extends Funder.Funder
-```
-
-### `EvmRoute`
-
-The swap integration an `EvmFunder` quotes and executes.
-
-#### `EvmRoute.from`
-
-Validates a route and returns a frozen copy, so later mutation cannot change trusted behavior.
-
-```ts
-const from: (route: EvmRoute) => EvmRoute
-```
-
-#### `EvmRoute.from.ErrorType`
-
-Errors `from` can throw while validating the route.
-
-```ts
-type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
-```
-
-#### `EvmRoute.ExecuteRequest`
-
-Request to execute a previously returned quote.
-
-```ts
-type ExecuteRequest = EvmRoute.QuoteRequest & Readonly<{
-    quote: EvmRoute.Quote;
-    /** Maximum atomic input including slippage; bounded execution must enforce it. */
-    maxAmountIn: bigint;
-}>;
-```
-
-#### `EvmRoute.Quote`
-
-A trusted exact-output route quote.
-
-```ts
-type Quote = Readonly<{
-    /** Quoted input in atomic units of tokenIn. */
-    amountIn: bigint;
-    /** Unix time in milliseconds after which the quote is invalid. */
-    expiresAt?: number | undefined;
-    /** Opaque route-owned quote data; execution must independently validate it. */
-    data?: unknown;
-}>;
-```
-
-#### `EvmRoute.QuoteRequest`
-
-Request to quote an exact target amount.
-
-```ts
-type QuoteRequest = Readonly<{
-    /** Payer whose funds the route may spend. */
-    account: Address;
-    /** Operation ID of the paid request being funded; a stable idempotency key for one acquisition. */
-    operationId: string;
-    /** Exact shortfall to acquire in atomic units of tokenOut. */
-    amountOut: bigint;
-    chainId: number;
-    client: Evm.Client;
-    /** Unix time in milliseconds by which execution must finish; execution must enforce it. */
-    deadlineAt: number;
-    /** Maximum execution slippage from local policy, in basis points. */
-    maxSlippageBps: number;
-    signal: AbortSignal;
-    tokenIn: Evm.Token;
-    tokenOut: Evm.Token;
-}>;
-```
-
-#### `EvmRoute.EvmRoute`
-
-Trusted swap or acquisition integration configured entirely by the caller.
-
-```ts
-interface EvmRoute
-```
-
-### `FileStore`
-
-A Node operation store that keeps one file per operation on a local macOS or Linux filesystem.
-
-#### `FileStore.create`
-
-Creates an operation store in `options.directory`, which must not be shared with other data.
-
-```ts
-const create: (options: create.Options) => FileStore
-```
-
-#### `FileStore.create.ErrorType`
-
-Errors `create` can throw.
-
-```ts
-type ErrorType = Errors.InvalidConfigurationErrorType | Errors.OperationStoreErrorType | Errors.GlobalErrorType;
-```
-
-#### `FileStore.create.Options`
-
-Options for `create`.
-
-```ts
-type Options = Readonly<{
-    /** Directory that holds the records; must not be shared with other data. */
-    directory: string;
-}>;
-```
-
-#### `FileStore.FileStore`
-
-The operation store `create` returns: a `CrossChain.OperationStore` kept in files. An interface, so consumers' inferred types name it.
-
-```ts
-interface FileStore extends CrossChain.OperationStore
-```
-
-### `LocalStorageStore`
-
-A browser operation store backed by `localStorage`, with Web Locks coordinating tabs.
-
-#### `LocalStorageStore.create`
-
-Creates an operation store in browser storage. Site-data clearing erases its records.
-
-```ts
-const create: (options?: create.Options) => LocalStorageStore
-```
-
-#### `LocalStorageStore.create.ErrorType`
-
-Errors `create` can throw.
-
-```ts
-type ErrorType = Errors.InvalidConfigurationErrorType | Errors.OperationStoreErrorType | Errors.GlobalErrorType;
-```
-
-#### `LocalStorageStore.create.Options`
-
-Options for `create`.
-
-```ts
-type Options = Readonly<{
-    /** Namespace within localStorage. @default machine-fetch:operations */
-    prefix?: string | undefined;
-    /** Storage to write; `key` and `length` enumerate operations for `list`. @default globalThis.localStorage */
-    storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'> | undefined;
-    /** Lock manager for atomic cross-tab claims. @default navigator.locks */
-    locks?: Pick<LockManager, 'request'> | undefined;
-}>;
-```
-
-#### `LocalStorageStore.LocalStorageStore`
-
-The operation store `create` returns: a `CrossChain.OperationStore` kept in browser storage. An interface, so consumers' inferred types name it.
-
-```ts
-interface LocalStorageStore extends CrossChain.OperationStore
-```
-
-### `MemoryStore`
-
-An in-memory operation store for tests and short-lived processes; records do not survive a restart.
-
-#### `MemoryStore.create`
-
-Creates an empty in-memory operation store.
-
-```ts
-const create: () => MemoryStore
-```
-
-#### `MemoryStore.MemoryStore`
-
-The operation store `create` returns: a `CrossChain.OperationStore` held in memory. An interface, so consumers' inferred types name it.
-
-```ts
-interface MemoryStore extends CrossChain.OperationStore
-```
-
-### `OperationStore`
-
-The record format the built-in operation stores persist, for custom stores to reuse: versioned JSON that round-trips bigints and validates every field on both write and read.
-
-#### `OperationStore.deserialize`
-
-Decodes and validates a record that `serialize` wrote for operation `id`. A corrupt, incompatible, or incomplete record, or one for another ID, throws instead of reading as absent.
-
-```ts
-const deserialize: (serialized: string, id: string) => CrossChain.Operation
-```
-
-#### `OperationStore.deserialize.ErrorType`
-
-Errors `deserialize` can throw.
-
-```ts
-type ErrorType = Errors.OperationStoreErrorType | Errors.GlobalErrorType;
-```
-
-#### `OperationStore.serialize`
-
-Encodes an operation as one versioned JSON string, after validating it exactly as `deserialize` validates a stored record, so an operation that could not be read back is never written. Strings that look like the format's internal tags are escaped.
-
-```ts
-const serialize: (operation: CrossChain.Operation) => string
-```
-
-#### `OperationStore.serialize.ErrorType`
-
-Errors `serialize` can throw.
-
-```ts
-type ErrorType = Errors.OperationStoreErrorType | Errors.GlobalErrorType;
-```
-
-#### `OperationStore.maxMetadataBytes`
-
-Largest operation `metadata`, in bytes of UTF-8 JSON.
-
-```ts
-const maxMetadataBytes: number
-```
-
-#### `OperationStore.OperationStore`
-
-Durable storage for cross-chain operations; the same type as `CrossChain.OperationStore`.
-
-```ts
-type OperationStore = Readonly<{
-    get(id: string): CrossChain.Operation | undefined | Promise<CrossChain.Operation | undefined>;
-    /**
-     * Every claimed operation that was neither released nor pruned, with its reference when attached,
-     * in no particular order, and each record that could not be read under `errors`. Operations are
-     * retained until pruned, so reconcile each one without `completedAt` with `recover`.
-     */
-    list(): CrossChain.OperationList | Promise<CrossChain.OperationList>;
-    /**
-     * Validates the operation like a stored record, then atomically inserts it only when its ID is
-     * absent. Rejects an operation that carries `completedAt`.
-     */
-    claim(operation: CrossChain.Operation): boolean | Promise<boolean>;
-    /** Atomically attach a reference; reject attempts to replace a different reference. */
-    setReference(id: string, reference: string): void | Promise<void>;
-    /**
-     * Remove a claimed operation that was never submitted, so its ID can be retried with a fresh
-     * quote. Must reject when a reference is attached. Without it, such operations stay claimed.
-     */
-    release?: ((id: string) => void | Promise<void>) | undefined;
-    /**
-     * Records that an operation settled, setting `completedAt` to the store's clock once; later
-     * calls keep the first time. The funder calls it only after confirming delivery, which recovery
-     * may do for a submission that saved no reference, so it must accept one without a reference;
-     * `release` and `setReference` must then reject that operation.
-     */
-    complete?: ((id: string) => void | Promise<void>) | undefined;
-    /**
-     * Deletes every operation whose `completedAt` is before `completedBefore` and returns their
-     * IDs. A pruned ID can be claimed again, so never reuse an operation ID after pruning it.
-     */
-    prune?: ((options: Readonly<{
-        completedBefore: Date;
-    }>) => readonly string[] | Promise<readonly string[]>) | undefined;
-}>;
 ```
 
 ### `PrivyRoute`
@@ -2621,6 +2145,300 @@ The bounded cross-chain route `create` returns, through Stargate's OFT. An inter
 interface StargateRoute extends CrossChain.Route<CrossChain.BoundedQuote>
 ```
 
+## `machine-fetch/evm`
+
+EVM limits and accounts from Viem tokens (`Evm`), and same-chain swaps before payment (`EvmFunder`, `EvmRoute`).
+
+### `Evm`
+
+EVM types shared by funders and routes, and helpers that build limits, trusted token metadata, and accounts from Viem tokens.
+
+#### `Evm.amount`
+
+A per-asset limit for `maxPayment` or `maxFundingSpend`, from a Viem token, a chain, and a decimal amount in the token's units.
+
+```ts
+import { base } from 'viem/chains'
+import { usdc } from 'viem/tokens'
+
+Evm.amount({ token: usdc, chainId: base.id, value: '0.10' })
+// { network: 'eip155:8453', asset: '0x8335…2913', amount: 100000n }
+```
+
+```ts
+const amount: (options: amount.Options) => Policy.AssetAmount
+```
+
+#### `Evm.amount.ErrorType`
+
+Errors `amount` can throw.
+
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+```
+
+#### `Evm.amount.Options`
+
+Options for `amount`.
+
+```ts
+type Options = Readonly<{
+        /** Viem token, such as `usdc` from `viem/tokens`. */
+        token: ViemToken;
+        /** Chain the token is paid on; the token must have an address there. */
+        chainId: number;
+        /** Decimal amount in the token's units, such as `'0.10'`. Atomic bigints are rejected. */
+        value: string;
+    }>;
+```
+
+#### `Evm.token`
+
+Trusted metadata for a Viem token on one chain, as the `tokens` option of `MachineFetch.create` and `Payment.plan` takes it: a payment in the token's address there counts as its `currency` with its `decimals`.
+
+```ts
+import { base } from 'viem/chains'
+import { usdc } from 'viem/tokens'
+
+Evm.token({ token: usdc, chainId: base.id })
+// { network: 'eip155:8453', asset: '0x8335…2913', currency: 'USD', decimals: 6 }
+```
+
+```ts
+const token: (options: token.Options) => Payment.Token
+```
+
+#### `Evm.token.ErrorType`
+
+Errors `token` can throw.
+
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+```
+
+#### `Evm.token.Options`
+
+Options for `token`.
+
+```ts
+type Options = Readonly<{
+        /** Viem token with a reference currency, such as `usdc` from `viem/tokens`. */
+        token: ViemToken;
+        /** Chain the token is paid on; the token must have an address there. */
+        chainId: number;
+    }>;
+```
+
+#### `Evm.tokenAccount`
+
+The account that holds a Viem token on one chain for `owner`, as `CrossChainFunder.create` takes for `from` and `to`.
+
+```ts
+Evm.tokenAccount({ token: usdc, chainId: base.id, owner: account.address })
+```
+
+```ts
+const tokenAccount: (options: tokenAccount.Options) => Evm.TokenAccount
+```
+
+#### `Evm.tokenAccount.ErrorType`
+
+Errors `tokenAccount` can throw.
+
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+```
+
+#### `Evm.tokenAccount.Options`
+
+Options for `tokenAccount`.
+
+```ts
+type Options = Readonly<{
+        /** Viem token with a reference currency, such as `usdc` from `viem/tokens`. */
+        token: ViemToken;
+        /** Chain the account holds the token on. */
+        chainId: number;
+        /** Address that holds the token and signs or receives funding. */
+        owner: Address;
+    }>;
+```
+
+#### `Evm.Client`
+
+Viem client shape accepted by EVM funders and routes.
+
+```ts
+type Client = Client<Transport, Chain | undefined, Account | undefined>;
+```
+
+#### `Evm.Token`
+
+Chain-specific token metadata resolved from a Viem token definition.
+
+```ts
+type Token = Readonly<{
+    address: Address;
+    decimals: number;
+    currency?: string | undefined;
+    name?: string | undefined;
+    symbol?: string | undefined;
+}>;
+```
+
+#### `Evm.TokenAccount`
+
+One EVM token held by one owner: the source or destination of cross-chain funding.
+
+```ts
+type TokenAccount = Readonly<{
+    /** Address that holds the token and signs or receives funding. */
+    owner: Address;
+    /** Token contract address. */
+    asset: Address;
+    chainId: number;
+    currency: string;
+    decimals: number;
+    network: `eip155:${number}`;
+}>;
+```
+
+### `EvmFunder`
+
+Swaps ERC-20 tokens into the payment token through caller-trusted routes before paying.
+
+#### `EvmFunder.create`
+
+Creates a funder that acquires the payment token on the same EVM chain through `routes`.
+
+```ts
+const create: (options: create.Options) => EvmFunder
+```
+
+#### `EvmFunder.create.ErrorType`
+
+Errors `create` can throw while validating options.
+
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+```
+
+#### `EvmFunder.create.Options`
+
+Options for `create`.
+
+```ts
+type Options = Readonly<{
+    /** Trusted metadata for payment assets the server may request. */
+    outputs: readonly Token[];
+    /** Trusted funding assets the account may spend. */
+    inputs: readonly Token[];
+    /** Caller-trusted exact-output integrations; never populate from server metadata. */
+    routes: readonly EvmRoute[];
+    /** Resolve a client for the requested chain; undefined means unavailable. */
+    client(chainId: number): Evm.Client | undefined | Promise<Evm.Client | undefined>;
+    /** Payer address override. @default the resolved client's account */
+    account?: Address | undefined;
+    /** Maximum simultaneous route quote calls. @default 4 */
+    concurrency?: number | undefined;
+    /** Maximum time allowed for one route quote. @default 10000 */
+    timeoutMs?: number | undefined;
+    /** Override ERC-20 balanceOf reads; return atomic units for the requested token. */
+    balance?: ((parameters: Readonly<{
+        client: Evm.Client;
+        account: Address;
+        token: Evm.Token;
+    }>) => bigint | Promise<bigint>) | undefined;
+}>;
+```
+
+#### `EvmFunder.EvmFunder`
+
+The funder `create` returns: a `Funder.Funder` that swaps on one EVM chain.
+
+```ts
+interface EvmFunder extends Funder.Funder
+```
+
+### `EvmRoute`
+
+The swap integration an `EvmFunder` quotes and executes.
+
+#### `EvmRoute.from`
+
+Validates a route and returns a frozen copy, so later mutation cannot change trusted behavior.
+
+```ts
+const from: (route: EvmRoute) => EvmRoute
+```
+
+#### `EvmRoute.from.ErrorType`
+
+Errors `from` can throw while validating the route.
+
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+```
+
+#### `EvmRoute.ExecuteRequest`
+
+Request to execute a previously returned quote.
+
+```ts
+type ExecuteRequest = EvmRoute.QuoteRequest & Readonly<{
+    quote: EvmRoute.Quote;
+    /** Maximum atomic input including slippage; bounded execution must enforce it. */
+    maxAmountIn: bigint;
+}>;
+```
+
+#### `EvmRoute.Quote`
+
+A trusted exact-output route quote.
+
+```ts
+type Quote = Readonly<{
+    /** Quoted input in atomic units of tokenIn. */
+    amountIn: bigint;
+    /** Unix time in milliseconds after which the quote is invalid. */
+    expiresAt?: number | undefined;
+    /** Opaque route-owned quote data; execution must independently validate it. */
+    data?: unknown;
+}>;
+```
+
+#### `EvmRoute.QuoteRequest`
+
+Request to quote an exact target amount.
+
+```ts
+type QuoteRequest = Readonly<{
+    /** Payer whose funds the route may spend. */
+    account: Address;
+    /** Operation ID of the paid request being funded; a stable idempotency key for one acquisition. */
+    operationId: string;
+    /** Exact shortfall to acquire in atomic units of tokenOut. */
+    amountOut: bigint;
+    chainId: number;
+    client: Evm.Client;
+    /** Unix time in milliseconds by which execution must finish; execution must enforce it. */
+    deadlineAt: number;
+    /** Maximum execution slippage from local policy, in basis points. */
+    maxSlippageBps: number;
+    signal: AbortSignal;
+    tokenIn: Evm.Token;
+    tokenOut: Evm.Token;
+}>;
+```
+
+#### `EvmRoute.EvmRoute`
+
+Trusted swap or acquisition integration configured entirely by the caller.
+
+```ts
+interface EvmRoute
+```
+
 ## `machine-fetch/mppx`
 
 Adapts mppx clients, which pay MPP and x402 challenges, for `MachineFetch.create` (`MppxFetch`). Requires the optional `mppx` peer dependency.
@@ -2924,6 +2742,198 @@ The payment client `client` returns: a `Payment.Client` that pays through Mppx.
 
 ```ts
 interface PaymentClient extends PaymentClientBase<unknown>
+```
+
+## `machine-fetch/stores`
+
+Operation stores that make cross-chain funding durable (`MemoryStore`, `LocalStorageStore`, `FileStore`), and the record format they persist, for custom stores (`OperationStore`). `FileStore` needs Node.js; elsewhere `FileStore.create` throws `Errors.InvalidConfigurationError`.
+
+### `FileStore`
+
+A Node operation store that keeps one file per operation on a local macOS or Linux filesystem.
+
+#### `FileStore.create`
+
+Creates an operation store in `options.directory`, which must not be shared with other data.
+
+```ts
+const create: (options: create.Options) => FileStore
+```
+
+#### `FileStore.create.ErrorType`
+
+Errors `create` can throw.
+
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.OperationStoreErrorType | Errors.GlobalErrorType;
+```
+
+#### `FileStore.create.Options`
+
+Options for `create`.
+
+```ts
+type Options = Readonly<{
+    /** Directory that holds the records; must not be shared with other data. */
+    directory: string;
+}>;
+```
+
+#### `FileStore.FileStore`
+
+The operation store `create` returns: a `CrossChain.OperationStore` kept in files. An interface, so consumers' inferred types name it.
+
+```ts
+interface FileStore extends CrossChain.OperationStore
+```
+
+### `LocalStorageStore`
+
+A browser operation store backed by `localStorage`, with Web Locks coordinating tabs.
+
+#### `LocalStorageStore.create`
+
+Creates an operation store in browser storage. Site-data clearing erases its records.
+
+```ts
+const create: (options?: create.Options) => LocalStorageStore
+```
+
+#### `LocalStorageStore.create.ErrorType`
+
+Errors `create` can throw.
+
+```ts
+type ErrorType = Errors.InvalidConfigurationErrorType | Errors.OperationStoreErrorType | Errors.GlobalErrorType;
+```
+
+#### `LocalStorageStore.create.Options`
+
+Options for `create`.
+
+```ts
+type Options = Readonly<{
+    /** Namespace within localStorage. @default machine-fetch:operations */
+    prefix?: string | undefined;
+    /** Storage to write; `key` and `length` enumerate operations for `list`. @default globalThis.localStorage */
+    storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'> | undefined;
+    /** Lock manager for atomic cross-tab claims. @default navigator.locks */
+    locks?: Pick<LockManager, 'request'> | undefined;
+}>;
+```
+
+#### `LocalStorageStore.LocalStorageStore`
+
+The operation store `create` returns: a `CrossChain.OperationStore` kept in browser storage. An interface, so consumers' inferred types name it.
+
+```ts
+interface LocalStorageStore extends CrossChain.OperationStore
+```
+
+### `MemoryStore`
+
+An in-memory operation store for tests and short-lived processes; records do not survive a restart.
+
+#### `MemoryStore.create`
+
+Creates an empty in-memory operation store.
+
+```ts
+const create: () => MemoryStore
+```
+
+#### `MemoryStore.MemoryStore`
+
+The operation store `create` returns: a `CrossChain.OperationStore` held in memory. An interface, so consumers' inferred types name it.
+
+```ts
+interface MemoryStore extends CrossChain.OperationStore
+```
+
+### `OperationStore`
+
+The record format the built-in operation stores persist, for custom stores to reuse: versioned JSON that round-trips bigints and validates every field on both write and read.
+
+#### `OperationStore.deserialize`
+
+Decodes and validates a record that `serialize` wrote for operation `id`. A corrupt, incompatible, or incomplete record, or one for another ID, throws instead of reading as absent.
+
+```ts
+const deserialize: (serialized: string, id: string) => CrossChain.Operation
+```
+
+#### `OperationStore.deserialize.ErrorType`
+
+Errors `deserialize` can throw.
+
+```ts
+type ErrorType = Errors.OperationStoreErrorType | Errors.GlobalErrorType;
+```
+
+#### `OperationStore.serialize`
+
+Encodes an operation as one versioned JSON string, after validating it exactly as `deserialize` validates a stored record, so an operation that could not be read back is never written. Strings that look like the format's internal tags are escaped.
+
+```ts
+const serialize: (operation: CrossChain.Operation) => string
+```
+
+#### `OperationStore.serialize.ErrorType`
+
+Errors `serialize` can throw.
+
+```ts
+type ErrorType = Errors.OperationStoreErrorType | Errors.GlobalErrorType;
+```
+
+#### `OperationStore.maxMetadataBytes`
+
+Largest operation `metadata`, in bytes of UTF-8 JSON.
+
+```ts
+const maxMetadataBytes: number
+```
+
+#### `OperationStore.OperationStore`
+
+Durable storage for cross-chain operations; the same type as `CrossChain.OperationStore`.
+
+```ts
+type OperationStore = Readonly<{
+    get(id: string): CrossChain.Operation | undefined | Promise<CrossChain.Operation | undefined>;
+    /**
+     * Every claimed operation that was neither released nor pruned, with its reference when attached,
+     * in no particular order, and each record that could not be read under `errors`. Operations are
+     * retained until pruned, so reconcile each one without `completedAt` with `recover`.
+     */
+    list(): CrossChain.OperationList | Promise<CrossChain.OperationList>;
+    /**
+     * Validates the operation like a stored record, then atomically inserts it only when its ID is
+     * absent. Rejects an operation that carries `completedAt`.
+     */
+    claim(operation: CrossChain.Operation): boolean | Promise<boolean>;
+    /** Atomically attach a reference; reject attempts to replace a different reference. */
+    setReference(id: string, reference: string): void | Promise<void>;
+    /**
+     * Remove a claimed operation that was never submitted, so its ID can be retried with a fresh
+     * quote. Must reject when a reference is attached. Without it, such operations stay claimed.
+     */
+    release?: ((id: string) => void | Promise<void>) | undefined;
+    /**
+     * Records that an operation settled, setting `completedAt` to the store's clock once; later
+     * calls keep the first time. The funder calls it only after confirming delivery, which recovery
+     * may do for a submission that saved no reference, so it must accept one without a reference;
+     * `release` and `setReference` must then reject that operation.
+     */
+    complete?: ((id: string) => void | Promise<void>) | undefined;
+    /**
+     * Deletes every operation whose `completedAt` is before `completedBefore` and returns their
+     * IDs. A pruned ID can be claimed again, so never reuse an operation ID after pruning it.
+     */
+    prune?: ((options: Readonly<{
+        completedBefore: Date;
+    }>) => readonly string[] | Promise<readonly string[]>) | undefined;
+}>;
 ```
 
 ## `machine-fetch/x402`

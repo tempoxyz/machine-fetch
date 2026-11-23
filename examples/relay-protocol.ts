@@ -1,4 +1,5 @@
-import { CrossChainFunder, Evm, RelayProtocolRoute } from 'machine-fetch/evm'
+import { CrossChainFunder, RelayProtocolRoute } from 'machine-fetch/cross-chain'
+import { Evm } from 'machine-fetch/evm'
 import { type Address, getAddress } from 'viem'
 import { base, tempo } from 'viem/chains'
 import { ousd, usdc } from 'viem/tokens'

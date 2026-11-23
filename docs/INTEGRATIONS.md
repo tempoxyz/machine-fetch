@@ -173,7 +173,8 @@ not handle or copy its authorization material.
 
 ```ts
 import { createViemAccount } from '@privy-io/node/viem'
-import { EvmFunder, PrivyRoute } from 'machine-fetch/evm'
+import { PrivyRoute } from 'machine-fetch/cross-chain'
+import { EvmFunder } from 'machine-fetch/evm'
 import { usdc } from 'viem/tokens'
 
 const account = createViemAccount(privy, { walletId: wallet.id, address: wallet.address })
@@ -207,7 +208,8 @@ polled before the destination balance is verified.
 
 ```ts
 import { MachineFetch } from 'machine-fetch'
-import { CrossChainFunder, Evm, RelayProtocolRoute } from 'machine-fetch/evm'
+import { CrossChainFunder, RelayProtocolRoute } from 'machine-fetch/cross-chain'
+import { Evm } from 'machine-fetch/evm'
 import { X402Fetch } from 'machine-fetch/x402'
 import { createClient, http } from 'viem'
 import { base, tempo } from 'viem/chains'
@@ -241,7 +243,8 @@ To bridge USDC.e through Stargate as well, add its route; the funder executes wh
 less in the source token:
 
 ```ts
-import { CrossChainFunder, Evm, RelayProtocolRoute, StargateRoute } from 'machine-fetch/evm'
+import { CrossChainFunder, RelayProtocolRoute, StargateRoute } from 'machine-fetch/cross-chain'
+import { Evm } from 'machine-fetch/evm'
 import { base, tempo } from 'viem/chains'
 import { usdc, usdce } from 'viem/tokens'
 
@@ -295,7 +298,8 @@ funds.
 Let an access key spend the root account's tokens on Tempo, and pay on Base with a separate payer:
 
 ```ts
-import { CrossChainFunder, Evm, RelayProtocolRoute } from 'machine-fetch/evm'
+import { CrossChainFunder, RelayProtocolRoute } from 'machine-fetch/cross-chain'
+import { Evm } from 'machine-fetch/evm'
 import { createClient, http } from 'viem'
 import { base, tempo } from 'viem/chains'
 import { Actions } from 'viem/tempo'
@@ -333,7 +337,7 @@ An operation ID funds one payment. Reusing one for different terms rejects with
 then pay under a new ID:
 
 ```ts
-import { CrossChainFunder } from 'machine-fetch/evm'
+import { CrossChainFunder } from 'machine-fetch/cross-chain'
 
 try {
   await fetchPaid(url, { operationId })

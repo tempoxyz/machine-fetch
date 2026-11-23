@@ -92,24 +92,23 @@ are package entry points.
 machine-fetch                      MachineFetch, Payment, Policy, Funder, Budget, Errors
 machine-fetch/mppx                 MppxFetch: existing mppx clients, the CLI extension, challenges
 machine-fetch/x402                 X402Fetch: official x402 client adapter
-machine-fetch/evm                  Everything chain-specific, on EVM chains:
-                                   Evm: Viem tokens, limits, and accounts
-                                   EvmFunder, EvmRoute: same-chain exact-output swaps
-                                   CrossChainFunder, CrossChain: exact-output relay orchestration
+machine-fetch/evm                  Evm, EvmFunder, EvmRoute: Viem tokens, limits, and accounts, and
+                                   same-chain exact-output swaps
+machine-fetch/cross-chain          CrossChainFunder, CrossChain: exact-output relay orchestration;
                                    RelayProtocolRoute, StargateRoute, PrivyRoute: provider routes
-                                   OperationStore, MemoryStore, LocalStorageStore, FileStore:
+machine-fetch/stores               OperationStore, MemoryStore, LocalStorageStore, FileStore:
                                    durable operations and the stores' record format
 ```
 
 `viem` is a required peer dependency. The root entry `machine-fetch` and every entry except
 `machine-fetch/mppx` must load without the `mppx` package installed, at runtime and in their
 declarations; `mppx` is an optional peer needed only by `machine-fetch/mppx`, and the optional
-`@x402/core` and `@x402/fetch` peers only by `machine-fetch/x402`. Every module of `machine-fetch/evm` is
-tree-shakable: a bundle that imports one module, such as `MemoryStore`, includes no other module's
-implementation, such as the Relay or Stargate routes.
+`@x402/core` and `@x402/fetch` peers only by `machine-fetch/x402`. Every module of an entry is
+tree-shakable: a bundle that imports one module, such as `CrossChainFunder`, includes no other
+module's implementation, such as the Relay or Stargate routes.
 
 No entry may run timers, random values, I/O, or `new AbortController()` at module scope, so every
-entry loads in workerd. Outside Node.js (no `node` export condition), `machine-fetch/evm` resolves
+entry loads in workerd. Outside Node.js (no `node` export condition), `machine-fetch/stores` resolves
 to a build whose `FileStore` is a stand-in: `FileStore.create` throws
 `Errors.InvalidConfigurationError` ("FileStore needs Node.js filesystem access").
 
@@ -1342,7 +1341,7 @@ An implementation conforms to this specification when:
 ## Built-in operation stores
 
 Operation persistence is explicitly selected; `CrossChainFunder.create` never defaults to volatile state.
-Every store is exported from `machine-fetch/evm`.
+Every store is exported from `machine-fetch/stores`.
 `MemoryStore.create()` is for tests and demos, isolated per factory call.
 `LocalStorageStore.create({ prefix?, storage?, locks? })` uses browser
 localStorage plus required origin-scoped exclusive Web Locks for claims and reference attachment.

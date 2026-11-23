@@ -20,9 +20,11 @@ import { FileStore as unsupportedFileStore } from '../stores/file-unsupported.js
 import { localStorageStore } from '../stores/local-storage.js'
 import { memoryStore } from '../stores/memory.js'
 import { deserialize, maxMetadataBytes, serialize } from '../stores/serialization.js'
+import * as crossChain from './cross-chain.js'
 import * as evm from './evm.js'
-import * as evmPortable from './evm-portable.js'
 import * as mppx from './mppx.js'
+import * as stores from './stores.js'
+import * as storesPortable from './stores-portable.js'
 import * as x402 from './x402.js'
 
 /** Every published module and the implementation each of its runtime members aliases. */
@@ -89,18 +91,30 @@ const entries: readonly {
     name: 'machine-fetch/evm',
     entry: evm,
     modules: {
-      CrossChain: {},
-      CrossChainFunder: { create: crossChainFunder, OperationMismatchError },
       Evm: { amount: evmAmount, token: evmToken, tokenAccount: evmTokenAccount },
       EvmFunder: { create: evmFunder },
       EvmRoute: { from: evmRoute },
+    },
+  },
+  {
+    name: 'machine-fetch/cross-chain',
+    entry: crossChain,
+    modules: {
+      CrossChain: {},
+      CrossChainFunder: { create: crossChainFunder, OperationMismatchError },
+      PrivyRoute: { crossChain: privyCrossChainRoute, evm: privyEvmRoute },
+      RelayProtocolRoute: { create: relayProtocolRoute },
+      StargateRoute: { create: stargateRoute, tempoUsdce },
+    },
+  },
+  {
+    name: 'machine-fetch/stores',
+    entry: stores,
+    modules: {
       FileStore: { create: fileStore },
       LocalStorageStore: { create: localStorageStore },
       MemoryStore: { create: memoryStore },
       OperationStore: { deserialize, maxMetadataBytes, serialize },
-      PrivyRoute: { crossChain: privyCrossChainRoute, evm: privyEvmRoute },
-      RelayProtocolRoute: { create: relayProtocolRoute },
-      StargateRoute: { create: stargateRoute, tempoUsdce },
     },
   },
 ]
@@ -117,19 +131,19 @@ describe('public modules', () => {
   })
 })
 
-describe('machine-fetch/evm outside Node.js', () => {
+describe('machine-fetch/stores outside Node.js', () => {
   test('exports the same modules, with the FileStore stand-in', () => {
-    const portable: Record<string, unknown> = { ...evmPortable }
-    const node: Record<string, unknown> = { ...evm }
+    const portable: Record<string, unknown> = { ...storesPortable }
+    const node: Record<string, unknown> = { ...stores }
     expect(Object.keys(portable).sort()).toEqual(Object.keys(node).sort())
     for (const name of Object.keys(node).filter((name) => name !== 'FileStore'))
       expect(portable[name]).toBe(node[name])
-    expect(evmPortable.FileStore).toBe(unsupportedFileStore)
-    expect(Object.keys(evmPortable.FileStore)).toEqual(Object.keys(evm.FileStore))
+    expect(storesPortable.FileStore).toBe(unsupportedFileStore)
+    expect(Object.keys(storesPortable.FileStore)).toEqual(Object.keys(stores.FileStore))
   })
 
   test('FileStore.create throws a configuration error instead of touching the filesystem', () => {
-    expect(() => evmPortable.FileStore.create({ directory: '/tmp/machine-fetch' })).toThrow(
+    expect(() => storesPortable.FileStore.create({ directory: '/tmp/machine-fetch' })).toThrow(
       new errors.InvalidConfigurationError(
         'FileStore needs Node.js filesystem access; use MemoryStore, LocalStorageStore, or another operation store',
       ),
