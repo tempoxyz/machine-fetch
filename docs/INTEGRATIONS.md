@@ -167,14 +167,13 @@ that already funded a different payment ([recover from a mismatch](#recover-from
 
 ## Privy-managed funding
 
-`machine-fetch/privy` connects Privy server wallets to same-chain EVM funding and resumable
+`PrivyRoute` connects Privy server wallets to same-chain EVM funding and resumable
 cross-chain funding. Create the payment signer with Privy's `createViemAccount`; machine-fetch does
 not handle or copy its authorization material.
 
 ```ts
 import { createViemAccount } from '@privy-io/node/viem'
-import { EvmFunder } from 'machine-fetch/evm'
-import { PrivyRoute } from 'machine-fetch/privy'
+import { EvmFunder, PrivyRoute } from 'machine-fetch/evm'
 import { usdc } from 'viem/tokens'
 
 const account = createViemAccount(privy, { walletId: wallet.id, address: wallet.address })
@@ -208,9 +207,7 @@ polled before the destination balance is verified.
 
 ```ts
 import { MachineFetch } from 'machine-fetch'
-import { CrossChainFunder } from 'machine-fetch/cross-chain'
-import { Evm } from 'machine-fetch/evm'
-import { RelayProtocolRoute } from 'machine-fetch/relay'
+import { CrossChainFunder, Evm, RelayProtocolRoute } from 'machine-fetch/evm'
 import { X402Fetch } from 'machine-fetch/x402'
 import { createClient, http } from 'viem'
 import { base, tempo } from 'viem/chains'
@@ -244,10 +241,7 @@ To bridge USDC.e through Stargate as well, add its route; the funder executes wh
 less in the source token:
 
 ```ts
-import { CrossChainFunder } from 'machine-fetch/cross-chain'
-import { Evm } from 'machine-fetch/evm'
-import { RelayProtocolRoute } from 'machine-fetch/relay'
-import { StargateRoute } from 'machine-fetch/stargate'
+import { CrossChainFunder, Evm, RelayProtocolRoute, StargateRoute } from 'machine-fetch/evm'
 import { base, tempo } from 'viem/chains'
 import { usdc, usdce } from 'viem/tokens'
 
@@ -289,8 +283,8 @@ Factories for [x402](https://github.com/tempoxyz/machine-fetch/blob/main/example
 The CLI factory's result should be the default export of your config file; mppx 0.12 and later
 support CLI extensions. The mppx CLI does not pass an operation ID to extensions, so each CLI
 payment funds under a random ID and cannot be resumed after a crash; hosts that need recovery
-[drive mppx themselves](#drive-an-mppx-client-yourself) and pass `operationId` to
-`MppxFetch.createCredential`.
+[drive mppx themselves](#drive-an-mppx-client-yourself) and pass `operationId` to the
+extension's `preparePayment`.
 
 Pass a list as `from` to fund from several source accounts: the funder quotes every route from each
 and funds from the cheapest eligible quote. The funder's `quote` previews them without moving
@@ -301,9 +295,7 @@ funds.
 Let an access key spend the root account's tokens on Tempo, and pay on Base with a separate payer:
 
 ```ts
-import { CrossChainFunder } from 'machine-fetch/cross-chain'
-import { Evm } from 'machine-fetch/evm'
-import { RelayProtocolRoute } from 'machine-fetch/relay'
+import { CrossChainFunder, Evm, RelayProtocolRoute } from 'machine-fetch/evm'
 import { createClient, http } from 'viem'
 import { base, tempo } from 'viem/chains'
 import { Actions } from 'viem/tempo'
@@ -341,7 +333,7 @@ An operation ID funds one payment. Reusing one for different terms rejects with
 then pay under a new ID:
 
 ```ts
-import { CrossChainFunder } from 'machine-fetch/cross-chain'
+import { CrossChainFunder } from 'machine-fetch/evm'
 
 try {
   await fetchPaid(url, { operationId })
@@ -370,9 +362,9 @@ under `errors` instead of failing, and `prune` never deletes them.
 
 ## Drive an mppx client yourself
 
-A host that runs mppx's challenge loop itself, such as an agent runtime, signs through
-`MppxFetch.createCredential`. mppx selects the challenge, the extension checks policy and funds it,
-and only then does mppx sign:
+A host that runs mppx's challenge loop itself, such as an agent runtime or a wallet CLI, gates
+signing with `MppxFetch.extension`: mppx selects the challenge, the extension checks policy and funds it,
+and only then does the host sign with the context it returns:
 
 ```ts
 import { MppxFetch } from 'machine-fetch/mppx'
@@ -381,17 +373,21 @@ import { Mppx, tempo } from 'mppx/client'
 const mppx = Mppx.create({ methods: [tempo.charge({ account })], polyfill: false })
 const extension = MppxFetch.extension({ maxPayment: { value: '0.25', currency: 'USD' } })
 
-const challenge = await mppx.rawFetch(url)
-if (challenge.status === 402) {
-  const credential = await MppxFetch.createCredential(mppx, challenge, { extension, operationId })
-  const response = await mppx.rawFetch(url, { headers: { Authorization: credential } })
+const response = await mppx.rawFetch(url)
+if (response.status === 402) {
+  const payment = await mppx.preparePayment(response)
+  const prepared = await extension.preparePayment({ challenge: payment.challenge, operationId })
+  const credential = await payment.createCredential(prepared?.credentialContext as never)
+  await mppx.rawFetch(url, { headers: { Authorization: credential } })
 }
 ```
 
-Any policy or funding rejection stops signing, and a credential that answers a different challenge
-than the one checked is rejected. Do not call `extension.preparePayment` from mppx's
-`onChallengeReceived` or another event listener: mppx ignores listener errors, so a policy rejection
-there would not stop the payment.
+Any policy or funding rejection means nothing may be signed. The result also carries the funder's
+`funding` receipt, when it reported one. The payment counts as settled once `preparePayment`
+returns, so check your own cancellation before signing. Do not call `extension.preparePayment` from
+mppx's `onChallengeReceived` or another event listener: mppx ignores listener errors, so a policy
+rejection there would not stop the payment. To persist an `operationId` across restarts, key it by
+`Payment.requirementKey(MppxFetch.requirement(challenge))` and reuse it only for the same payment.
 
 ## Cap total spend with a budget
 

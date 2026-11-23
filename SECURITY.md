@@ -162,9 +162,9 @@ registered scheme and accept no funder context.
 
 A polyfilled `globalThis.fetch` pays without policy, so `MppxFetch.client` rejects one, and
 `X402Fetch.client` rejects an x402 transport that is an mppx payment wrapper; create mppx clients with
-`polyfill: false`. A host that drives mppx itself must sign through
-`MppxFetch.createCredential`, never from `onChallengeReceived` or another mppx event listener,
-whose errors mppx ignores.
+`polyfill: false`. A host that drives mppx itself signs only after `MppxFetch.extension`'s
+`preparePayment` resolves for the challenge it signs, never from `onChallengeReceived` or another mppx
+event listener, whose errors mppx ignores.
 
 A bound x402 client creates credentials only for requests sent through its binding; any other
 credential creation on that client fails closed instead of skipping policy. After `dispose()`, a
@@ -186,7 +186,7 @@ overrides if tests begin compiling those packages. Security scanning remains ena
 
 ## Runtimes
 
-Every entry except `machine-fetch/stores/file` runs in browsers and Cloudflare Workers (workerd).
+Every entry runs in browsers and Cloudflare Workers (workerd).
 `FileStore` needs Node.js filesystem access and throws a configuration error elsewhere instead of
 falling back to another store.
 

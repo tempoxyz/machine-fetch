@@ -4,6 +4,7 @@
  * @module
  */
 import { fundPayment, planPayment, quotePayment } from '../core/prepare.js'
+import { requirementKey as keyOf } from '../core/validate.js'
 import type { PaymentPlan, PaymentPreparation, PaymentQuote } from '../interfaces/funder.js'
 import type { PaymentContext, PaymentRequirement, PaymentToken } from '../interfaces/payment.js'
 import type { PaymentPolicy } from '../interfaces/policy.js'
@@ -114,3 +115,15 @@ export declare namespace quote {
   /** Errors {@link quote} can throw. A funder's `quote` may also throw its own errors. */
   type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType
 }
+
+/**
+ * The identity of a payment's terms, the key a cross-chain operation records as its
+ * `requirementKey`: two requirements with the same key are the same payment. Persist it beside an
+ * `operationId` to reuse that ID only for the same payment after a restart.
+ *
+ * @example
+ * ```ts
+ * const key = Payment.requirementKey(MppxFetch.requirement(challenge))
+ * ```
+ */
+export const requirementKey: (requirement: PaymentRequirement) => string = keyOf

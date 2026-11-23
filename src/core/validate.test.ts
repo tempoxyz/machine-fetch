@@ -12,6 +12,7 @@ import {
   isPositive,
   isRecord,
   isTokenDecimals,
+  requirementKey,
 } from './validate.js'
 
 const address = `0x${'ab'.repeat(20)}`
@@ -229,5 +230,51 @@ describe('validate', () => {
 
   test('assertPayer accepts a non-empty string', () => {
     expect(() => assertPayer(address)).not.toThrow()
+  })
+
+  describe('requirementKey', () => {
+    const requirement = {
+      protocol: 'mpp',
+      method: 'tempo',
+      intent: 'charge',
+      network: 'eip155:4217',
+      asset: upper,
+      amount: 10n,
+      recipient: upper,
+      resource: 'https://api.example.com/a:b',
+    }
+
+    test('encodes every term, with EVM addresses compared case-insensitively', () => {
+      expect(requirementKey(requirement)).toBe(
+        JSON.stringify([
+          'mpp',
+          'tempo',
+          'charge',
+          'eip155:4217',
+          address,
+          '10',
+          address,
+          'https://api.example.com/a:b',
+        ]),
+      )
+      expect(requirementKey({ ...requirement, asset: address, recipient: address })).toBe(
+        requirementKey(requirement),
+      )
+    })
+
+    test('keeps a missing recipient and resource apart from any value', () => {
+      const { recipient: _recipient, resource: _resource, ...bare } = requirement
+      expect(JSON.parse(requirementKey(bare)).slice(-2)).toEqual([null, null])
+    })
+
+    const solana = { ...requirement, network: 'solana:mainnet', asset: 'mint' }
+    test.each([
+      { name: 'amount', base: requirement, changed: { ...requirement, amount: 11n } },
+      { name: 'intent', base: requirement, changed: { ...requirement, intent: 'session' } },
+      { name: 'resource', base: requirement, changed: { ...requirement, resource: 'https://a.b' } },
+      { name: 'non-EVM asset case', base: solana, changed: { ...solana, asset: 'Mint' } },
+    ])('changes with $name', ({ base, changed }) => {
+      expect(requirementKey(changed)).not.toBe(requirementKey(base))
+    })
   })
 })

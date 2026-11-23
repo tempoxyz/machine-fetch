@@ -3,8 +3,7 @@
  * compile; `pnpm check:tests` reports any that unexpectedly succeed.
  */
 import { type Errors, Funder, MachineFetch, Payment, Policy } from 'machine-fetch'
-import type { CrossChainFunder } from 'machine-fetch/cross-chain'
-import { Evm } from 'machine-fetch/evm'
+import { type CrossChainFunder, Evm } from 'machine-fetch/evm'
 import { base } from 'viem/chains'
 import { usdc } from 'viem/tokens'
 

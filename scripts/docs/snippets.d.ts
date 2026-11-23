@@ -29,17 +29,17 @@ declare const viemClient: import('machine-fetch/evm').Evm.Client
 /** Viem clients by chain ID, for cross-chain routes. */
 declare const clients: Readonly<Record<number, import('machine-fetch/evm').Evm.Client>>
 /** A durable operation store, such as a FileStore. Built-in stores implement the optional prune. */
-declare const durableStore: import('machine-fetch/cross-chain').CrossChain.OperationStore &
+declare const durableStore: import('machine-fetch/evm').CrossChain.OperationStore &
   Readonly<{
-    prune: NonNullable<import('machine-fetch/cross-chain').CrossChain.OperationStore['prune']>
+    prune: NonNullable<import('machine-fetch/evm').CrossChain.OperationStore['prune']>
   }>
 /** A configured cross-chain funder. */
-declare const funding: import('machine-fetch/cross-chain').CrossChainFunder.CrossChainFunder
+declare const funding: import('machine-fetch/evm').CrossChainFunder.CrossChainFunder
 /** A paid Fetch function. */
 declare const fetchPaid: import('machine-fetch').MachineFetch.MachineFetch
 /** Your Privy client and server wallet. */
 declare const privy: import('@privy-io/node').PrivyClient
-declare const wallet: import('machine-fetch/privy').PrivyRoute.Wallet
+declare const wallet: import('machine-fetch/evm').PrivyRoute.Wallet
 /** Any Viem token definition the wallet may spend. */
 declare const baseUsdt: import('viem/tokens').Token
 /** A paid request. */

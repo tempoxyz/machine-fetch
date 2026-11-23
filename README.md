@@ -223,10 +223,7 @@ Tempo swaps need no funder. For other chains, funders run only when the wallet d
 ### Cross-chain funding
 
 ```ts
-import { CrossChainFunder } from 'machine-fetch/cross-chain'
-import { Evm } from 'machine-fetch/evm'
-import { RelayProtocolRoute } from 'machine-fetch/relay'
-import { FileStore } from 'machine-fetch/stores/file'
+import { CrossChainFunder, Evm, FileStore, RelayProtocolRoute } from 'machine-fetch/evm'
 import { createClient, http } from 'viem'
 import { base, tempo } from 'viem/chains'
 import { ousd, usdc } from 'viem/tokens'
@@ -340,8 +337,9 @@ generated from TSDoc with `pnpm docs:api`, and the README images with `pnpm docs
 `pnpm check:docs` fails when either is stale, when a `ts` snippet in this README or the guides
 does not type-check, or when a relative link or anchor is broken.
 
-Each public module is one file in `src/modules/`, re-exported by a flat subpath entry in
-`src/entries/` (`machine-fetch/evm`, not `machine-fetch/funders/evm`). Shared contracts live in
+Each public module is one file in `src/modules/`, re-exported by one of four flat entries in
+`src/entries/`: the root, `machine-fetch/mppx`, `machine-fetch/x402`, and `machine-fetch/evm`.
+Shared contracts live in
 `src/interfaces/`; implementations live in `src/core/`, `src/adapters/`, `src/funders/`,
 `src/routes/`, and `src/stores/`. See the
 [opt-in mainnet verification guide](./scripts/verify/README.md) for the resumable matrix runner,

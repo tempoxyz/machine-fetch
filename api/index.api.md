@@ -447,7 +447,8 @@ declare namespace Payment {
         PaymentToken as Token,
         plan,
         fund,
-        quote
+        quote,
+        requirementKey
     }
 }
 export { Payment }
@@ -619,6 +620,9 @@ type RefusalAmounts = Readonly<{
     asset: string;
     required: bigint;
 }>;
+
+// @public
+const requirementKey: (requirement: PaymentRequirement) => string;
 
 // @public
 class SourceBalanceError extends InsufficientFundsError {

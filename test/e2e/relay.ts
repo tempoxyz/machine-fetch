@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import type { CrossChain } from 'machine-fetch/cross-chain'
+import type { CrossChain } from 'machine-fetch/evm'
 
 import { erc20Abi } from 'viem'
 import { Actions, Addresses } from 'viem/tempo'

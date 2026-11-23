@@ -8,7 +8,7 @@ import {
   LimitExceededError,
 } from '../core/errors.js'
 import { machineFetch } from '../core/machine-fetch.js'
-import { fromMppx, mppxCreateCredential, mppxExtension } from './mppx.js'
+import { fromMppx, mppxExtension } from './mppx.js'
 
 const testMethod = Method.from({
   name: 'test',
@@ -188,118 +188,4 @@ describe('polyfilled Mppx clients', () => {
       expect(() => fromMppx(client)).not.toThrow()
     },
   )
-})
-
-describe('mppxCreateCredential', () => {
-  test('signs the selected challenge with the funder context after policy', async () => {
-    const { method, sign } = clientMethod()
-    const order: string[] = []
-    const mppx = Mppx.create({ methods: [method], fetch: alwaysPaymentRequired(), polyfill: false })
-    const extension = mppxExtension({
-      maxPayment: limit(100n),
-      funders: [
-        {
-          name: 'source',
-          prepare: () => {
-            order.push('prepare')
-            return { context: { source: 'funded' } }
-          },
-        },
-      ],
-    })
-    sign.mockImplementation(() => {
-      order.push('sign')
-    })
-
-    const credential = await mppxCreateCredential(mppx, paymentRequired(), {
-      extension,
-      operationId: 'attempt-1',
-      credentialContext: { source: 'host' },
-    })
-
-    expect(Credential.deserialize(credential).challenge.id).toBe('challenge-1')
-    expect(sign).toHaveBeenCalledWith({ source: 'funded' })
-    expect(order).toEqual(['prepare', 'sign'])
-  })
-
-  test.each<{ name: string; credentialContext?: unknown; signed: unknown }>([
-    {
-      name: "the host's context",
-      credentialContext: { source: 'host' },
-      signed: { source: 'host' },
-    },
-    { name: 'no context', signed: undefined },
-  ])('signs with $name when funders return none', async ({ credentialContext, signed }) => {
-    const { method, sign } = clientMethod()
-    const mppx = Mppx.create({ methods: [method], fetch: alwaysPaymentRequired(), polyfill: false })
-
-    await mppxCreateCredential(mppx, paymentRequired(), {
-      extension: mppxExtension(),
-      credentialContext,
-    })
-
-    expect(sign).toHaveBeenCalledWith(signed)
-  })
-
-  test('never signs a payment policy rejects', async () => {
-    const { method, sign } = clientMethod()
-    const mppx = Mppx.create({ methods: [method], fetch: alwaysPaymentRequired(), polyfill: false })
-
-    await expect(
-      mppxCreateCredential(mppx, paymentRequired(), {
-        extension: mppxExtension({ maxPayment: limit(99n) }),
-      }),
-    ).rejects.toStrictEqual(new LimitExceededError('Payment exceeds maxPayment'))
-    expect(sign).not.toHaveBeenCalled()
-  })
-
-  test('never signs after the signal aborts during preparation', async () => {
-    const { method, sign } = clientMethod()
-    const mppx = Mppx.create({ methods: [method], fetch: alwaysPaymentRequired(), polyfill: false })
-    const controller = new AbortController()
-    const reason = new Error('stop')
-    const extension = mppxExtension({
-      funders: [
-        {
-          name: 'source',
-          prepare: () => {
-            controller.abort(reason)
-            return { context: { source: 'funded' } }
-          },
-        },
-      ],
-    })
-
-    await expect(
-      mppxCreateCredential(mppx, paymentRequired(), { extension, signal: controller.signal }),
-    ).rejects.toBe(reason)
-    expect(sign).not.toHaveBeenCalled()
-  })
-
-  test('rejects a credential for another challenge from an event listener', async () => {
-    const { method } = clientMethod()
-    const mppx = Mppx.create({ methods: [method], fetch: alwaysPaymentRequired(), polyfill: false })
-    mppx.onChallengeReceived(() =>
-      Credential.serialize({ challenge: challenge({ id: 'other' }), payload: { token: 'x' } }),
-    )
-
-    await expect(
-      mppxCreateCredential(mppx, paymentRequired(), { extension: mppxExtension() }),
-    ).rejects.toStrictEqual(
-      new InvalidConfigurationError('The signed credential answers a different challenge'),
-    )
-  })
-
-  test('prepares one payment per operation ID', async () => {
-    const { method, sign } = clientMethod()
-    const mppx = Mppx.create({ methods: [method], fetch: alwaysPaymentRequired(), polyfill: false })
-    const extension = mppxExtension()
-    const options = { extension, operationId: 'attempt-1' }
-
-    await mppxCreateCredential(mppx, paymentRequired(), options)
-    await expect(mppxCreateCredential(mppx, paymentRequired(), options)).rejects.toStrictEqual(
-      repaid,
-    )
-    expect(sign).toHaveBeenCalledOnce()
-  })
 })

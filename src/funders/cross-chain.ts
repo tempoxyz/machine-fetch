@@ -21,13 +21,13 @@ import { neverAborted, sleep, untilDeadline, withTimeout } from '../core/time.js
 import {
   assertQuoteOptions,
   assetKey,
-  canonicalIdentifier,
   isEvmAddress,
   isPayer,
   isPositive,
   isRecord,
   isText,
   isTokenDecimals,
+  requirementKey as requirementKeyOf,
 } from '../core/validate.js'
 import type {
   BoundedCrossChainQuote,
@@ -731,21 +731,6 @@ async function beforeDeadline<result>(
 
 function matchesDestination(requirement: PaymentRequirement, to: EvmTokenAccount): boolean {
   return assetKey(requirement) === assetKey(to)
-}
-
-/** Encodes payment terms unambiguously; network and resource values themselves contain colons. */
-function requirementKeyOf(requirement: PaymentRequirement): string {
-  const { network } = requirement
-  return JSON.stringify([
-    requirement.protocol,
-    requirement.method,
-    requirement.intent,
-    network,
-    canonicalIdentifier(network, requirement.asset),
-    requirement.amount.toString(),
-    canonicalIdentifier(network, requirement.recipient) ?? null,
-    requirement.resource ?? null,
-  ])
 }
 
 function assertOperationId(operationId: string): void {

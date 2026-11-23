@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { getOrderId, type Order } from '@relay-protocol/settlement-sdk'
-import type { CrossChain } from 'machine-fetch/cross-chain'
+import type { CrossChain } from 'machine-fetch/evm'
 
 import { encodeFunctionData, erc20Abi, parseAbi } from 'viem'
 import { describe, expect, test } from 'vitest'

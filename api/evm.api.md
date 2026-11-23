@@ -5,7 +5,7 @@
 ```ts
 
 import type { Account } from 'viem';
-import type { Address } from 'viem';
+import { Address } from 'viem';
 import type { Chain } from 'viem';
 import type { Client } from 'viem';
 import type { Token } from 'viem/tokens';
@@ -25,13 +25,258 @@ namespace amount {
 }
 
 // @public
-const create: (options: create.Options) => EvmFunder_2;
+type BoundedCrossChainQuote = CrossChainQuoteBase & Readonly<{
+    amountOut: bigint;
+    minAmountOut: bigint;
+    maxAmountIn: bigint;
+    expiresAt: number;
+    fees: readonly CrossChainFee[];
+}>;
+
+// @public
+const create: (options: create.Options) => FileStore_2;
 
 // @public
 namespace create {
+    type ErrorType = Errors.InvalidConfigurationErrorType | Errors.OperationStoreErrorType | Errors.GlobalErrorType;
+    type Options = FileStoreOptions;
+}
+
+// @public
+const create_2: (options: create_2.Options) => CrossChainFunder_2;
+
+// @public
+namespace create_2 {
+    type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+    type Options = CrossChainFunderOptions;
+}
+
+// @public
+const create_3: (options: create_3.Options) => EvmFunder_2;
+
+// @public
+namespace create_3 {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
     type Options = EvmFunderOptions;
 }
+
+// @public
+const create_4: (options?: create_4.Options) => LocalStorageStore_2;
+
+// @public
+namespace create_4 {
+    type ErrorType = Errors.InvalidConfigurationErrorType | Errors.OperationStoreErrorType | Errors.GlobalErrorType;
+    type Options = LocalStorageStoreOptions;
+}
+
+// @public
+const create_5: () => MemoryStore_2;
+
+// @public
+const create_6: (options: create_6.Options) => RelayProtocolRoute_2;
+
+// @public
+namespace create_6 {
+    type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+    type Options = RelayProtocolRouteOptions;
+}
+
+// @public
+const create_7: (options: create_7.Options) => StargateRoute_2;
+
+// @public
+namespace create_7 {
+    type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+    type Options = StargateRouteOptions;
+}
+
+declare namespace CrossChain {
+    export {
+        BoundedCrossChainQuote as BoundedQuote,
+        CrossChainFee as Fee,
+        CrossChainMetadataValue as MetadataValue,
+        CrossChainOperation as Operation,
+        CrossChainOperationList as OperationList,
+        CrossChainOperationListError as OperationListError,
+        CrossChainOperationMetadata as OperationMetadata,
+        CrossChainOperationStore as OperationStore,
+        CrossChainQuote as Quote,
+        CrossChainQuoteBase as QuoteBase,
+        CrossChainRequest as Request,
+        CrossChainRoute as Route,
+        CrossChainStatus as Status,
+        DeliveredReader,
+        EstimatedCrossChainQuote as EstimatedQuote
+    }
+}
+export { CrossChain }
+
+// @public
+const crossChain: (options: PrivyRouteOptions) => CrossChainRoute_2;
+
+// @public
+namespace crossChain {
+    type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+}
+
+// @public
+type CrossChainFee = AssetAmount & Readonly<{
+    kind: 'provider' | 'gas';
+    includedInAmountIn: boolean;
+}>;
+
+declare namespace CrossChainFunder {
+    export {
+        OperationMismatchError,
+        OperationMismatchErrorType,
+        CrossChainFunder_2 as CrossChainFunder,
+        EnsureBalanceOptions,
+        create_2 as create
+    }
+}
+export { CrossChainFunder }
+
+// @public
+type CrossChainFunder_2 = Funder & Readonly<{
+    quote(requirement: PaymentRequirement, context: QuoteContext): Promise<readonly FundingQuote[]>;
+    ensureBalance(options: EnsureBalanceOptions): Promise<FundingReceipt | undefined>;
+    recover(operationId: string, options?: Readonly<{
+        signal?: AbortSignal | undefined;
+        deadlineMs?: number | undefined;
+    }> | undefined): Promise<FundingReceipt>;
+}>;
+
+// @public
+type CrossChainMetadataValue = string | number | boolean | null | readonly CrossChainMetadataValue[] | Readonly<{
+    [key: string]: CrossChainMetadataValue;
+}>;
+
+// @public
+type CrossChainOperation<quote extends CrossChainQuote = CrossChainQuote> = Readonly<{
+    id: string;
+    route: string;
+    requirementKey: string;
+    request: Omit<CrossChainRequest, 'signal'>;
+    quote: quote;
+    reference?: string | undefined;
+    metadata?: CrossChainOperationMetadata | undefined;
+    completedAt?: number | undefined;
+}>;
+
+// @public
+type CrossChainOperationList = Readonly<{
+    operations: readonly CrossChainOperation[];
+    errors: readonly CrossChainOperationListError[];
+}>;
+
+// @public
+type CrossChainOperationListError = Readonly<{
+    key: string;
+    error: Error;
+}>;
+
+// @public
+type CrossChainOperationMetadata = Readonly<{
+    [key: string]: CrossChainMetadataValue;
+}>;
+
+// @public
+type CrossChainOperationStore = Readonly<{
+    get(id: string): CrossChainOperation | undefined | Promise<CrossChainOperation | undefined>;
+    list(): CrossChainOperationList | Promise<CrossChainOperationList>;
+    claim(operation: CrossChainOperation): boolean | Promise<boolean>;
+    setReference(id: string, reference: string): void | Promise<void>;
+    release?: ((id: string) => void | Promise<void>) | undefined;
+    complete?: ((id: string) => void | Promise<void>) | undefined;
+    prune?: ((options: Readonly<{
+        completedBefore: Date;
+    }>) => readonly string[] | Promise<readonly string[]>) | undefined;
+}>;
+
+// @public
+type CrossChainQuote = BoundedCrossChainQuote | EstimatedCrossChainQuote;
+
+// @public
+type CrossChainQuoteBase = Readonly<{
+    amountIn: bigint;
+    data?: unknown;
+    expiresAt?: number | undefined;
+    reference: string;
+}>;
+
+// @public
+type CrossChainRequest = Readonly<{
+    amountOut: bigint;
+    deadlineAt: number;
+    from: EvmTokenAccount;
+    maxSlippageBps: number;
+    operationId: string;
+    signal: AbortSignal;
+    to: EvmTokenAccount;
+}>;
+
+// @public
+type CrossChainRoute<quote extends CrossChainQuote = CrossChainQuote> = Readonly<{
+    name: string;
+    executionMode?: 'bounded' | 'providerManaged' | undefined;
+    quote(request: CrossChainRequest): quote | Promise<quote>;
+    submit(input: Readonly<{
+        quote: quote;
+        request: CrossChainRequest;
+        saveReference?: ((reference: string) => Promise<void>) | undefined;
+    }>): {
+        reference: string;
+    } | Promise<{
+        reference: string;
+    }>;
+    status(operation: CrossChainOperation<quote>, context: Readonly<{
+        signal: AbortSignal;
+    }>): CrossChainStatus | Promise<CrossChainStatus>;
+    balance?: ((account: EvmTokenAccount) => bigint | Promise<bigint>) | undefined;
+    delivered?: DeliveredReader | undefined;
+}>;
+
+// @public
+interface CrossChainRoute_2 extends CrossChainRoute<EstimatedCrossChainQuote> {
+}
+
+// @public
+type CrossChainStatus = Readonly<{
+    status: 'pending' | 'completed' | 'refunded' | 'actionRequired';
+    amountIn?: bigint | undefined;
+    amountOut?: bigint | undefined;
+    destinationTxs?: readonly string[] | undefined;
+}>;
+
+// @public
+type DeliveredReader = (input: Readonly<{
+    account: EvmTokenAccount;
+    transaction: string;
+}>) => bigint | Promise<bigint>;
+
+// @public
+const deserialize: (serialized: string, id: string) => CrossChainOperation;
+
+// @public
+namespace deserialize {
+    type ErrorType = Errors.OperationStoreErrorType | Errors.GlobalErrorType;
+}
+
+// @public
+type EnsureBalanceOptions = Readonly<{
+    minimum: bigint;
+    target: bigint;
+    operationId: string;
+    signal?: AbortSignal | undefined;
+    metadata?: CrossChainOperationMetadata | undefined;
+}> & FundingPolicy;
+
+// @public
+type EstimatedCrossChainQuote = CrossChainQuoteBase & Readonly<{
+    amountOut: bigint;
+    minAmountOut: bigint;
+    expiresAt: number;
+}>;
 
 declare namespace Evm {
     export {
@@ -46,6 +291,14 @@ declare namespace Evm {
 export { Evm }
 
 // @public
+const evm: (options: PrivyRouteOptions) => EvmRoute_3;
+
+// @public
+namespace evm {
+    type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
+}
+
+// @public
 type EvmClient = Client<Transport, Chain | undefined, Account | undefined>;
 
 // @public
@@ -57,7 +310,7 @@ type EvmExecuteRequest = EvmQuoteRequest & Readonly<{
 declare namespace EvmFunder {
     export {
         EvmFunder_2 as EvmFunder,
-        create
+        create_3 as create
     }
 }
 export { EvmFunder }
@@ -113,6 +366,10 @@ interface EvmRoute_2 {
 }
 
 // @public
+interface EvmRoute_3 extends EvmRoute_2 {
+}
+
+// @public
 type EvmToken = Readonly<{
     address: Address;
     decimals: number;
@@ -131,6 +388,18 @@ type EvmTokenAccount = Readonly<{
     network: `eip155:${number}`;
 }>;
 
+declare namespace FileStore {
+    export {
+        FileStore_2 as FileStore,
+        create
+    }
+}
+export { FileStore }
+
+// @public
+interface FileStore_2 extends CrossChainOperationStore {
+}
+
 // @public
 const from: (route: EvmRoute_2) => EvmRoute_2;
 
@@ -138,6 +407,265 @@ const from: (route: EvmRoute_2) => EvmRoute_2;
 namespace from {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
 }
+
+declare namespace LocalStorageStore {
+    export {
+        LocalStorageStore_2 as LocalStorageStore,
+        create_4 as create
+    }
+}
+export { LocalStorageStore }
+
+// @public
+interface LocalStorageStore_2 extends CrossChainOperationStore {
+}
+
+// @public
+const maxMetadataBytes: number;
+
+declare namespace MemoryStore {
+    export {
+        MemoryStore_2 as MemoryStore,
+        create_5 as create
+    }
+}
+export { MemoryStore }
+
+// @public
+interface MemoryStore_2 extends CrossChainOperationStore {
+}
+
+// @public
+class OperationMismatchError extends BaseError {
+    constructor(operation: CrossChainOperation, status: CrossChainStatus | undefined, options?: ErrorOptions_2);
+    readonly name: 'CrossChainFunder.OperationMismatchError';
+    readonly operation: CrossChainOperation;
+    readonly status: CrossChainStatus | undefined;
+}
+
+// @public
+type OperationMismatchErrorType = OperationMismatchError & {
+    name: 'CrossChainFunder.OperationMismatchError';
+};
+
+declare namespace OperationStore {
+    export {
+        OperationStore_2 as OperationStore,
+        maxMetadataBytes,
+        serialize,
+        deserialize
+    }
+}
+export { OperationStore }
+
+// @public
+type OperationStore_2 = CrossChainOperationStore;
+
+// @public
+interface Preset extends Readonly<Omit<StargateRouteOptions, 'clients'>> {
+}
+
+// @public
+type PrivyAction = Readonly<{
+    id: string;
+    type: string;
+    status: 'pending' | 'succeeded' | 'rejected' | 'failed';
+    wallet_id: string;
+    caip2: string;
+    destination_caip2?: string;
+    input_token: string;
+    output_token: string;
+    input_amount: string | null;
+    output_amount: string | null;
+}>;
+
+// @public
+type PrivyAuthorizationContext = Readonly<{
+    authorization_private_keys?: string[];
+    user_jwts?: string[];
+    signatures?: string[];
+    sign_fns?: ((payload: Uint8Array) => Promise<string>)[];
+}>;
+
+// @public
+type PrivyClient = Readonly<{
+    wallets(): Readonly<{
+        swaps(): Readonly<{
+            quote(walletId: string, parameters: PrivySwapRequest): Promise<PrivyQuoteResponse>;
+            execute(walletId: string, parameters: PrivySwapRequest): Promise<PrivyAction>;
+        }>;
+        actions: Readonly<{
+            get(actionId: string, parameters: Readonly<{
+                wallet_id: string;
+            }>): Promise<unknown>;
+        }>;
+    }>;
+}>;
+
+// @public
+type PrivyQuoteResponse = Readonly<{
+    caip2: string;
+    destination_caip2?: string;
+    input_token: string;
+    output_token: string;
+    input_amount: string;
+    est_output_amount: string;
+    minimum_output_amount: string;
+    expires_at?: number | undefined;
+}>;
+
+declare namespace PrivyRoute {
+    export {
+        EvmRoute_3 as EvmRoute,
+        CrossChainRoute_2 as CrossChainRoute,
+        PrivyAction as Action,
+        PrivyAuthorizationContext as AuthorizationContext,
+        PrivyClient as Client,
+        PrivyQuoteResponse as QuoteResponse,
+        PrivyRouteOptions as Options,
+        PrivySwapRequest as SwapRequest,
+        PrivyWallet as Wallet,
+        evm,
+        crossChain
+    }
+}
+export { PrivyRoute }
+
+// @public
+type PrivyRouteOptions = Readonly<{
+    client: PrivyClient;
+    wallet: PrivyWallet;
+    authorizationContext?: PrivyAuthorizationContext | undefined;
+    pollIntervalMs?: number | undefined;
+}>;
+
+// @public
+type PrivySwapRequest = Readonly<{
+    base_amount: string;
+    amount_type: 'exact_output';
+    source: Readonly<{
+        asset_address: string;
+        caip2: string;
+    }>;
+    destination: Readonly<{
+        asset_address: string;
+        caip2: string;
+        destination_address?: string;
+    }>;
+    slippage_bps: number;
+    authorization_context?: PrivyAuthorizationContext;
+    idempotency_key?: string;
+}>;
+
+// @public
+type PrivyWallet = Readonly<{
+    id: string;
+    address: Address;
+}>;
+
+// @public
+type RelayApiQuote = Readonly<Record<string, unknown>> & Readonly<{
+    details: Readonly<Record<string, unknown>> & Readonly<{
+        currencyIn: RelayProtocolCurrencyAmount;
+        currencyOut: RelayProtocolCurrencyAmount;
+        recipient: string;
+        sender: string;
+    }>;
+    steps: readonly RelayStep[];
+}>;
+
+// @public
+type RelayItem = Readonly<Record<string, unknown>> & Readonly<{
+    check?: (Readonly<Record<string, unknown>> & Readonly<{
+        endpoint?: string | undefined;
+        method?: string | undefined;
+    }>) | undefined;
+    data?: RelayTx | undefined;
+    status?: string | undefined;
+}>;
+
+// @public
+type RelayProtocolCurrencyAmount = Readonly<Record<string, unknown>> & Readonly<{
+    amount: string;
+    currency: Readonly<Record<string, unknown>> & Readonly<{
+        address: string;
+        chainId: number;
+    }>;
+}>;
+
+// @public
+type RelayProtocolLimits = Pick<BoundedCrossChainQuote, 'maxAmountIn' | 'fees' | 'expiresAt'>;
+
+declare namespace RelayProtocolRoute {
+    export {
+        RelayProtocolRoute_2 as RelayProtocolRoute,
+        RelayApiQuote as ApiQuote,
+        RelayItem as Item,
+        RelayProtocolCurrencyAmount as CurrencyAmount,
+        RelayProtocolLimits as Limits,
+        RelayStep as Step,
+        RelayTx as Tx,
+        SpendLimit,
+        create_6 as create
+    }
+}
+export { RelayProtocolRoute }
+
+// @public
+interface RelayProtocolRoute_2 extends CrossChainRoute<BoundedCrossChainQuote> {
+}
+
+// @public
+type RelayStep = Readonly<Record<string, unknown>> & Readonly<{
+    id?: string | undefined;
+    items?: readonly RelayItem[] | undefined;
+    kind?: string | undefined;
+    requestId?: string | undefined;
+    depositAddress?: string | undefined;
+}>;
+
+// @public
+type RelayTx = Readonly<Record<string, unknown>> & Readonly<{
+    chainId?: number | undefined;
+    data?: string | undefined;
+    from?: string | undefined;
+    gas?: string | undefined;
+    to?: string | undefined;
+    value?: string | undefined;
+}>;
+
+// @public
+const serialize: (operation: CrossChainOperation) => string;
+
+// @public
+namespace serialize {
+    type ErrorType = Errors.OperationStoreErrorType | Errors.GlobalErrorType;
+}
+
+// @public
+type SpendLimit = (input: Readonly<{
+    network: string;
+    token: Address;
+    owner: Address;
+}>) => bigint | undefined | Promise<bigint | undefined>;
+
+declare namespace StargateRoute {
+    export {
+        StargateRoute_2 as StargateRoute,
+        SpendLimit,
+        create_7 as create,
+        tempoUsdce,
+        Preset
+    }
+}
+export { StargateRoute }
+
+// @public
+interface StargateRoute_2 extends CrossChainRoute<BoundedCrossChainQuote> {
+}
+
+// @public
+const tempoUsdce: Preset;
 
 // @public
 const token: (options: token.Options) => PaymentToken;

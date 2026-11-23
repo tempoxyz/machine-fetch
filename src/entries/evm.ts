@@ -1,10 +1,13 @@
 /**
- * EVM limits and accounts from Viem tokens (`Evm`), and same-chain
- * swaps before payment (`EvmFunder`, `EvmRoute`).
+ * Funding on EVM chains: limits and accounts from Viem tokens (`Evm`), same-chain swaps
+ * (`EvmFunder`, `EvmRoute`), cross-chain funding (`CrossChainFunder`, `CrossChain`) through
+ * Relay Protocol, Stargate, or Privy (`RelayProtocolRoute`, `StargateRoute`, `PrivyRoute`), and
+ * the operation stores that make it durable (`OperationStore`, `MemoryStore`,
+ * `LocalStorageStore`, `FileStore`). `FileStore` needs Node.js; elsewhere
+ * `FileStore.create` throws `Errors.InvalidConfigurationError`.
  * @packageDocumentation
  */
-import * as Evm from '../modules/Evm.js'
-import * as EvmFunder from '../modules/EvmFunder.js'
-import * as EvmRoute from '../modules/EvmRoute.js'
+import * as FileStore from '../modules/FileStore.js'
 
-export { Evm, EvmFunder, EvmRoute }
+export * from './evm-portable.js'
+export { FileStore }

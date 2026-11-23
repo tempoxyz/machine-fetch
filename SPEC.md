@@ -92,23 +92,25 @@ are package entry points.
 machine-fetch                      MachineFetch, Payment, Policy, Funder, Budget, Errors
 machine-fetch/mppx                 MppxFetch: existing mppx clients, the CLI extension, challenges
 machine-fetch/x402                 X402Fetch: official x402 client adapter
-machine-fetch/evm                  Evm, EvmFunder, EvmRoute: Viem tokens and exact-output routes
-machine-fetch/cross-chain          CrossChain, CrossChainFunder, OperationStore: exact-output relay
-                                   orchestration and the stores' record format
-machine-fetch/relay                RelayProtocolRoute: Relay Protocol route
-machine-fetch/stargate             StargateRoute: Stargate OFT route from Tempo
-machine-fetch/privy                PrivyRoute: Privy wallet-action swap and relay routes
-machine-fetch/stores/*             MemoryStore, LocalStorageStore, FileStore operation stores
+machine-fetch/evm                  Everything chain-specific, on EVM chains:
+                                   Evm: Viem tokens, limits, and accounts
+                                   EvmFunder, EvmRoute: same-chain exact-output swaps
+                                   CrossChainFunder, CrossChain: exact-output relay orchestration
+                                   RelayProtocolRoute, StargateRoute, PrivyRoute: provider routes
+                                   OperationStore, MemoryStore, LocalStorageStore, FileStore:
+                                   durable operations and the stores' record format
 ```
 
 `viem` is a required peer dependency. The root entry `machine-fetch` and every entry except
 `machine-fetch/mppx` must load without the `mppx` package installed, at runtime and in their
-declarations; `mppx` is an optional peer needed only by `machine-fetch/mppx`. x402, Privy, Relay
-Protocol, Stargate, and the stores load only from their own subpaths.
+declarations; `mppx` is an optional peer needed only by `machine-fetch/mppx`, and the optional
+`@x402/core` and `@x402/fetch` peers only by `machine-fetch/x402`. Every module of `machine-fetch/evm` is
+tree-shakable: a bundle that imports one module, such as `MemoryStore`, includes no other module's
+implementation, such as the Relay or Stargate routes.
 
 No entry may run timers, random values, I/O, or `new AbortController()` at module scope, so every
-entry except `machine-fetch/stores/file` loads in workerd. Outside Node.js (no `node` export
-condition), `machine-fetch/stores/file` resolves to a stand-in whose `FileStore.create` throws
+entry loads in workerd. Outside Node.js (no `node` export condition), `machine-fetch/evm` resolves
+to a build whose `FileStore` is a stand-in: `FileStore.create` throws
 `Errors.InvalidConfigurationError` ("FileStore needs Node.js filesystem access").
 
 ### Naming
@@ -362,8 +364,7 @@ After metadata resolution and policy validation, and before funding, machine-fet
 signed. The hook may return `{ commit, release }`, and machine-fetch calls exactly one of them, at
 most once. `release` runs when funding or signing fails, so nothing was sent. `commit` runs when a
 credential may have reached the server: the paid request returned a response or failed after
-signing, or `MppxFetch` handed the credential to the host (`MppxFetch.extension` commits when
-`preparePayment` returns; `MppxFetch.createCredential` commits after signing).
+signing, or `MppxFetch.extension` handed the payment to the host, when `preparePayment` returns.
 
 ### Budget
 
@@ -613,13 +614,13 @@ the configured funders' contexts: the built-in Tempo context sets only `autoSwap
 object context, and a non-object host context for a Tempo payment is rejected with
 `Errors.InvalidConfigurationError`.
 
-A host that drives an mppx client itself calls `MppxFetch.createCredential(mppx, response, options)`
-with the 402 response and an extension. mppx selects the challenge; the extension resolves, checks
-policy, and funds it; only then does mppx sign. Any rejection, or cancellation observed before
-signing, stops signing, and a credential that answers a different challenge than the one checked
-rejects with `Errors.InvalidConfigurationError`. Running the extension from mppx's
-`onChallengeReceived` or another event listener is unsupported: mppx ignores listener errors, so a
-policy rejection there would not stop signing.
+A host that drives an mppx client itself selects the challenge with mppx (`mppx.preparePayment(response)`),
+passes it to the extension's `preparePayment`, and signs with the returned `credentialContext` only once
+that resolves. The extension resolves, checks policy, and funds the payment; any rejection means
+nothing may be signed. The payment counts as settled when `preparePayment` returns, so the host
+checks its own cancellation before signing and sends only a credential for the challenge it
+prepared. Running the extension from mppx's `onChallengeReceived` or another event listener is
+unsupported: mppx ignores listener errors, so a policy rejection there would not stop signing.
 
 Native MPP request bodies are method-defined. The adapter normalizes their common amount, asset,
 network, recipient, currency, and decimal fields. The amount must follow the atomic grammar, chain
@@ -1340,10 +1341,11 @@ An implementation conforms to this specification when:
 ## Built-in operation stores
 
 Operation persistence is explicitly selected; `CrossChainFunder.create` never defaults to volatile state.
-`stores/memory` exports `MemoryStore.create()` for tests and demos, isolated per factory call.
-`stores/local-storage` exports `LocalStorageStore.create({ prefix?, storage?, locks? })`, using browser
+Every store is exported from `machine-fetch/evm`.
+`MemoryStore.create()` is for tests and demos, isolated per factory call.
+`LocalStorageStore.create({ prefix?, storage?, locks? })` uses browser
 localStorage plus required origin-scoped exclusive Web Locks for claims and reference attachment.
-`stores/file` exports `FileStore.create({ directory })` for small Node applications on local POSIX filesystems;
+`FileStore.create({ directory })` is for small Node applications on local POSIX filesystems;
 it throws `Errors.OperationStoreError` when it cannot create the directory, and
 `Errors.InvalidConfigurationError` when the directory is not owned by the current user, is writable
 by group or others, or the platform has no user IDs.
