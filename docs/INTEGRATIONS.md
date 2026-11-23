@@ -387,7 +387,7 @@ Any policy or funding rejection means nothing may be signed. The result also car
 returns, so check your own cancellation before signing. Do not call `extension.preparePayment` from
 mppx's `onChallengeReceived` or another event listener: mppx ignores listener errors, so a policy
 rejection there would not stop the payment. To persist an `operationId` across restarts, key it by
-`Payment.requirementKey(MppxFetch.requirement(challenge))` and reuse it only for the same payment.
+`Payment.requirementKey({ requirement: MppxFetch.requirement(challenge) })` and reuse it only for the same payment.
 
 ## Cap total spend with a budget
 

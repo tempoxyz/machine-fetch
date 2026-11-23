@@ -622,7 +622,14 @@ type RefusalAmounts = Readonly<{
 }>;
 
 // @public
-const requirementKey: (requirement: PaymentRequirement) => string;
+const requirementKey: (options: requirementKey.Options) => string;
+
+// @public
+namespace requirementKey {
+    type Options = Readonly<{
+        requirement: PaymentRequirement;
+    }>;
+}
 
 // @public
 class SourceBalanceError extends InsufficientFundsError {

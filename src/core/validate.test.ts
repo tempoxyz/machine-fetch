@@ -245,7 +245,7 @@ describe('validate', () => {
     }
 
     test('encodes every term, with EVM addresses compared case-insensitively', () => {
-      expect(requirementKey(requirement)).toBe(
+      expect(requirementKey({ requirement })).toBe(
         JSON.stringify([
           'mpp',
           'tempo',
@@ -257,14 +257,14 @@ describe('validate', () => {
           'https://api.example.com/a:b',
         ]),
       )
-      expect(requirementKey({ ...requirement, asset: address, recipient: address })).toBe(
-        requirementKey(requirement),
-      )
+      expect(
+        requirementKey({ requirement: { ...requirement, asset: address, recipient: address } }),
+      ).toBe(requirementKey({ requirement }))
     })
 
     test('keeps a missing recipient and resource apart from any value', () => {
       const { recipient: _recipient, resource: _resource, ...bare } = requirement
-      expect(JSON.parse(requirementKey(bare)).slice(-2)).toEqual([null, null])
+      expect(JSON.parse(requirementKey({ requirement: bare })).slice(-2)).toEqual([null, null])
     })
 
     const solana = { ...requirement, network: 'solana:mainnet', asset: 'mint' }
@@ -274,7 +274,9 @@ describe('validate', () => {
       { name: 'resource', base: requirement, changed: { ...requirement, resource: 'https://a.b' } },
       { name: 'non-EVM asset case', base: solana, changed: { ...solana, asset: 'Mint' } },
     ])('changes with $name', ({ base, changed }) => {
-      expect(requirementKey(changed)).not.toBe(requirementKey(base))
+      expect(requirementKey({ requirement: changed })).not.toBe(
+        requirementKey({ requirement: base }),
+      )
     })
   })
 })

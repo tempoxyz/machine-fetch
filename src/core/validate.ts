@@ -45,7 +45,9 @@ export function assetKey(asset: Readonly<{ network: string; asset: string }>): s
  * resource, encoded unambiguously (network and resource values themselves contain colons), with EVM
  * addresses compared case-insensitively.
  */
-export function requirementKey(requirement: PaymentRequirement): string {
+export function requirementKey({
+  requirement,
+}: Readonly<{ requirement: PaymentRequirement }>): string {
   const { network } = requirement
   return JSON.stringify([
     requirement.protocol,

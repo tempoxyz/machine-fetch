@@ -6,6 +6,6 @@
 
 Removed `MppxFetch.createCredential` and `MppxFetch.CredentialClient`. A host that drives mppx itself calls `MppxFetch.extension(options).preparePayment({ challenge, operationId })` and signs with the returned `credentialContext`, which also returns the funding receipt.
 
-Added `Payment.requirementKey(requirement)`, the identity of a payment's terms that cross-chain operations record, so a host can persist an `operationId` and reuse it only for the same payment.
+Added `Payment.requirementKey({ requirement })`, the identity of a payment's terms that cross-chain operations record, so a host can persist an `operationId` and reuse it only for the same payment.
 
 The package no longer ships TypeScript sources, source maps, declaration maps, or `SPEC.md`.

@@ -175,7 +175,7 @@ export function crossChainFunder(options: CrossChainFunderOptions): CrossChainFu
     if (sources.length === 0)
       throw new NoRouteError('Cross-chain source and destination currencies do not match')
     assertOperationId(operationId)
-    const requirementKey = requirementKeyOf(requirement)
+    const requirementKey = requirementKeyOf({ requirement })
     const deadline = Date.now() + policy.deadlineMs
     // Once funding work starts, another worker sharing this ID may claim and submit it at any time,
     // so expiry and cancellation always require reconciliation.

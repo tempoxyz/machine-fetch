@@ -897,11 +897,22 @@ type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
 The identity of a payment's terms, the key a cross-chain operation records as its `requirementKey`: two requirements with the same key are the same payment. Persist it beside an `operationId` to reuse that ID only for the same payment after a restart.
 
 ```ts
-const key = Payment.requirementKey(MppxFetch.requirement(challenge))
+const key = Payment.requirementKey({ requirement: MppxFetch.requirement(challenge) })
 ```
 
 ```ts
-const requirementKey: (requirement: Payment.Requirement) => string
+const requirementKey: (options: requirementKey.Options) => string
+```
+
+#### `Payment.requirementKey.Options`
+
+Options for `requirementKey`.
+
+```ts
+type Options = Readonly<{
+        /** The payment terms to identify. */
+        requirement: Payment.Requirement;
+    }>;
 ```
 
 #### `Payment.BeforePayment`
