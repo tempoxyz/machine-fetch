@@ -1367,7 +1367,10 @@ describe('submit', () => {
       from: baseUsdcAccount(relayAccount.address),
       to: tempoOusdAccount(relayAccount.address),
     })
-    const { route, quote, source } = await quoted({ request })
+    const { quote } = await quoted({ request })
+    // A fresh client, which has not prepared a fee-capped transaction for this chain, so viem
+    // prepares the legacy one the chain now asks for, and the fee check refuses it.
+    const { route, source } = setup({ request })
     source.state.legacy = true
     await expect(route.submit({ quote, request })).rejects.toThrow(
       error('Relay Protocol gas exceeds the quoted fee'),
