@@ -89,12 +89,14 @@ await runLocal(async (local) => {
             assert.equal(await rootBalance(local.tempoUsdc), 0n)
             assert.equal(await remaining(), once)
           }
-          // Without the limit, the swap passes a single-spend check and reverts in simulation,
-          // which mppx reports as the key's spending limit before signing.
+          // Without the limit, the swap passes a single-spend check and fails before it is sent:
+          // viem 2.58 and later refuse it against the key's limit, earlier releases see it revert in
+          // simulation.
           await assert.rejects(
             swap(wallet as never, local.tempoUsdc, url),
-            { name: 'SpendingLimitExceededError' },
-            'an unbudgeted swap through the key must revert',
+            (error: Error) =>
+              error.name === 'SpendingLimitExceededError' || /reverted/.test(error.message),
+            'an unbudgeted swap through the key must fail before it is sent',
           )
           await unchanged()
           // With it, the swap is never offered: payment uses the balance, which holds no USDC.
