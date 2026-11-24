@@ -66,13 +66,12 @@ even after the caller cancels or the acquisition times out with `Funder.FundingR
 queued payment cannot buy the same shortfall twice. Nothing reserves a balance between preparation
 and payment, so concurrent payments from one account can count the same balance.
 
-The built-in Tempo funder vouches only for its configured tokens, and only on charges. Every
-auto-swap input it offers has the requested token's decimals, so mppx's cap keeps each swap's input
-within the missing amount plus `maxSlippageBps` at parity, whatever the DEX quotes. Tempo auto-swap
-enforces `maxFundingSpend`: it offers an input only when that input's ceiling covers parity plus
-slippage, and passes that bound to mppx as `maxAmountIn`, which caps the DEX approve and pull
-whatever the quote. mppx only swaps from the inputs machine-fetch lists (`fallback: false`). mppx's
-machine-token route is still marked `unboundedFunding` and is rejected under any ceiling.
+machine-fetch no longer funds Tempo payments itself. mppx's `tempo.charge({ autoSwap })` swaps on
+its own terms (`tokenIn`, `fallback`, `slippage`, `maxAmountIn`), and machine-fetch's funding policy,
+`maxFundingSpend` included, does not bound it. mppx refuses those swaps and its machine-token route
+whenever spend options (`maxPayment`, `authorize`, or `funders`) are set, so a payment that reaches
+`MppxFunder` debits only its own asset, and a `maxFundingSpend` there bounds only the configured
+funders. Cap a swapping mppx client with the method's `maxAmount`.
 
 Cross-chain funders contact and execute only routes supplied by the application. Named adapters
 are opt-in convenience integrations, not an endorsement or automatic trust grant. Relay quotes are
@@ -133,9 +132,8 @@ evidence in place of the destination balance.
 Funding caps are per-operation, asset-denominated maximum debits, including all gas and approval
 costs. A route must validate those maxima against the transactions it signs; an estimate is not
 a bound. Missing accounting fails closed when caps are enabled. A payment client that can fund a
-payment itself with debits it cannot bound, such as mppx's Tempo machine-token route and its fee
-token, marks the requirement `unboundedFunding`; any funding cap then rejects it before signing,
-whichever funder matches. Payment price limits do not cap
+payment itself with debits it cannot bound marks the requirement `unboundedFunding`; any funding
+cap then rejects it before signing, whichever funder matches. Payment price limits do not cap
 bridge fees. `Funder.quote` is read-only, and `Payment.quote` re-checks every quote against
 `maxFundingSpend`. Replenishment leaves wallet inventory, and separate operation IDs do not reserve
 that inventory or provide a cumulative spending budget.

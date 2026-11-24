@@ -32,7 +32,7 @@ Public names follow the ox and Mppx conventions so a reader can predict them. Ap
 new export.
 
 - Every export belongs to a PascalCase module in `src/modules/`, re-exported by a subpath entry in
-  `src/entries/`: `MachineFetch`, `Payment`, `Policy`, `Funder`, `Errors`, `MppxFetch`,
+  `src/entries/`: `MachineFetch`, `Payment`, `Policy`, `Funder`, `Errors`, `MppxFunder`,
   `X402Fetch`, `EvmFunder`, `EvmRoute`, `Evm`, `CrossChainFunder`, `CrossChain`,
   `RelayProtocolRoute`, `StargateRoute`, `PrivyRoute`, `MemoryStore`, `LocalStorageStore`, `FileStore`.
   Subpaths are flat: `machine-fetch/mppx`, not `machine-fetch/adapters/mppx`.
@@ -46,7 +46,7 @@ new export.
 - A module's main type shares its name: `Funder.Funder`, `MachineFetch.MachineFetch`.
 - Functions are `create` when they build something new and `from` when they adapt or validate an
   input: `MachineFetch.create`, `EvmFunder.create`, `EvmRoute.from`. `client` adapts an existing
-  protocol client into a `Payment.Client`: `MppxFetch.client`, `X402Fetch.client`. A provider with several route kinds names each:
+  protocol client into a `Payment.Client`: `X402Fetch.client`. A provider with several route kinds names each:
   `PrivyRoute.evm`, `PrivyRoute.crossChain`.
 - Attach types specific to one function as a namespace on it: `create.Options`, `create.ErrorType`.
   Module functions are `const` aliases of the implementation, typed with a public signature.

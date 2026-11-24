@@ -1,7 +1,12 @@
 import { Challenge, Credential, Method, Errors as MppxErrors, z } from 'mppx'
 import { Budget, Mppx, type Spend } from 'mppx/client'
 import { describe, expect, test, vi } from 'vitest'
-import { InvalidConfigurationError, InvalidPaymentError, NoRouteError } from '../core/errors.js'
+import {
+  InvalidConfigurationError,
+  InvalidPaymentError,
+  LimitExceededError,
+  NoRouteError,
+} from '../core/errors.js'
 import { requirementKey } from '../core/validate.js'
 import type { FundContext, Funder } from '../interfaces/funder.js'
 import type { PaymentRequirement } from '../interfaces/payment.js'
@@ -166,16 +171,18 @@ describe('mppxFunder fund', () => {
     expect(Object.isFrozen(call?.context)).toBe(true)
   })
 
-  test.each<{ name: string; operationId?: (context: Spend.Context) => string }>([
-    { name: 'a random operation ID per payment' },
-    { name: 'the configured operation ID', operationId: ({ challenge }) => `op-${challenge.id}` },
-  ])('funds under $name', async ({ operationId }) => {
+  test.each<{ name: string; configured: boolean }>([
+    { name: 'a random operation ID per payment', configured: false },
+    { name: 'the configured operation ID', configured: true },
+  ])('funds under $name', async ({ configured }) => {
     const { funder, calls } = recording('source')
-    const fund = mppxFunder({ funders: [funder], ...(operationId ? { operationId } : {}) })
+    let payment = 0
+    const operationId = ({ challenge }: Spend.Context) => `op-${challenge.id}-${payment++}`
+    const fund = mppxFunder({ funders: [funder], ...(configured ? { operationId } : {}) })
     await fund.fund(requirement, context())
     await fund.fund(requirement, context())
     const ids = calls.map((call) => call.context.operationId)
-    if (operationId) expect(ids).toEqual(['op-challenge-1', 'op-challenge-1'])
+    if (configured) expect(ids).toEqual(['op-challenge-1-0', 'op-challenge-1-1'])
     else expect(new Set(ids).size).toBe(2)
     expect(calls.every((call) => call.context.payer === undefined)).toBe(true)
     expect(calls.every((call) => !call.context.signal.aborted)).toBe(true)
@@ -234,6 +241,60 @@ describe('mppxFunder fund', () => {
     const funder: Funder = { name: 'source', prepare: () => Promise.reject(refusal) }
     await expect(mppxFunder({ funders: [funder] }).fund(requirement, context())).rejects.toBe(
       refusal,
+    )
+  })
+
+  const reused = new LimitExceededError('Operation already funded a payment', {
+    hint: 'Return a new operation ID from `operationId` for each payment.',
+  })
+
+  test('rejects a second payment under an operation ID that funded one', async () => {
+    const { funder } = recording('source')
+    const funded = mppxFunder({ funders: [funder], operationId: () => 'op' })
+    await funded.fund(requirement, context())
+    await expect(funded.fund(requirement, context())).rejects.toStrictEqual(reused)
+    expect(funder.prepare).toHaveBeenCalledOnce()
+  })
+
+  test('lets a payment retry under an operation ID whose funding failed', async () => {
+    const refusal = new NoRouteError('No route can fund the payment')
+    const prepare = vi.fn().mockRejectedValueOnce(refusal).mockResolvedValueOnce(undefined)
+    const funded = mppxFunder({ funders: [{ name: 'source', prepare }], operationId: () => 'op' })
+    await expect(funded.fund(requirement, context())).rejects.toBe(refusal)
+    await expect(funded.fund(requirement, context())).resolves.toBe(undefined)
+    expect(prepare).toHaveBeenCalledTimes(2)
+  })
+
+  test('rejects a concurrent payment under an operation ID that is funding one', async () => {
+    let release = () => {}
+    const prepare = vi.fn(
+      () => new Promise<undefined>((resolve) => (release = () => resolve(undefined))),
+    )
+    const funded = mppxFunder({ funders: [{ name: 'source', prepare }], operationId: () => 'op' })
+    const first = funded.fund(requirement, context())
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalledOnce())
+    await expect(funded.fund(requirement, context())).rejects.toStrictEqual(reused)
+    release()
+    await first
+  })
+
+  test('forgets the oldest funded operation ID past 10,000', async () => {
+    const { funder } = recording('source')
+    let next = 0
+    const funded = mppxFunder({ funders: [funder], operationId: () => `op-${next++}` })
+    for (let i = 0; i <= 10_000; i++) await funded.fund(requirement, context())
+    next = 0
+    await expect(funded.fund(requirement, context())).resolves.toBe(undefined)
+    next = 10_000
+    await expect(funded.fund(requirement, context())).rejects.toStrictEqual(reused)
+  })
+
+  test('rejects credential context from a funder, which mppx cannot use', async () => {
+    const funder = { name: 'source', prepare: async () => ({ context: { swap: true } }) } as never
+    await expect(
+      mppxFunder({ funders: [funder] }).fund(requirement, context()),
+    ).rejects.toStrictEqual(
+      new InvalidConfigurationError('mppx funders cannot provide credential context'),
     )
   })
 

@@ -1,5 +1,5 @@
 import type { Spend } from 'mppx/client'
-import { InvalidConfigurationError } from '../core/errors.js'
+import { InvalidConfigurationError, LimitExceededError } from '../core/errors.js'
 import { immutableSnapshot } from '../core/immutable.js'
 import { createFunding } from '../core/prepare.js'
 import { neverAborted } from '../core/time.js'
@@ -69,18 +69,37 @@ export function mppxFunder(options: MppxFunderOptions): Spend.Funder {
   if (operationId !== undefined && typeof operationId !== 'function')
     throw new InvalidConfigurationError('operationId must be a function')
   const funding = createFunding(options)
+  // One operation funds one payment: a second payment under an ID that funded one, or is funding
+  // one, would make a durable funder resume or reject the earlier operation instead.
+  const funded = new Set<string>()
+  const inFlight = new Set<string>()
   return Object.freeze({
     async fund(requirement: Spend.Requirement, context: Spend.Context) {
       const id = operationId ? operationId(context) : crypto.randomUUID()
       assertOperationId(id)
-      await funding(
-        mppxRequirement({ requirement, challenge: context.challenge }),
-        Object.freeze({
-          operationId: id,
-          signal: context.signal ?? neverAborted(),
-          ...(payer === undefined ? {} : { payer }),
-        }),
-      )
+      if (funded.has(id) || inFlight.has(id))
+        throw new LimitExceededError('Operation already funded a payment', {
+          hint: 'Return a new operation ID from `operationId` for each payment.',
+        })
+      inFlight.add(id)
+      try {
+        const prepared = await funding(
+          mppxRequirement({ requirement, challenge: context.challenge }),
+          Object.freeze({
+            operationId: id,
+            signal: context.signal ?? neverAborted(),
+            ...(payer === undefined ? {} : { payer }),
+          }),
+        )
+        // mppx signs without funder context, so a funder that relies on it must fail closed.
+        if (prepared?.context !== undefined)
+          throw new InvalidConfigurationError('mppx funders cannot provide credential context')
+        funded.add(id)
+        // Keeps the latest 10,000 funded IDs, as `MachineFetch.create` does.
+        if (funded.size > 10_000) funded.delete(funded.values().next().value as string)
+      } finally {
+        inFlight.delete(id)
+      }
     },
   })
 }

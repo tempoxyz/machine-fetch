@@ -269,8 +269,7 @@ created: `name`, `enforcesFundingSpend` (true only when exactly `true`), and bou
 requirement vouches for nothing. To vouch for metadata, `resolve` returns a `Funder.Resolution`: the
 requirement plus `trusted`, the fields (`currency`, `decimals`) whose values come from integrator
 configuration, never from the server. A currency `maxPayment` uses only vouched fields, and a
-malformed resolution throws `Errors.InvalidConfigurationError`. The built-in Tempo funder vouches for
-both from its configured tokens, `EvmFunder.create` for `decimals` and, when the configured token
+malformed resolution throws `Errors.InvalidConfigurationError`. `EvmFunder.create` vouches for `decimals` and, when the configured token
 has one, `currency`, and `CrossChainFunder.create` for the destination's configured `currency` and
 `decimals`. Resolution must preserve the selected payment's protocol, method, intent, network,
 asset, amount, recipient, resource, and `unboundedFunding`, and keep any currency and decimals the
@@ -593,7 +592,14 @@ the payment's authorization. It neither authorizes nor tracks payments: mppx own
   [Payment operations](#payment-operations).
 - `operationId(context)` returns the payment's operation ID, under which cross-chain funders record
   durable operations; return the ID persisted for the request to recover funding interrupted by a
-  crash. Without it, each payment gets a random ID.
+  crash. Without it, each payment gets a random ID. A payment under an ID the funder already
+  funded, or is funding, rejects with `Policy.LimitExceededError` before funding; an ID whose funding
+  failed may fund again. Tracking is in memory, per funder, and keeps the latest 10,000 funded IDs.
+- mppx signs without funder context, so a funder's preparation that returns `context` rejects with
+  `Errors.InvalidConfigurationError`.
+- mppx turns off its own funding (its Tempo machine-token route and `autoSwap`) whenever spend
+  options, `funders` included, are set, so a payment `MppxFunder` sees debits only its asset;
+  `unboundedFunding` is never set for it.
 - Options are validated when it is created: a non-object, an empty `funders`, an invalid `payer`
   or `operationId`, invalid policy, or a `MachineFetch.create`-only option (`maxPayment`,
   `authorize`, `tokens`, `allowRepay`, an `on<Event>` observer) throws

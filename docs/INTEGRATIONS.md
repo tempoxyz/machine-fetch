@@ -62,7 +62,6 @@ const mppx = Mppx.create({
     MppxFunder.from({
       funders: [funding],
       payer: account.address,
-      operationId: () => operationId,
       maxSlippageBps: 50,
     }),
   ],
@@ -84,7 +83,8 @@ the wallet's balance. A rejection stops signing, mppx releases the payment's aut
   another one before any funds move.
 - `operationId` returns the operation ID for each payment, under which cross-chain funding records
   its work. Return the ID persisted for the request to resume funding after a crash; it defaults
-  to a random ID per payment.
+  to a random ID per payment. Return a new ID for each payment: one funder rejects a payment under
+  an ID it already funded, or is funding, with `Policy.LimitExceededError` before funding.
 - `MppxFunder.from` rejects `maxPayment`, `authorize`, and `tokens`, which belong to `Mppx.create`,
   and the `MachineFetch.create` observers with `Errors.InvalidConfigurationError`.
 - mppx refuses sessions and subscriptions whenever spending options are set, so funders see only

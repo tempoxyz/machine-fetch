@@ -174,8 +174,10 @@ export async function verifyTempo() {
           }),
         ],
         maxPayment: { value: formatUnits(paymentAmount, 6), currency: 'USD' },
+        // Room past the two settled payments, so the later rejection checks reach method
+        // selection rather than an exhausted budget.
         authorize: Budget.create({
-          total: { value: formatUnits(2n * paymentAmount, 6), currency: 'USD' },
+          total: { value: formatUnits(4n * paymentAmount, 6), currency: 'USD' },
         }),
         maxPaymentRetries: 1,
         polyfill: false,
