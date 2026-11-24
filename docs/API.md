@@ -9,7 +9,7 @@ Behavior is specified in [SPEC.md](../SPEC.md); guides are in [INTEGRATIONS.md](
 | [`machine-fetch`](#machine-fetch) | [`Budget`](#budget), [`Errors`](#errors), [`Funder`](#funder), [`MachineFetch`](#machinefetch), [`Payment`](#payment), [`Policy`](#policy) |
 | [`machine-fetch/cross-chain`](#machine-fetchcross-chain) | [`CrossChain`](#crosschain), [`CrossChainFunder`](#crosschainfunder), [`PrivyRoute`](#privyroute), [`RelayProtocolRoute`](#relayprotocolroute), [`StargateRoute`](#stargateroute) |
 | [`machine-fetch/evm`](#machine-fetchevm) | [`Evm`](#evm), [`EvmFunder`](#evmfunder), [`EvmRoute`](#evmroute) |
-| [`machine-fetch/mppx`](#machine-fetchmppx) | [`MppxFetch`](#mppxfetch) |
+| [`machine-fetch/mppx`](#machine-fetchmppx) | [`MppxFunder`](#mppxfunder) |
 | [`machine-fetch/stores`](#machine-fetchstores) | [`FileStore`](#filestore), [`LocalStorageStore`](#localstoragestore), [`MemoryStore`](#memorystore), [`OperationStore`](#operationstore) |
 | [`machine-fetch/x402`](#machine-fetchx402) | [`X402Fetch`](#x402fetch) |
 
@@ -578,20 +578,18 @@ type TrustedField = 'currency' | 'decimals';
 
 ### `MachineFetch`
 
-The paid Fetch function. `create` builds it from any protocol client, such as an mppx client adapted by `MppxFetch.client` in `machine-fetch/mppx`.
+The paid Fetch function. `create` builds it from any protocol client, such as an x402 client adapted by `X402Fetch.client` in `machine-fetch/x402`. mppx clients enforce their own limits and take machine-fetch funders through `MppxFunder.from` in `machine-fetch/mppx`.
 
 #### `MachineFetch.create`
 
-Creates a paid Fetch function from a protocol client, such as an mppx client adapted by `MppxFetch.client`, an x402 client adapted by `X402Fetch.client`, or a custom `Payment.Client`, plus funders, policy, and lifecycle callbacks.
+Creates a paid Fetch function from a protocol client, such as an x402 client adapted by `X402Fetch.client` or a custom `Payment.Client`, plus funders, policy, and lifecycle callbacks.
 
 ```ts
 import { MachineFetch } from 'machine-fetch'
-import { MppxFetch } from 'machine-fetch/mppx'
-import { Mppx, tempo } from 'mppx/client'
+import { X402Fetch } from 'machine-fetch/x402'
 
-const mppx = Mppx.create({ methods: [tempo.charge({ account })], polyfill: false })
 const fetchPaid = MachineFetch.create({
-  client: MppxFetch.client(mppx),
+  client: X402Fetch.client(x402),
   maxPayment: { value: '0.25', currency: 'USD' },
 })
 const response = await fetchPaid('https://api.example.com/data')
@@ -899,7 +897,7 @@ type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
 The identity of a payment's terms, the key a cross-chain operation records as its `requirementKey`. It identifies terms, not a purchase: two separate payments at the same price share a key, so use a fresh `operationId` for each new payment and the key only to confirm that a retry after a restart is for the payment an `operationId` was saved with.
 
 ```ts
-const key = Payment.requirementKey({ requirement: MppxFetch.requirement(challenge) })
+const key = Payment.requirementKey({ requirement: MppxFunder.requirement({ requirement, challenge }) })
 ```
 
 ```ts
@@ -1876,7 +1874,7 @@ type Options = Readonly<{
      * the limit cannot cover is refused with `Funder.FundingLimitError` (`setting: 'spendLimit'`)
      * before gas is estimated.
      */
-    spendLimit?: MppxFetch.AutoSwapSpendLimit | undefined;
+    spendLimit?: StargateRoute.SpendLimit | undefined;
     /**
      * Validate executable source debits, gas maxima, and quote validity before submission. Return
      * gas and other fees outside Relay's itemization: `quote` adds the relayer and app fees Relay
@@ -2103,7 +2101,7 @@ type Options = Readonly<{
      * fee. A quote either limit cannot cover is refused with `Funder.FundingLimitError`
      * (`setting: 'spendLimit'`) before gas is estimated.
      */
-    spendLimit?: MppxFetch.AutoSwapSpendLimit | undefined;
+    spendLimit?: StargateRoute.SpendLimit | undefined;
 }>;
 ```
 
@@ -2442,307 +2440,115 @@ interface EvmRoute
 
 ## `machine-fetch/mppx`
 
-Adapts mppx clients, which pay MPP and x402 challenges, for `MachineFetch.create` (`MppxFetch`). Requires the optional `mppx` peer dependency.
+Funds mppx client payments with machine-fetch funders (`MppxFunder`). Requires the optional `mppx` peer dependency for its types; mppx's own client enforces `maxPayment` and budgets.
 
-### `MppxFetch`
+### `MppxFunder`
 
-mppx integration: adapt an mppx client for `MachineFetch.create`, extend the mppx CLI, create credentials for hosts that drive mppx, or normalize an mppx challenge.
+Funds mppx payments with machine-fetch funders. mppx's client owns the paid request: its `maxPayment`, `authorize` (with `Budget.create`), `tokens`, and receipts. `from` turns funders such as an `EvmFunder` or a `CrossChainFunder` into one entry of its `funders` option.
 
-#### `MppxFetch.client`
+#### `MppxFunder.from`
 
-Adapts an mppx client into a payment client for `MachineFetch.create`, reusing its methods, transport, and raw fetch. mppx pays both MPP and x402 challenges: add the `evm` method for x402 offers on EVM chains. mppx does not expose its other create-time settings, so supply them again in `options`; `maxPaymentRetries` defaults to 1, so one request signs once. The client supplies Tempo auto-swap as its own funder: Tempo payments in pathUSD, USDC.e, or OUSD swap from the others atomically when the wallet lacks the requested token; see `autoSwap`.
-
-Create the mppx client with `polyfill: false`. A polyfilled `globalThis.fetch` pays without machine-fetch's limits, so this throws, and every request rejects, while any mppx wrapper replaces `globalThis.fetch`.
+Adapts machine-fetch funders into one mppx funder. mppx calls it after `maxPayment` and `authorize` pass and before it signs: it plans the payment against `maxFundingSpend`, `sameCurrencyOnly`, `maxSlippageBps`, and `deadlineMs`, then runs the first matching funder. A rejection stops signing, and mppx releases the payment's authorization. mppx's spend options accept only `charge` payments, so sessions and subscriptions are refused before any funder runs.
 
 ```ts
-import { MachineFetch } from 'machine-fetch'
-import { MppxFetch } from 'machine-fetch/mppx'
-import { Mppx, tempo } from 'mppx/client'
+import { EvmFunder } from 'machine-fetch/evm'
+import { MppxFunder } from 'machine-fetch/mppx'
+import { Budget, Mppx, tempo } from 'mppx/client'
 
-const mppx = Mppx.create({ methods: [tempo.charge({ account })], polyfill: false })
-const fetchPaid = MachineFetch.create({
-  client: MppxFetch.client(mppx),
+const mppx = Mppx.create({
+  methods: [tempo.charge({ account })],
   maxPayment: { value: '0.25', currency: 'USD' },
+  authorize: Budget.create({ total: { value: '5', currency: 'USD' } }),
+  funders: [MppxFunder.from({ funders: [EvmFunder.create({ routes })], payer: account.address })],
+  polyfill: false,
 })
+const response = await mppx.fetch('https://api.example.com/data')
 ```
 
 ```ts
-const client: <const methods extends Mppx.Methods, const transport extends Transport.AnyTransport>(client: MppxFetch.Client<methods, transport>, options?: client.Options<methods, transport>) => Payment.Client
+const from: (options: from.Options) => MppxFunder
 ```
 
-#### `MppxFetch.client.ErrorType`
+#### `MppxFunder.from.ErrorType`
 
-Errors `client` can throw while validating options.
+Errors `from` can throw while validating options.
 
 ```ts
 type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
 ```
 
-#### `MppxFetch.client.Options`
+#### `MppxFunder.from.FundErrorType`
 
-mppx create-time settings the existing client does not expose.
-
-```ts
-type Options<methods extends Mppx.Methods = Mppx.Methods, transport extends Transport.AnyTransport = Transport.Transport> = Readonly<Omit<Mppx.create.Config<methods, transport>, 'fetch' | 'methods' | 'onChallenge' | 'polyfill' | 'transport'> & MppxFetch.AutoSwapOptions>;
-```
-
-#### `MppxFetch.createCredential`
-
-Creates the credential for a 402 response, the supported pattern for hosts that drive an mppx client directly. mppx selects the challenge; the extension then resolves it, checks policy, and funds it; only then does mppx sign. Any rejection stops signing, and a credential that answers a different challenge than the one checked is rejected. Do not run the extension from mppx's `onChallengeReceived`, where mppx ignores its errors.
+Errors the returned funder's `fund` can reject with, which stop mppx from signing.
 
 ```ts
-import { MppxFetch } from 'machine-fetch/mppx'
-import { Mppx, tempo } from 'mppx/client'
-
-const mppx = Mppx.create({ methods: [tempo.charge({ account })], polyfill: false })
-const extension = MppxFetch.extension({ maxPayment: { value: '0.25', currency: 'USD' } })
-
-const challenge = await mppx.rawFetch(url)
-if (challenge.status === 402) {
-  const credential = await MppxFetch.createCredential(mppx, challenge, { extension, operationId })
-  const response = await mppx.rawFetch(url, { headers: { Authorization: credential } })
-}
+type FundErrorType = Errors.InvalidConfigurationErrorType | Policy.InvalidPaymentErrorType | Policy.LimitExceededErrorType | Funder.FundingErrorType | Funder.NoRouteErrorType | Funder.InsufficientFundsErrorType | Funder.SourceBalanceErrorType | Funder.FundingLimitErrorType | Funder.FundingRecoveryErrorType | Errors.OperationStoreErrorType | Errors.GlobalErrorType;
 ```
 
-```ts
-const createCredential: <const transport extends Transport.AnyTransport>(mppx: MppxFetch.CredentialClient<transport>, response: Transport.ResponseOf<transport>, options: createCredential.Options) => Promise<string>
-```
+#### `MppxFunder.from.Options`
 
-#### `MppxFetch.createCredential.ErrorType`
-
-Errors `createCredential` can throw before or while signing.
-
-```ts
-type ErrorType = Errors.InvalidConfigurationErrorType | Policy.InvalidPaymentErrorType | Policy.LimitExceededErrorType | Funder.FundingErrorType | Errors.GlobalErrorType;
-```
-
-#### `MppxFetch.createCredential.Options`
-
-Options for `createCredential`.
+Options for `from`.
 
 ```ts
 type Options = Readonly<{
-    /** Extension from mppxExtension whose policy and funders gate signing. */
-    extension: MppxExtension;
-    /** Method-specific credential context the host would pass to Mppx. */
-    credentialContext?: unknown;
     /**
-     * Caller-chosen operation ID. Persist it before calling so funding interrupted by a crash can be
-     * recovered; use one ID per payment.
-     * @default crypto.randomUUID()
+     * Ordered machine-fetch funders, such as an `EvmFunder` or a `CrossChainFunder.CrossChainFunder`. As in
+     * `MachineFetch.create`, only the first whose `resolve` matches a payment prepares funds; a
+     * payment none matches is paid from the wallet's balance.
      */
-    operationId?: string | undefined;
-    /** Cancels preparation; checked again just before signing. */
-    signal?: AbortSignal | undefined;
-    /** Account that will sign the credential; see MppxExtension. */
+    funders: readonly Funder.Funder[];
+    /**
+     * Account that signs the mppx credentials. Funders that deliver funds to an account reject a
+     * payment they would fund for a different one. Unset, funders cannot check the payer.
+     */
     payer?: string | undefined;
-}>;
-```
-
-#### `MppxFetch.extension`
-
-Creates an mppx CLI extension backed by machine-fetch policy and funders. Each payment uses the host's operation ID, or a random one, and the host's signal, when it supplies one. Without `allowRepay`, one extension prepares at most one payment per operation ID.
-
-A host that drives mppx itself must call `createCredential`. Never call `preparePayment` from mppx's `onChallengeReceived` or another event listener: mppx ignores listener errors, so a policy rejection there would not stop signing.
-
-```ts
-const extension: (options?: extension.Options) => MppxExtension
-```
-
-#### `MppxFetch.extension.ErrorType`
-
-Errors `extension` can throw while validating options.
-
-```ts
-type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
-```
-
-#### `MppxFetch.extension.Options`
-
-Options for `extension`.
-
-```ts
-type Options = Readonly<MachineFetchOptions<unknown> & MppxFetch.AutoSwapOptions & {
-    /** Combines existing method context with context returned by a funder. */
-    compose?: ((current: unknown, prepared: unknown) => unknown) | undefined;
-}>;
-```
-
-#### `MppxFetch.requirement`
-
-Normalizes an mppx challenge into the payment requirement policy and funders evaluate.
-
-```ts
-const requirement: (challenge: Challenge.Challenge) => Payment.Requirement
-```
-
-#### `MppxFetch.AutoSwap`
-
-Tempo auto-swap settings for mppx charges. `false` never swaps; `true` swaps from the default inputs (pathUSD, USDC.e, and OUSD, on the Tempo chains Viem lists them for); `{ tokens }` also trusts and swaps from the given Viem tokens, first and in order, and `{ tokens, only: true }` swaps from those tokens alone. mppx swaps only from the inputs machine-fetch offers (`fallback: false`), and only inputs with the requested token's decimals are offered, so the parity bound on each swap's input holds in every input's units.
-
-```ts
-type AutoSwap = boolean | Readonly<{
     /**
-     * Viem tokens to swap from first, in order, on each Tempo chain in their `addresses`;
-     * addresses on other chains are ignored, and a token with no TIP-20 address is rejected.
-     * They are also trusted payment tokens: a Tempo payment in one resolves the token's
-     * `currency` and `decimals`, which a currency `maxPayment` needs. Each must declare a
-     * `currency`.
-     * @default []
+     * Returns the operation ID of the payment mppx is about to sign, which cross-chain funders
+     * record their durable operations under. Return the ID persisted for the request to recover
+     * funding interrupted by a crash; use one ID per payment.
+     * @default a random ID per payment
      */
-    tokens?: readonly Token[] | undefined;
-    /**
-     * `true` swaps only from `tokens`, never from the default inputs, which stay trusted payment
-     * tokens. Requires at least one token.
-     * @default false
-     */
-    only?: boolean | undefined;
-    /**
-     * Reads how much of a token the signer may still spend, in atomic units, or `undefined` when
-     * it is unrestricted: an access key's remaining spending limit, such as from Viem's
-     * `Actions.accessKey.getRemainingLimit`. It is read for the requested token, which must cover
-     * the payment amount, else `prepare` rejects with `Funder.FundingLimitError`, and for each
-     * input: a swap's `approve` of the DEX and the DEX's pull of the input each count against
-     * that limit, so an input is offered only when it covers twice the swap's maximum input. A
-     * failed read of an input skips that input; a failed read of the requested token rejects.
-     */
-    spendLimit?: MppxFetch.AutoSwapSpendLimit | undefined;
-    /**
-     * Reads the payer's balance of a Tempo token, in atomic units. With it, a payer that holds
-     * the requested token is not offered a swap, and the payment gets an `available` receipt;
-     * otherwise the swap is offered from the first input the payer holds at least the swap's
-     * maximum input of (the shortfall plus `maxSlippageBps`), and the payment gets an
-     * `acquired` receipt naming it, whose `input.quotedAmount` is that maximum. When no input
-     * qualifies, `prepare` rejects before signing with `Funder.NoRouteError`, whose cause holds
-     * one refusal per input. A failed read of an input skips that input; a failed read of the
-     * requested token rejects. Without it, a `spendLimit` or `maxFundingSpend` that rules out
-     * every input disables the swap instead, because the payer may already hold the requested
-     * token.
-     */
-    balance?: MppxFetch.AutoSwapBalance | undefined;
-    /**
-     * Return `true` to leave the payment to another settlement the method supports, such as a
-     * machine token mppx tries first: auto-swap is disabled for it, and no balance or limit is
-     * read. Called before any other read, for every payment the funder would prepare; the
-     * requested token is `requirement.asset`.
-     */
-    defer?: MppxFetch.AutoSwapDefer | undefined;
+    operationId?: ((context: Spend.Context) => string) | undefined;
+}> & Policy.Funding;
+```
+
+#### `MppxFunder.requirement`
+
+Converts the payment mppx hands its funders into a `Payment.Requirement`, the one `Payment.plan`, `Payment.quote`, and `Payment.requirementKey` take.
+
+```ts
+const funder = {
+  async fund(requirement, { challenge }) {
+    const key = Payment.requirementKey({
+      requirement: MppxFunder.requirement({ requirement, challenge }),
+    })
+  },
+} satisfies Spend.Funder
+```
+
+```ts
+const requirement: (options: requirement.Options) => Payment.Requirement
+```
+
+#### `MppxFunder.requirement.Options`
+
+Options for `requirement`.
+
+```ts
+type Options = Readonly<{
+    /** The payment mppx normalized from the selected challenge. */
+    requirement: Spend.Requirement;
+    /** The selected challenge; its `realm` becomes the requirement's `resource`. */
+    challenge: Spend.Context['challenge'];
 }>;
 ```
 
-#### `MppxFetch.AutoSwapBalance`
+#### `MppxFunder.MppxFunder`
 
-Balance of a Tempo token held by one payment's payer, in atomic units.
-
-```ts
-type AutoSwapBalance = (input: Readonly<{
-    network: string;
-    token: Address;
-    /** The account that will sign the payment, when the host supplied it. */
-    payer?: string | undefined;
-}>) => bigint | Promise<bigint>;
-```
-
-#### `MppxFetch.AutoSwapDefer`
-
-Whether another settlement takes a payment, so the Tempo funder must not swap for it.
+The funder `from` returns: an mppx `Spend.Funder` backed by machine-fetch funders.
 
 ```ts
-type AutoSwapDefer = (requirement: Payment.Requirement, context: Readonly<{
-    payer?: string | undefined;
-}>) => boolean | Promise<boolean>;
-```
-
-#### `MppxFetch.AutoSwapOptions`
-
-Tempo auto-swap setting shared by every mppx entry point.
-
-```ts
-type AutoSwapOptions = Readonly<{
-    /**
-     * Swaps into the requested Tempo stablecoin atomically with a charge, through mppx and the
-     * Tempo Stablecoin DEX, under machine-fetch's `maxSlippageBps` and `sameCurrencyOnly`. `false`
-     * never swaps; `{ tokens }` adds Viem tokens to trust and swap from first, and
-     * `{ tokens, only: true }` swaps from those tokens alone. Machine-fetch supplies this per
-     * payment, so it overrides the Tempo method's own `autoSwap`, and mppx swaps only from the
-     * inputs it offers (`fallback: false`). Each swap's input is capped at the shortfall (the whole
-     * amount when no `balance` reader measured it) plus `maxSlippageBps`, at parity, whatever the
-     * DEX quotes: machine-fetch passes that cap as `maxAmountIn` under `maxFundingSpend` or a
-     * measured shortfall, and mppx applies the same cap to its own deficit otherwise.
-     * `maxFundingSpend` is enforced: an input is offered only when its ceiling covers that cap.
-     * @default true
-     */
-    autoSwap?: MppxFetch.AutoSwap | undefined;
-}>;
-```
-
-#### `MppxFetch.AutoSwapSpendLimit`
-
-Remaining spendable amount of a Tempo token for one payment's signer.
-
-```ts
-type AutoSwapSpendLimit = (input: Readonly<{
-    /** Network of the token. */
-    network: string;
-    /** Token the limit applies to. */
-    token: Address;
-    /** Account that holds the token; its signer, such as an access key, carries the limit. */
-    owner: Address;
-}>) => bigint | undefined | Promise<bigint | undefined>;
-```
-
-#### `MppxFetch.Client`
-
-Public mppx client accepted by `MppxFetch.client`.
-
-```ts
-type Client<methods extends Mppx.Methods = Mppx.Methods, transport extends Transport.AnyTransport = Transport.Transport> = Readonly<{
-    methods: methods;
-    rawFetch: Mppx.Mppx<readonly [], transport>['rawFetch'];
-    transport: transport;
-}>;
-```
-
-#### `MppxFetch.CredentialClient`
-
-The part of an mppx client `mppxCreateCredential` drives: mppx's own challenge selection and signing. Any `Mppx.create` client fits.
-
-```ts
-type CredentialClient<transport extends Transport.AnyTransport = Transport.Transport> = Readonly<{
-    preparePayment(response: Transport.ResponseOf<transport>): Promise<Readonly<{
-        challenge: Challenge.Challenge;
-        createCredential(context?: never): Promise<string>;
-    }>>;
-}>;
-```
-
-#### `MppxFetch.Preparation`
-
-Credential context for mppx and, when a funder reported it, the funding evidence.
-
-```ts
-type Preparation = Readonly<{
-    /** Replaces the method-specific context supplied to credential creation. */
-    credentialContext?: unknown;
-    /** Funding evidence from the funder; not proof of payment settlement. */
-    funding?: Funder.Receipt | undefined;
-}>;
-```
-
-#### `MppxFetch.Extension`
-
-mppx CLI payment-extension contract, also usable by hosts that drive mppx directly.
-
-```ts
-interface Extension
-```
-
-#### `MppxFetch.PaymentClient`
-
-The payment client `client` returns: a `Payment.Client` that pays through Mppx.
-
-```ts
-interface PaymentClient extends PaymentClientBase<unknown>
+interface MppxFunder extends Spend.Funder
 ```
 
 ## `machine-fetch/stores`

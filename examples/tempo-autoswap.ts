@@ -1,16 +1,21 @@
-import { MachineFetch } from 'machine-fetch'
-import { MppxFetch } from 'machine-fetch/mppx'
 import { Mppx, tempo } from 'mppx/client'
 import { privateKeyToAccount } from 'viem/accounts'
-import { ousd } from 'viem/tokens'
+import { ousd, pathusd, usdce } from 'viem/tokens'
 
 const account = privateKeyToAccount(process.env.TEMPO_PRIVATE_KEY as `0x${string}`)
-const mppx = Mppx.create({ methods: [tempo.charge({ account })], polyfill: false })
-const fetchPaid = MachineFetch.create({
-  // pathUSD and USDC swap without configuration; this also spends OUSD, first.
-  client: MppxFetch.client(mppx, { autoSwap: { tokens: [ousd] } }),
-  maxPayment: { value: '0.25', currency: 'USD' },
-  maxSlippageBps: 50,
+const mppx = Mppx.create({
+  methods: [
+    tempo.charge({
+      account,
+      // Swaps from OUSD first, then from pathUSD and USDC.e, when the wallet lacks the charge
+      // currency. mppx refuses swaps under its spend options (maxPayment, authorize, funders), so
+      // the method caps each charge instead.
+      autoSwap: { tokenIn: [ousd], slippage: 0.5 },
+      currencies: [pathusd, usdce, ousd],
+      maxAmount: '0.25',
+    }),
+  ],
+  polyfill: false,
 })
 
-await fetchPaid('https://api.example.com/tempo-resource')
+await mppx.fetch('https://api.example.com/tempo-resource')

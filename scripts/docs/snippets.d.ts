@@ -73,7 +73,3 @@ declare function topUp(
   requirement: import('machine-fetch').Payment.Requirement,
   options: { idempotencyKey: string; signal: AbortSignal },
 ): Promise<void>
-declare function machineTokenCovers(
-  requirement: import('machine-fetch').Payment.Requirement,
-): boolean
-declare const spendLimit: import('machine-fetch/mppx').MppxFetch.AutoSwapSpendLimit
