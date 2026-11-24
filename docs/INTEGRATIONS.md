@@ -53,10 +53,9 @@ Tempo swaps. `MppxFunder.from` turns machine-fetch funders into one entry of its
 ```ts
 import { MppxFunder } from 'machine-fetch/mppx'
 import { Budget, Mppx, tempo } from 'mppx/client'
-import { ousd } from 'viem/tokens'
 
 const mppx = Mppx.create({
-  methods: [tempo.charge({ account, autoSwap: { tokenIn: [ousd], slippage: 0.5 } })],
+  methods: [tempo.charge({ account })],
   maxPayment: { value: '0.25', currency: 'USD' },
   authorize: Budget.create({ total: { value: '5', currency: 'USD' } }),
   funders: [
@@ -95,7 +94,9 @@ Tempo swaps are mppx's own: `tempo.charge({ autoSwap })` swaps from pathUSD, USD
 the requested token, atomically with the payment. `tokenIn` lists inputs to try first,
 `fallback: false` swaps from them alone, `slippage` is a percentage, and `maxAmountIn` caps each
 swap's input. mppx builds the swap while it signs, so machine-fetch's funding policy, including
-`maxFundingSpend`, does not govern it. Viem's `ousd` lists no Moderato address; on Moderato (chain
+`maxFundingSpend`, does not govern it, and it refuses swaps while `maxPayment`, `authorize`, or
+`funders` is set: cap a swapping client with the method's `maxAmount` instead, and keep funders on a
+separate client. Viem's `ousd` lists no Moderato address; on Moderato (chain
 `42431`), define it and swap from it alone:
 
 ```ts
@@ -108,8 +109,14 @@ const moderatoOusd = defineToken({
 })
 
 const mppx = Mppx.create({
-  methods: [tempo.charge({ account, autoSwap: { tokenIn: [moderatoOusd], fallback: false } })],
-  maxPayment: { value: '0.25', currency: 'USD' },
+  methods: [
+    tempo.charge({
+      account,
+      autoSwap: { tokenIn: [moderatoOusd], fallback: false },
+      currencies: [moderatoOusd],
+      maxAmount: '0.25',
+    }),
+  ],
   polyfill: false,
 })
 ```

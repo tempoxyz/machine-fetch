@@ -89,10 +89,11 @@ await runLocal(async (local) => {
             assert.equal(await rootBalance(local.tempoUsdc), 0n)
             assert.equal(await remaining(), once)
           }
-          // Without the limit, the swap passes a single-spend check and reverts in simulation.
+          // Without the limit, the swap passes a single-spend check and reverts in simulation,
+          // which mppx reports as the key's spending limit before signing.
           await assert.rejects(
             swap(wallet as never, local.tempoUsdc, url),
-            /reverted/,
+            { name: 'SpendingLimitExceededError' },
             'an unbudgeted swap through the key must revert',
           )
           await unchanged()

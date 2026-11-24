@@ -76,7 +76,7 @@ import { privateKeyToAccount } from 'viem/accounts'
 const account = privateKeyToAccount(process.env.TEMPO_PRIVATE_KEY as `0x${string}`)
 
 const mppx = Mppx.create({
-  methods: [tempo.charge({ account, autoSwap: true })],
+  methods: [tempo.charge({ account })],
   maxPayment: { value: '0.25', currency: 'USD' },
   authorize: Budget.create({ total: { value: '5', currency: 'USD' } }),
   // `funding`: an EvmFunder or CrossChainFunder (see Funding below).
@@ -90,11 +90,11 @@ const response = await mppx.fetch('https://api.example.com/data')
 ```sh
 node pay.js
 # → 402       0.10 USDC
-# → autoSwap  signs a pathUSD → USDC swap and the payment in one transaction
+# → funder    swaps into USDC before mppx signs
 # → 200 OK
 ```
 
-mppx owns the paid request: `maxPayment` and `authorize` cap every payment before anything is signed, and `tempo.charge({ autoSwap })` swaps pathUSD, USDC.e, or OUSD into the requested token, atomically with the payment, when the wallet lacks it. `MppxFunder.from` adds machine-fetch funders, which mppx runs after its limits pass and before it signs, under machine-fetch's funding policy (`maxSlippageBps`, `sameCurrencyOnly`, `maxFundingSpend`, `deadlineMs`). Create the client with `polyfill: false` so only `mppx.fetch` pays.
+mppx owns the paid request: `maxPayment` and `authorize` cap every payment before anything is signed. `MppxFunder.from` adds machine-fetch funders, which mppx runs after its limits pass and before it signs, under machine-fetch's funding policy (`maxSlippageBps`, `sameCurrencyOnly`, `maxFundingSpend`, `deadlineMs`). Create the client with `polyfill: false` so only `mppx.fetch` pays.
 
 ### Paying x402 endpoints
 
@@ -203,7 +203,7 @@ With mppx, pass mppx's own `Budget.create` from `mppx/client` as `authorize` to 
 
 ### Funding
 
-On Tempo, mppx's `tempo.charge({ autoSwap })` swaps atomically with the payment, with no funder. Elsewhere, funders run only when the wallet doesn't hold the requested token: the EVM funder swaps on the same chain; the cross-chain funder bridges through a route and records progress in an operation store.
+On Tempo, mppx's `tempo.charge({ autoSwap })` swaps atomically with the payment, with no funder; mppx refuses it while `maxPayment`, `authorize`, or `funders` is set, so cap that client with the method's `maxAmount` instead. Funders run only when the wallet doesn't hold the requested token: the EVM funder swaps on the same chain; the cross-chain funder bridges through a route and records progress in an operation store.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/funding-dark.svg">
