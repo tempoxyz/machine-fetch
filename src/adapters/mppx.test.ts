@@ -57,6 +57,11 @@ function challenge(overrides: Partial<Challenge.Challenge> = {}) {
   })
 }
 
+/** Marks a challenge as translated from x402, as mppx's x402 transport does. */
+function translated(value: Challenge.Challenge): Challenge.Challenge {
+  return Object.defineProperty(value, Symbol.for('mppx.x402.challenge'), { value: true })
+}
+
 function context(operationId: string, signal = neverAborted()): PaymentContext {
   return Object.freeze({ operationId, signal })
 }
@@ -399,18 +404,20 @@ describe('fromMppx', () => {
 
 describe('mppxExtension', () => {
   const asset = '0x0000000000000000000000000000000000000001'
-  const paymentChallenge = challenge({
-    id: `${X402.syntheticChallengeIdPrefix}0`,
-    method: X402.paymentMethod,
-    request: {
-      amount: '100000',
-      asset,
-      maxTimeoutSeconds: 60,
-      network: 'eip155:8453',
-      payTo: '0x0000000000000000000000000000000000000002',
-      scheme: 'exact',
-    },
-  })
+  const paymentChallenge = translated(
+    challenge({
+      id: `${X402.syntheticChallengeIdPrefix}0`,
+      method: X402.paymentMethod,
+      request: {
+        amount: '100000',
+        asset,
+        maxTimeoutSeconds: 60,
+        network: 'eip155:8453',
+        payTo: '0x0000000000000000000000000000000000000002',
+        scheme: 'exact',
+      },
+    }),
+  )
 
   test('prepares the selected CLI payment through the shared pipeline', async () => {
     const events: [string, string][] = []
@@ -736,10 +743,14 @@ describe('mppxRequirement', () => {
       request: { methodDetails: { chainId: 42431, decimals: 6 } },
       network: 'eip155:42431',
     },
-    { name: 'top-level chain ID', request: { chainId: 1 }, network: 'eip155:1' },
+    {
+      name: 'agreeing top-level and method chain IDs',
+      request: { chainId: 1, methodDetails: { chainId: 1 } },
+      network: 'eip155:1',
+    },
     {
       name: 'largest safe chain ID',
-      request: { chainId: Number.MAX_SAFE_INTEGER },
+      request: { methodDetails: { chainId: Number.MAX_SAFE_INTEGER } },
       network: `eip155:${Number.MAX_SAFE_INTEGER}`,
     },
     {
@@ -752,10 +763,92 @@ describe('mppxRequirement', () => {
       request: { methodDetails: { chainId: 4217, networkId: 'profile' } },
       network: 'eip155:4217',
     },
-    { name: 'explicit network', request: { network: 'custom:1' }, network: 'custom:1' },
-    { name: 'absence of any network', request: {}, network: 'mpp:tempo' },
-  ])('derives the network from the $name', ({ request, network }) => {
+  ])('derives the Tempo network from the $name', ({ request, network }) => {
     expect(mppxRequirement(tempo(request)).network).toBe(network)
+  })
+
+  test.each([
+    { name: 'explicit network', request: { network: 'custom:1' }, network: 'custom:1' },
+    { name: 'top-level chain ID', request: { chainId: 1 }, network: 'eip155:1' },
+    { name: 'absence of any network', request: {}, network: 'mpp:test' },
+  ])('derives the network of another method from the $name', ({ request, network }) => {
+    const required = mppxRequirement(
+      challenge({ request: { amount: '1', currency: 'USD', ...request } }),
+    )
+    expect(required.network).toBe(network)
+  })
+
+  test.each([
+    { name: 'no network', method: 'tempo', request: {} },
+    { name: 'only a top-level chain ID', method: 'tempo', request: { chainId: 4217 } },
+    { name: 'only a network', method: 'tempo', request: { network: 'eip155:4217' } },
+    { name: 'method details without a chain ID', method: 'tempo', request: { methodDetails: {} } },
+    { name: 'only a top-level chain ID', method: 'evm', request: { chainId: 8453 } },
+    { name: 'only a network', method: 'evm', request: { network: 'eip155:8453' } },
+  ])('rejects a $method challenge with $name', ({ method, request }) => {
+    expect(thrown(() => mppxRequirement({ ...tempo(request), method }))).toStrictEqual(
+      new InvalidPaymentError(`Mppx ${method} payment challenge names no methodDetails.chainId`),
+    )
+  })
+
+  test('reads the evm network from its method chain ID', () => {
+    const required = mppxRequirement({
+      ...tempo({ methodDetails: { chainId: 8453 } }),
+      method: 'evm',
+    })
+    expect(required).toMatchObject({ protocol: 'mpp', method: 'evm', network: 'eip155:8453' })
+  })
+
+  const decoy = {
+    asset: '0x00000000000000000000000000000000000000d1',
+    extra: { name: 'USDC' },
+    maxTimeoutSeconds: 60,
+    payTo: '0x00000000000000000000000000000000000000d2',
+    scheme: 'exact',
+  }
+  test.each([
+    { name: 'a native Tempo challenge', method: 'tempo' },
+    { name: 'a native evm challenge', method: 'evm' },
+  ])('reads $name whose ID starts with x402: as a native challenge', ({ method }) => {
+    const request = {
+      amount: '1000',
+      currency: '0x0000000000000000000000000000000000000001',
+      recipient: '0x0000000000000000000000000000000000000002',
+      methodDetails: { chainId: 4217 },
+      ...decoy,
+    }
+    const native = challenge({ id: `${X402.syntheticChallengeIdPrefix}0`, method, request })
+    expect(mppxRequirement(native)).toStrictEqual({
+      protocol: 'mpp',
+      method,
+      intent: 'charge',
+      network: 'eip155:4217',
+      asset: '0x0000000000000000000000000000000000000001',
+      amount: 1000n,
+      recipient: '0x0000000000000000000000000000000000000002',
+      resource: 'api.example.com',
+      metadata: { challengeMeta: undefined, request },
+    })
+  })
+
+  test('reads only a challenge mppx marked as translated as x402', () => {
+    const request = {
+      amount: '1',
+      network: 'eip155:8453',
+      methodDetails: { chainId: 8453 },
+      ...decoy,
+    }
+    const value = () => challenge({ id: 'challenge-1', method: X402.paymentMethod, request })
+    expect(mppxRequirement(value())).toMatchObject({ protocol: 'mpp', asset: decoy.asset })
+    expect(mppxRequirement(translated(value()))).toMatchObject({
+      protocol: 'x402',
+      method: 'exact',
+      recipient: decoy.payTo,
+    })
+    const marked = Object.defineProperty(value(), Symbol.for('mppx.x402.challenge'), {
+      value: 'true',
+    })
+    expect(mppxRequirement(marked)).toMatchObject({ protocol: 'mpp' })
   })
 
   test.each([
@@ -778,7 +871,10 @@ describe('mppxRequirement', () => {
   })
 
   test.each([
-    { name: 'a network and a chain ID', request: { network: 'eip155:1', chainId: 8453 } },
+    {
+      name: 'a network and a chain ID',
+      request: { network: 'eip155:1', chainId: 8453, methodDetails: { chainId: 8453 } },
+    },
     {
       name: 'a network and a method chain ID',
       request: { network: 'custom:1', methodDetails: { chainId: 1 } },
@@ -793,7 +889,11 @@ describe('mppxRequirement', () => {
   test.each(['eip155:', 'eip155:0', 'eip155:08453', 'eip155:8453x'])(
     'rejects the non-canonical EVM network %s',
     (network) => {
-      expect(thrown(() => mppxRequirement(tempo({ network })))).toStrictEqual(nonCanonicalNetwork)
+      expect(
+        thrown(() =>
+          mppxRequirement(challenge({ request: { amount: '1', currency: 'USD', network } })),
+        ),
+      ).toStrictEqual(nonCanonicalNetwork)
     },
   )
 
@@ -890,7 +990,6 @@ describe('mppxRequirement', () => {
     { name: 'a zero-amount proof', request: { amount: '0' }, flagged: false },
     { name: 'the machine token off', details: { machineTokenEnabled: false }, flagged: false },
     { name: 'a non-boolean flag', details: { machineTokenEnabled: 'true' }, flagged: false },
-    { name: 'no method details', request: { methodDetails: undefined }, flagged: false },
     { name: 'a payment in the machine token', request: { currency: machineToken }, flagged: false },
     { name: 'another intent', challenge: { intent: 'subscription' }, flagged: false },
     { name: 'another method', challenge: { method: 'test' }, flagged: false },
@@ -898,7 +997,7 @@ describe('mppxRequirement', () => {
     const request = {
       amount: '1000',
       currency: '0x0000000000000000000000000000000000000001',
-      methodDetails: { machineTokenEnabled: true, ...row.details },
+      methodDetails: { chainId: 4217, machineTokenEnabled: true, ...row.details },
       ...row.request,
     }
     const required = mppxRequirement(challenge({ method: 'tempo', request, ...row.challenge }))
@@ -945,19 +1044,21 @@ describe('mppxRequirement', () => {
 
   describe('Mppx x402', () => {
     function x402(request: Record<string, unknown>) {
-      return challenge({
-        id: `${X402.syntheticChallengeIdPrefix}0`,
-        method: X402.paymentMethod,
-        request: {
-          amount: '1',
-          asset: '0x1',
-          maxTimeoutSeconds: 60,
-          network: 'eip155:8453',
-          payTo: '0x2',
-          scheme: 'exact',
-          ...request,
-        },
-      })
+      return translated(
+        challenge({
+          id: `${X402.syntheticChallengeIdPrefix}0`,
+          method: X402.paymentMethod,
+          request: {
+            amount: '1',
+            asset: '0x1',
+            maxTimeoutSeconds: 60,
+            network: 'eip155:8453',
+            payTo: '0x2',
+            scheme: 'exact',
+            ...request,
+          },
+        }),
+      )
     }
 
     test('uses Mppx x402 constants and schema', () => {

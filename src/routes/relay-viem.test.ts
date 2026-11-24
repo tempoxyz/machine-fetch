@@ -1453,6 +1453,7 @@ describe('status', () => {
       clients: options.client === false ? {} : { [base.id]: destination.client },
       fetch: api.fetch,
       url: 'https://relay.test',
+      useDepositAddress: false,
       settled: new Map<string, bigint>(),
     }
     return { destination, api, viem }
@@ -1479,6 +1480,7 @@ describe('status', () => {
     data?: unknown
     expiresAt?: number
     source?: 'tempo' | 'base'
+    depositAddress?: boolean
     expected: 'refunded' | 'pending'
   }>([
     {
@@ -1508,29 +1510,47 @@ describe('status', () => {
       name: 'a Tempo deposit-address quote past its expiry and grace',
       source: 'tempo',
       expiresAt: (now - 61) * 1_000,
+      depositAddress: true,
       expected: 'refunded',
     },
     {
       name: 'a Tempo deposit-address quote within the grace',
       source: 'tempo',
       expiresAt: (now - 60) * 1_000,
+      depositAddress: true,
       expected: 'pending',
     },
     {
       name: 'a deposit-address quote on another chain',
       source: 'base',
       expiresAt: (now - 1_000) * 1_000,
+      depositAddress: true,
       expected: 'pending',
     },
     {
       name: 'a deposit-address quote without a source client',
       expiresAt: (now - 1_000) * 1_000,
+      depositAddress: true,
+      expected: 'pending',
+    },
+    {
+      name: 'a deposit-address quote whose order data deadline lapsed',
+      data: orderData(now - 1_000),
+      depositAddress: true,
+      expected: 'pending',
+    },
+    {
+      name: 'a Tempo deposit-address quote within its expiry whose order data deadline lapsed',
+      data: orderData(now - 1_000),
+      source: 'tempo',
+      depositAddress: true,
       expected: 'pending',
     },
   ])(
     'treats a request with no deposit for $name as $expected',
-    async ({ data, expiresAt, source, expected }) => {
-      const { viem } = check({ status: 'waiting' })
+    async ({ data, expiresAt, source, depositAddress, expected }) => {
+      const { viem: options } = check({ status: 'waiting' })
+      const viem = { ...options, useDepositAddress: depositAddress === true }
       const base = operation()
       const from = source === 'base' ? baseUsdcAccount(relayAccount.address) : base.request.from
       const clients = {

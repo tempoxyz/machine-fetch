@@ -240,7 +240,10 @@ operation ID. Rejection from the hook must abort credential creation and propaga
 When creating a credential fails or is cancelled after `beforePayment` resolved, the adapter calls
 `paymentFailed(error, context)` once for that payment and propagates the error; that payment's
 authorization is released and its operation ID may pay again, unless a later payment under the ID
-has since passed preparation.
+has since passed preparation. A failure that may follow a sent payment is not released: the mppx
+adapter counts a Tempo challenge that allows push mode (its \`methodDetails.supportedModes\` is absent
+or includes \`push\`) as paid when credential creation fails, since mppx broadcasts that payment
+before the credential exists, and reports the failure when the request settles.
 After `dispose()`, the bound `fetch` must reject without creating credentials.
 
 The adapter owns protocol negotiation, challenge ordering, credential creation, retry behavior, and
@@ -590,7 +593,11 @@ any mppx payment wrapper replaces `globalThis.fetch` or is the client's raw Fetc
 client with `polyfill: false`. Each request runs through a fresh mppx wrapper over the client's raw
 Fetch, so the client's own `onChallenge` and event handlers are not used.
 
-mppx selects native MPP or x402 challenges, creates their credentials, and retries requests. mppx
+mppx selects native MPP or x402 challenges, creates their credentials, and retries requests. Only a
+challenge mppx marks as translated from an x402 response is read as x402; any other challenge,
+whatever its ID, is read as the native challenge mppx signs. A native \`tempo\` or \`evm\` challenge
+must name \`methodDetails.chainId\`, which is the chain mppx signs on; a top-level \`network\` or
+\`chainId\` that differs from it is rejected with \`Policy.InvalidPaymentError\`. mppx
 event listeners are observational and swallow errors, so each request runs through a request-local
 mppx wrapper whose `onChallenge` hook calls `beforePayment` with that request's payment context and
 lets policy or funding failures stop credential creation.
