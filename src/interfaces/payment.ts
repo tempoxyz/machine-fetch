@@ -57,7 +57,9 @@ export type BeforePayment<context = never> = (
 
 /**
  * Reports that credential creation failed after {@link BeforePayment} resolved for `context`, so
- * nothing was signed or sent: the payment is released and `onPaymentFailed` fires.
+ * nothing was signed or sent: the payment is released and `onPaymentFailed` fires. A client that
+ * may have sent the payment while creating the credential, such as mppx's Tempo method in push mode,
+ * does not call it: the request's settlement counts that payment as paid and reports the failure.
  */
 export type PaymentFailed = (error: Error, context: PaymentContext) => void
 
@@ -93,7 +95,8 @@ export type BoundPaymentClient = Readonly<{
 export type PaymentClient<context = never> = Readonly<{
   /**
    * Bind the payment hooks. `beforePayment` rejection must stop signing and propagate to the
-   * caller; a signing failure after it resolved must be reported with `paymentFailed`. Declared as
+   * caller; a signing failure after it resolved must be reported with `paymentFailed`, unless the
+   * payment may have been sent while signing. Declared as
    * a property so the credential context type is checked strictly.
    */
   bind: (hooks: PaymentHooks<context>) => BoundPaymentClient

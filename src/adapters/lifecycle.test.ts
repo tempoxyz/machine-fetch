@@ -189,14 +189,14 @@ const tempoMethod = Method.from({
 
 const tempoAsset = '0x0000000000000000000000000000000000000001'
 
-function tempoChallenge(supportedModes?: readonly string[]): Response {
+function tempoChallenge(supportedModes?: readonly string[], amount = '100'): Response {
   const value = Challenge.from({
     id: 'challenge-1',
     intent: 'charge',
     method: 'tempo',
     realm: 'api.example.com',
     request: {
-      amount: '100',
+      amount,
       currency: tempoAsset,
       methodDetails: { chainId: 4217, ...(supportedModes ? { supportedModes } : {}) },
     },
@@ -208,7 +208,7 @@ function tempoChallenge(supportedModes?: readonly string[]): Response {
 }
 
 /** Signing for a Tempo challenge that fails, and a budget the payment reserves. */
-function failingTempo(supportedModes?: readonly string[]) {
+function failingTempo(supportedModes?: readonly string[], amount = '100') {
   const fail = new Error('broadcast failed')
   const sign = vi.fn(async () => {
     throw fail
@@ -217,21 +217,22 @@ function failingTempo(supportedModes?: readonly string[]) {
   const budget = createBudget({
     total: { network: 'eip155:4217', asset: tempoAsset, amount: 1000n },
   })
-  const server = vi.fn(async () => tempoChallenge(supportedModes))
+  const server = vi.fn(async () => tempoChallenge(supportedModes, amount))
   return { budget, fail, method, server, sign }
 }
 
 const tempoModes = [
-  { name: 'that names no modes', modes: undefined, sent: true },
-  { name: 'that allows push', modes: ['pull', 'push'], sent: true },
-  { name: 'that allows only pull', modes: ['pull'], sent: false },
+  { name: 'that names no modes', modes: undefined, amount: '100', sent: true },
+  { name: 'that allows push', modes: ['pull', 'push'], amount: '100', sent: true },
+  { name: 'that allows only pull', modes: ['pull'], amount: '100', sent: false },
+  { name: 'proof of zero that allows push', modes: undefined, amount: '0', sent: false },
 ] as const
 
 describe('Tempo payments whose signing fails', () => {
   test.each(tempoModes)(
     'keeps a Tempo payment $name spent only when mppx may have sent it',
-    async ({ modes, sent }) => {
-      const { budget, fail, method, server, sign } = failingTempo(modes)
+    async ({ amount, modes, sent }) => {
+      const { budget, fail, method, server, sign } = failingTempo(modes, amount)
       const failed: PaymentFailedEvent[] = []
       const fetch = mppxPaidFetch({
         methods: [method],
@@ -264,8 +265,8 @@ describe('Tempo payments whose signing fails', () => {
 
   test.each(tempoModes)(
     'createCredential keeps a Tempo payment $name spent only when mppx may have sent it',
-    async ({ modes, sent }) => {
-      const { budget, fail, method, server, sign } = failingTempo(modes)
+    async ({ amount, modes, sent }) => {
+      const { budget, fail, method, server, sign } = failingTempo(modes, amount)
       const failed: PaymentFailedEvent[] = []
       const mppx = Mppx.create({ methods: [method], fetch: server, polyfill: false })
       const extension = mppxExtension({
@@ -273,13 +274,15 @@ describe('Tempo payments whose signing fails', () => {
         onPaymentFailed: (event) => failed.push(event),
       })
       const options = { extension, operationId: 'op' }
-      await expect(mppxCreateCredential(mppx, tempoChallenge(modes), options)).rejects.toBe(fail)
+      await expect(mppxCreateCredential(mppx, tempoChallenge(modes, amount), options)).rejects.toBe(
+        fail,
+      )
       await flush()
       expect(failed.map((event) => [event.error, event.credentials])).toEqual([
         [fail, sent ? 1 : 0],
       ])
       expect(budget.spent().amount).toBe(sent ? 100n : 0n)
-      const retry = mppxCreateCredential(mppx, tempoChallenge(modes), options)
+      const retry = mppxCreateCredential(mppx, tempoChallenge(modes, amount), options)
       if (sent) await expect(retry).rejects.toBeInstanceOf(LimitExceededError)
       else await expect(retry).rejects.toBe(fail)
       expect(sign).toHaveBeenCalledTimes(sent ? 1 : 2)

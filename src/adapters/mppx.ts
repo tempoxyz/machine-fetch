@@ -397,10 +397,10 @@ function withAutoSwap(current: unknown, context: TempoContext): unknown {
 /**
  * Whether mppx may send the payment while it creates the credential: in push mode, mppx's Tempo
  * method broadcasts the transfer itself, and it allows push whenever the challenge names no modes.
- * A failure then may follow a sent payment.
+ * A failure then may follow a sent payment. A zero amount is a signed proof, which sends nothing.
  */
 function sendsWhileSigning(challenge: Challenge.Challenge): boolean {
-  if (challenge.method !== 'tempo') return false
+  if (challenge.method !== 'tempo' || challenge.request.amount === '0') return false
   const modes = recordField(challenge.request, 'methodDetails')?.supportedModes
   return !Array.isArray(modes) || modes.includes('push')
 }

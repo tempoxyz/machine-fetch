@@ -948,7 +948,8 @@ Adapter implemented by an MPP, x402, or future payment client. `context` is the 
 type Client<context = never> = Readonly<{
     /**
      * Bind the payment hooks. `beforePayment` rejection must stop signing and propagate to the
-     * caller; a signing failure after it resolved must be reported with `paymentFailed`. Declared as
+     * caller; a signing failure after it resolved must be reported with `paymentFailed`, unless the
+     * payment may have been sent while signing. Declared as
      * a property so the credential context type is checked strictly.
      */
     bind: (hooks: Payment.Hooks<context>) => Payment.BoundClient;
@@ -1000,7 +1001,7 @@ type Hooks<context = never> = Readonly<{
 
 #### `Payment.PaymentFailed`
 
-Reports that credential creation failed after `Payment.BeforePayment` resolved for `context`, so nothing was signed or sent: the payment is released and `onPaymentFailed` fires.
+Reports that credential creation failed after `Payment.BeforePayment` resolved for `context`, so nothing was signed or sent: the payment is released and `onPaymentFailed` fires. A client that may have sent the payment while creating the credential, such as mppx's Tempo method in push mode, does not call it: the request's settlement counts that payment as paid and reports the failure.
 
 ```ts
 type PaymentFailed = (error: Error, context: Payment.Context) => void;
