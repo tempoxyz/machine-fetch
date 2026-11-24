@@ -1,5 +1,5 @@
 import { type Address, getAddress } from 'viem'
-import { defineToken, type Token } from 'viem/tokens'
+import { defineToken, ousd as ousdToken, type Token } from 'viem/tokens'
 import { describe, expect, expectTypeOf, test, vi } from 'vitest'
 import {
   FundingError,
@@ -29,6 +29,11 @@ const pathUsd = getAddress('0x20c0000000000000000000000000000000000000')
 const tempoUsdc = getAddress('0x20c000000000000000000000b9537d11c60e8b50')
 const moderatoUsdc = getAddress('0x20c0000000000000000000009e8d7eb59b783726')
 const ousd = getAddress('0x20c0000000000000000000006a37da5c996874be')
+// Viem 2.58 added OUSD's Moderato address; earlier in-range releases list it on mainnet only.
+const moderatoOusd =
+  (ousdToken.addresses as Readonly<Record<number, Address | undefined>>)[42431] === undefined
+    ? []
+    : [ousd]
 const alt = getAddress('0x20c00000000000000000000000000000000000a1')
 const eurc = getAddress('0x20c00000000000000000000000000000000000a3')
 const eurOutput = getAddress('0x20c00000000000000000000000000000000000a4')
@@ -127,8 +132,18 @@ describe('tempoFunder', () => {
     { name: 'mainnet pathUSD', network, asset: pathUsd, tokenIn: [tempoUsdc, ousd] },
     { name: 'mainnet USDC.e', network, asset: tempoUsdc, tokenIn: [pathUsd, ousd] },
     { name: 'mainnet OUSD', network, asset: ousd, tokenIn: [pathUsd, tempoUsdc] },
-    { name: 'Moderato pathUSD', network: 'eip155:42431', asset: pathUsd, tokenIn: [moderatoUsdc] },
-    { name: 'Moderato USDC.e', network: 'eip155:42431', asset: moderatoUsdc, tokenIn: [pathUsd] },
+    {
+      name: 'Moderato pathUSD',
+      network: 'eip155:42431',
+      asset: pathUsd,
+      tokenIn: [moderatoUsdc, ...moderatoOusd],
+    },
+    {
+      name: 'Moderato USDC.e',
+      network: 'eip155:42431',
+      asset: moderatoUsdc,
+      tokenIn: [pathUsd, ...moderatoOusd],
+    },
   ])(
     'swaps into $name from only the other default stablecoins',
     async ({ network, asset, tokenIn }) => {
