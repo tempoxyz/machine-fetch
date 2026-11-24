@@ -1,6 +1,6 @@
 services:
   tempo:
-    image: ghcr.io/foundry-rs/foundry:v1.8.1
+    image: ghcr.io/foundry-rs/foundry:v1.10.0
     entrypoint: anvil
     command: --network tempo --chain-id 31337 --host 0.0.0.0 --silent
     ports: ["127.0.0.1::8545"]
@@ -10,7 +10,7 @@ services:
       timeout: 5s
       retries: 30
   evm:
-    image: ghcr.io/foundry-rs/foundry:v1.8.1
+    image: ghcr.io/foundry-rs/foundry:v1.10.0
     entrypoint: anvil
     command: --chain-id 31338 --host 0.0.0.0 --silent
     ports: ["127.0.0.1::8545"]
