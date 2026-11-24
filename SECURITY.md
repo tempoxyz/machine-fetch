@@ -21,7 +21,9 @@ vouches for by listing them in a `Funder.Resolution`'s `trusted`, because a serv
 them; payments without vouched metadata are rejected, and a server value that conflicts with the
 funder's is rejected too. A custom funder must list only fields it took from trusted token
 configuration, never from the challenge; a bare requirement vouches for nothing. Policy bounds one
-charge, so sessions, subscriptions, and other intents are rejected.
+charge, so sessions, subscriptions, and other intents are rejected, as is any x402 scheme other
+than `exact`. Only a challenge mppx marks as translated from x402 is checked as x402, and a native
+Tempo or EVM challenge is checked on the `methodDetails.chainId` mppx signs on.
 
 The `tokens` option of `MachineFetch.create` is trusted metadata too: when no matching funder
 vouches for both fields, a payment whose network and asset match a configured entry takes that
@@ -33,7 +35,9 @@ change its asset, amount, or recipient.
 
 Without `allowRepay`, a wrapper signs at most one payment per operation ID, and mppx clients make
 one paid attempt per request. An ID whose credential was never produced, because signing failed or
-was cancelled, may pay again; one that produced a credential may not. `operationId` is never sent
+was cancelled, may pay again; one that produced a credential may not. A Tempo payment that allows
+push mode, which mppx sends before the credential exists, counts as paid when credential creation
+fails. `operationId` is never sent
 to the paid server: funding is idempotent under it, but payment idempotency needs server support.
 
 A `Budget` with a currency total trusts only the currency and decimals that the matching funder or

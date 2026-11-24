@@ -241,8 +241,8 @@ When creating a credential fails or is cancelled after `beforePayment` resolved,
 `paymentFailed(error, context)` once for that payment and propagates the error; that payment's
 authorization is released and its operation ID may pay again, unless a later payment under the ID
 has since passed preparation. A failure that may follow a sent payment is not released: the mppx
-adapter counts a Tempo challenge that allows push mode (its \`methodDetails.supportedModes\` is absent
-or includes \`push\`) as paid when credential creation fails, since mppx broadcasts that payment
+adapter counts a Tempo challenge that allows push mode (its `methodDetails.supportedModes` is absent
+or includes `push`) as paid when credential creation fails, since mppx broadcasts that payment
 before the credential exists, and reports the failure when the request settles.
 After `dispose()`, the bound `fetch` must reject without creating credentials.
 
@@ -433,7 +433,9 @@ entries for the same asset on the same network are rejected. A bare bigint `maxP
 
 Policy bounds one charge. A session's or subscription's amount is per unit or per period, so its
 total cannot be bounded before signing: any payment whose intent is not `charge` is rejected with
-`Policy.InvalidPaymentError`, with or without a ceiling.
+`Policy.InvalidPaymentError`, with or without a ceiling. Only the x402 `exact` scheme is a `charge`;
+any other x402 scheme, such as a batch settlement that signs a deposit larger than its amount, has
+the intent `x402:<scheme>` and is rejected the same way.
 
 `maxPayment` is checked against the resolved requirement:
 
@@ -595,9 +597,9 @@ Fetch, so the client's own `onChallenge` and event handlers are not used.
 
 mppx selects native MPP or x402 challenges, creates their credentials, and retries requests. Only a
 challenge mppx marks as translated from an x402 response is read as x402; any other challenge,
-whatever its ID, is read as the native challenge mppx signs. A native \`tempo\` or \`evm\` challenge
-must name \`methodDetails.chainId\`, which is the chain mppx signs on; a top-level \`network\` or
-\`chainId\` that differs from it is rejected with \`Policy.InvalidPaymentError\`. mppx
+whatever its ID, is read as the native challenge mppx signs. A native `tempo` or `evm` challenge
+must name `methodDetails.chainId`, which is the chain mppx signs on; a top-level `network` or
+`chainId` that differs from it is rejected with `Policy.InvalidPaymentError`. mppx
 event listeners are observational and swallow errors, so each request runs through a request-local
 mppx wrapper whose `onChallenge` hook calls `beforePayment` with that request's payment context and
 lets policy or funding failures stop credential creation.
@@ -1142,7 +1144,8 @@ callback returns once it settles.
 The default `status` polls Relay's `/intents/status/v3` by the saved reference, or else the quoted
 request ID. `refund` is `refunded`, `failure` is `actionRequired`, `waiting`, which means Relay
 has seen no deposit, is `refunded` once the saved order's output deadline, or for a deposit-address
-quote signed on Tempo its quote expiry, is more than 60 seconds behind the local clock; otherwise it
+quote signed on Tempo its quote expiry, is more than 60 seconds behind the local clock; a
+deposit-address quote's order data is not validated, so its deadline is never read; otherwise it
 is `pending`, as are `depositing`, `pending`, `submitted`, and `delayed`. `success` must list destination transaction
 hashes, at most eight. With a destination client, each needs a successful receipt, checked only
 while the request is not cancelled: a reverted one is `actionRequired`, and one not yet visible or
