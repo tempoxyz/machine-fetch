@@ -72,7 +72,7 @@ export const SCENARIOS: readonly Scenario[] = [
       {
         node: 'fund',
         title: 'Fund',
-        body: 'The wallet only holds pathUSD, so Mppx swaps into USDC atomically with the payment, within maxSlippageBps.',
+        body: 'The wallet only holds pathUSD, so mppx autoSwap swaps into USDC atomically with the payment, within its slippage.',
         log: '  autoSwap  pathUSD → USDC',
       },
       {

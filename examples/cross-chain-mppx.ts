@@ -1,19 +1,32 @@
-import { MachineFetch } from 'machine-fetch'
-import { MppxFetch } from 'machine-fetch/mppx'
+import { MppxFunder } from 'machine-fetch/mppx'
 import { type evm, Mppx } from 'mppx/client'
+import { base } from 'viem/chains'
+import { usdc } from 'viem/tokens'
 import { type TempoBaseRelaySourceOptions, tempoOusdToBaseUsdc } from './tempo-base-relay.js'
 
-/** Creates Mppx's x402 transport; funding.destinationAccount must match the method's payer. */
-export function createCrossChainMppxFetch(
+/**
+ * Creates an mppx client that pays x402 offers on Base, funding each payment from Tempo OUSD
+ * first. mppx enforces `maxPayment`; `payer` must be the evm method's account, which also receives
+ * the funded USDC.
+ */
+export function createCrossChainMppx(
   method: ReturnType<typeof evm>,
   funding: TempoBaseRelaySourceOptions,
+  payer: string,
 ) {
-  const mppx = Mppx.create({ methods: [method], polyfill: false })
-  return MachineFetch.create({
-    client: MppxFetch.client(mppx),
-    funders: [tempoOusdToBaseUsdc(funding)],
+  return Mppx.create({
+    methods: [method],
+    // Lets the USD limit count Base USDC offers.
+    tokens: [usdc(base.id)],
     maxPayment: { value: '0.25', currency: 'USD' },
-    maxSlippageBps: 50,
-    deadlineMs: 20_000,
+    funders: [
+      MppxFunder.from({
+        funders: [tempoOusdToBaseUsdc(funding)],
+        payer,
+        maxSlippageBps: 50,
+        deadlineMs: 20_000,
+      }),
+    ],
+    polyfill: false,
   })
 }

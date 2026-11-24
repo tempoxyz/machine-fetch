@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { fromMppx, mppxCreateCredential, mppxExtension, mppxRequirement } from '../adapters/mppx.js'
+import { mppxFunder, mppxRequirement } from '../adapters/mppx.js'
 import { fromX402, x402Requirement } from '../adapters/x402.js'
 import { createBudget } from '../core/budget.js'
 import * as errors from '../core/errors.js'
@@ -74,12 +74,7 @@ const entries: readonly {
     name: 'machine-fetch/mppx',
     entry: mppx,
     modules: {
-      MppxFetch: {
-        client: fromMppx,
-        createCredential: mppxCreateCredential,
-        extension: mppxExtension,
-        requirement: mppxRequirement,
-      },
+      MppxFunder: { from: mppxFunder, requirement: mppxRequirement },
     },
   },
   {

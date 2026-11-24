@@ -23,19 +23,9 @@ const machineFetchKeys = Object.keys({
   tokens: true,
 } satisfies Record<keyof MachineFetchOptions<unknown>, true>)
 
-/**
- * Adapter-only options, each with the constructor that takes it. mppx 0.16 renamed `attestation` to
- * `identity`; both are listed so either peer version is rejected rather than ignored.
- */
+/** Adapter-only options, each with the constructor that takes it. */
 const adapterKeys: Readonly<Record<string, string>> = {
-  acceptPaymentPolicy: 'MppxFetch.client',
-  attestation: 'MppxFetch.client',
-  autoSwap: 'MppxFetch.client',
   fetch: 'X402Fetch.client',
-  identity: 'MppxFetch.client',
-  maxPaymentRetries: 'MppxFetch.client',
-  orderChallenges: 'MppxFetch.client',
-  paymentPreferences: 'MppxFetch.client',
 }
 
 /**

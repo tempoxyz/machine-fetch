@@ -1,11 +1,12 @@
 import { describe, expect, test } from 'vitest'
 import { Errors, MachineFetch, Payment } from '../index.js'
-import { MppxFetch } from './mppx.js'
+import { MppxFunder } from './mppx.js'
 
 const removed = new Errors.InvalidConfigurationError(
   'The policy option was removed; pass maxPayment and the other policy fields directly',
 )
 const policy = { maxPayment: { value: '0.01', currency: 'USD' } }
+const funders = [{ name: 'custom', prepare: () => undefined }]
 const client: Payment.Client = {
   bind: () => ({ fetch: async () => new Response(), raw: globalThis.fetch }),
 }
@@ -24,7 +25,7 @@ const legacy = { policy } as Record<string, unknown>
 describe('the removed nested policy option', () => {
   test.each<{ name: string; run: () => unknown }>([
     { name: 'MachineFetch.create', run: () => MachineFetch.create({ client, ...legacy }) },
-    { name: 'MppxFetch.extension', run: () => MppxFetch.extension(legacy) },
+    { name: 'MppxFunder.from', run: () => MppxFunder.from({ funders, ...legacy }) },
   ])('$name rejects it instead of dropping every limit', ({ run }) => {
     expect(run).toThrow(removed)
   })
@@ -39,7 +40,7 @@ describe('the removed nested policy option', () => {
     )
     const options = { deadlineSeconds: 20 } as Record<string, unknown>
     expect(() => MachineFetch.create({ client, ...options })).toThrow(renamed)
-    expect(() => MppxFetch.extension(options)).toThrow(renamed)
+    expect(() => MppxFunder.from({ funders, ...options })).toThrow(renamed)
     await expect(Payment.plan(requirement, options)).rejects.toStrictEqual(renamed)
   })
 

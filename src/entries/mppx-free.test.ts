@@ -7,9 +7,6 @@ vi.mock('mppx', () => {
 vi.mock('mppx/client', () => {
   throw Error('mppx is not installed')
 })
-vi.mock('mppx/x402', () => {
-  throw Error('mppx is not installed')
-})
 
 describe('entries without Mppx', () => {
   test.each<{ name: string; load: () => Promise<Record<string, unknown>> }>([
@@ -19,11 +16,9 @@ describe('entries without Mppx', () => {
     { name: 'machine-fetch/cross-chain', load: () => import('./cross-chain.js') },
     { name: 'machine-fetch/stores', load: () => import('./stores.js') },
     { name: 'machine-fetch/stores (outside Node.js)', load: () => import('./stores-portable.js') },
+    // It imports only mppx's types, which a consumer without mppx never type-checks.
+    { name: 'machine-fetch/mppx', load: () => import('./mppx.js') },
   ])('$name loads without mppx', async ({ load }) => {
     expect(Object.keys(await load()).length).toBeGreaterThan(0)
-  })
-
-  test('machine-fetch/mppx needs mppx', async () => {
-    await expect(import('./mppx.js')).rejects.toThrow()
   })
 })
