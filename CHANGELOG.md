@@ -1,5 +1,12 @@
 # machine-fetch
 
+## 0.5.1
+
+### Patch Changes
+
+- 15e96c5: The mppx adapter now reads a challenge as x402 only when mppx translated it from an x402 response, requires Tempo and EVM challenges to name `methodDetails.chainId`, and counts a Tempo push payment as paid when credential creation fails. x402 schemes other than `exact` are rejected as non-charge payments, and Relay status no longer reads a deposit-address quote's order deadline.
+- ca205f5: The optional mppx peer dependency now accepts mppx 0.17 through 0.21.
+
 ## 0.5.0
 
 ### Minor Changes
