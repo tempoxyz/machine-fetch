@@ -49,7 +49,7 @@
 - **[Drop-in Fetch](#usage)**: same signature as `fetch`; free endpoints are ordinary requests
 - **[Spending limits](#spending-limits)**: payments over the limit are rejected before anything is signed
 - **[Budgets and receipts](#budgets-and-receipts)**: cap total spend across concurrent requests with `Budget.create` (pass it as `authorize`), observe completed payments and their receipts with `onPaymentComplete` / `MachineFetch.receipt`, and compare funding routes before paying with `Payment.quote`
-- **[Automatic swaps](#funding)**: pay in USDC.e while holding pathUSD, atomically on Tempo
+- **[Automatic swaps](#funding)**: pay in USDC.e while holding pathUSD, atomically on Tempo through mppx's `autoSwap`, or through your own EVM routes
 - **[Cross-chain funding](#cross-chain-funding)**: bridge through Relay Protocol, Stargate, or Privy, from one or several source accounts, choosing the cheapest eligible quote
 - **[Crash recovery](#crash-recovery)**: persist an operation ID so a retry never funds twice; payment idempotency needs server support
 - **[Typed errors](#typed-errors)**: one class per failure, such as `Policy.LimitExceededError`
@@ -69,53 +69,47 @@ Install `mppx` only when you use `machine-fetch/mppx`.
 ### mppx
 
 ```ts
-import { MachineFetch } from 'machine-fetch'
-import { MppxFetch } from 'machine-fetch/mppx'
-import { Mppx, tempo } from 'mppx/client'
+import { MppxFunder } from 'machine-fetch/mppx'
+import { Budget, Mppx, tempo } from 'mppx/client'
 import { privateKeyToAccount } from 'viem/accounts'
 
 const account = privateKeyToAccount(process.env.TEMPO_PRIVATE_KEY as `0x${string}`)
-const mppx = Mppx.create({ methods: [tempo.charge({ account })], polyfill: false })
 
-const fetchPaid = MachineFetch.create({
-  client: MppxFetch.client(mppx),
+const mppx = Mppx.create({
+  methods: [tempo.charge({ account, autoSwap: true })],
   maxPayment: { value: '0.25', currency: 'USD' },
-  maxSlippageBps: 50,
+  authorize: Budget.create({ total: { value: '5', currency: 'USD' } }),
+  // `funding`: an EvmFunder or CrossChainFunder (see Funding below).
+  funders: [MppxFunder.from({ funders: [funding], payer: account.address, maxSlippageBps: 50 })],
+  polyfill: false,
 })
 
-const response = await fetchPaid('https://api.example.com/data')
+const response = await mppx.fetch('https://api.example.com/data')
 ```
 
 ```sh
 node pay.js
-# → onPaymentRequired   0.10 USDC
-# → onPaymentReady      signs a pathUSD → USDC swap and the payment in one transaction
+# → 402       0.10 USDC
+# → autoSwap  signs a pathUSD → USDC swap and the payment in one transaction
 # → 200 OK
 ```
 
-`MachineFetch.create` is the one way to build a paid Fetch: pass it a protocol client and your limits. Create the mppx client with `polyfill: false`; a polyfilled `globalThis.fetch` would pay without limits, so `MppxFetch.client` rejects it.
-
-Tempo charges in pathUSD, USDC.e, or OUSD swap from the others, atomically with the payment, when the wallet lacks the requested token. Machine-fetch's `maxSlippageBps` and `sameCurrencyOnly` govern the swap, and a swap never spends more than the payment plus `maxSlippageBps` at parity, whatever the DEX quotes. Policy accepts only charges, so sessions and subscriptions are rejected. Pass `MppxFetch.client(mppx, { autoSwap: { tokens } })` to spend other Viem tokens first, add `only: true` to spend only them, or pass `autoSwap: false` to never swap. Under `maxFundingSpend`, only inputs with a ceiling are swapped from.
+mppx owns the paid request: `maxPayment` and `authorize` cap every payment before anything is signed, and `tempo.charge({ autoSwap })` swaps pathUSD, USDC.e, or OUSD into the requested token, atomically with the payment, when the wallet lacks it. `MppxFunder.from` adds machine-fetch funders, which mppx runs after its limits pass and before it signs, under machine-fetch's funding policy (`maxSlippageBps`, `sameCurrencyOnly`, `maxFundingSpend`, `deadlineMs`). Create the client with `polyfill: false` so only `mppx.fetch` pays.
 
 ### Paying x402 endpoints
 
-mppx pays both MPP and x402 challenges. Add the `evm` method and x402 offers are paid on EVM chains, under the same policy. A USD limit needs trusted currency and decimals: Tempo's stablecoins are built in, and `tokens` vouches for others, such as Base USDC:
+mppx pays both MPP and x402 challenges. Add the `evm` method and x402 offers are paid on EVM chains, under the same limits. A USD limit needs trusted currency and decimals: Tempo's stablecoins are built in, and mppx's `tokens` vouches for others, such as USDC:
 
 ```ts
-import { MachineFetch } from 'machine-fetch'
-import { Evm } from 'machine-fetch/evm'
-import { MppxFetch } from 'machine-fetch/mppx'
 import { evm, Mppx, tempo } from 'mppx/client'
-import { base } from 'viem/chains'
 import { usdc } from 'viem/tokens'
 
-const mppx = Mppx.create({ methods: [tempo.charge({ account }), evm({ account })], polyfill: false })
-
-const fetchPaid = MachineFetch.create({
-  client: MppxFetch.client(mppx),
+const mppx = Mppx.create({
+  methods: [tempo.charge({ account }), evm({ account })],
   maxPayment: { value: '1', currency: 'USD' },
-  // Trusted metadata: Base USDC is USD with 6 decimals.
-  tokens: [Evm.token({ token: usdc, chainId: base.id })],
+  // Trusted metadata: USDC is USD with 6 decimals.
+  tokens: [usdc],
+  polyfill: false,
 })
 ```
 
@@ -154,7 +148,7 @@ const fetchPaid = MachineFetch.create({
   <img src="./docs/assets/architecture-light.svg" alt="Your app calls MachineFetch.create, which pays the API over MPP or x402 after checking the policy, which calls funders when needed." width="100%">
 </picture>
 
-`MachineFetch.create` wraps a protocol client, such as mppx through `MppxFetch.client`, which handles MPP and x402. The policy caps every payment before anything is signed, and funders acquire the token when the wallet doesn't hold it.
+`MachineFetch.create` wraps a protocol client, such as an official x402 client through `X402Fetch.client`. The policy caps every payment before anything is signed, and funders acquire the token when the wallet doesn't hold it. mppx enforces its own limits, so with mppx, `MppxFunder.from` plugs the same funders into `Mppx.create`.
 
 ### Spending limits
 
@@ -163,12 +157,12 @@ The policy rejects any payment above the limit before anything is signed. Its fi
 ```ts
 import { MachineFetch } from 'machine-fetch'
 import { Evm } from 'machine-fetch/evm'
-import { MppxFetch } from 'machine-fetch/mppx'
+import { X402Fetch } from 'machine-fetch/x402'
 import { base } from 'viem/chains'
 import { usdc } from 'viem/tokens'
 
 MachineFetch.create({
-  client: MppxFetch.client(mppx),
+  client: X402Fetch.client(x402),
   maxPayment: { value: '0.25', currency: 'USD' },  // or [Evm.amount({ token, chainId, value })]
   tokens: [Evm.token({ token: usdc, chainId: base.id })], // trusted metadata for Base USDC
   maxSlippageBps: 50,                                // default 100
@@ -181,18 +175,20 @@ node pay.js https://api.example.com/expensive
 # → onPaymentFailed  Policy.LimitExceededError: Payment exceeds maxPayment
 ```
 
+With mppx, set `maxPayment` and `tokens` on `Mppx.create`, and the funding fields on `MppxFunder.from`.
+
 ### Budgets and receipts
 
 A `Budget` caps total spend across every request it authorizes, concurrent ones included. Each payment reserves its amount before funding, and one that doesn't fit what remains is rejected with `Policy.LimitExceededError`.
 
 ```ts
 import { Budget, MachineFetch } from 'machine-fetch'
-import { MppxFetch } from 'machine-fetch/mppx'
+import { X402Fetch } from 'machine-fetch/x402'
 
 const budget = Budget.create({ total: { value: '5', currency: 'USD' } })
 
 const fetchPaid = MachineFetch.create({
-  client: MppxFetch.client(mppx),
+  client: X402Fetch.client(x402),
   maxPayment: { value: '0.25', currency: 'USD' },
   authorize: budget,
   onPaymentComplete: ({ operationId, transactionHash }) => record(operationId, transactionHash),
@@ -203,13 +199,15 @@ const receipt = MachineFetch.receipt(response) // server data: check the chain b
 console.log(budget.remaining())
 ```
 
+With mppx, pass mppx's own `Budget.create` from `mppx/client` as `authorize` to `Mppx.create`, and read receipts with `Spend.readReceipt(response)`.
+
 ### Funding
 
-Tempo swaps need no funder. For other chains, funders run only when the wallet doesn't hold the requested token: the EVM funder swaps on the same chain; the cross-chain funder bridges through a route and records progress in an operation store.
+On Tempo, mppx's `tempo.charge({ autoSwap })` swaps atomically with the payment, with no funder. Elsewhere, funders run only when the wallet doesn't hold the requested token: the EVM funder swaps on the same chain; the cross-chain funder bridges through a route and records progress in an operation store.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/funding-dark.svg">
-  <img src="./docs/assets/funding-light.svg" alt="Funders: built-in Tempo auto-swap and EvmFunder swap on the same chain; CrossChainFunder bridges through RelayProtocolRoute or PrivyRoute.crossChain and records progress in an operation store." width="100%">
+  <img src="./docs/assets/funding-light.svg" alt="Funders: EvmFunder swaps on the same chain; CrossChainFunder bridges through RelayProtocolRoute or PrivyRoute.crossChain and records progress in an operation store." width="100%">
 </picture>
 
 | Interface | Use |
@@ -249,7 +247,7 @@ Pass a list as `from` to fund from several source accounts; the funder takes the
 
 ### Crash recovery
 
-Every paid request runs under an operation ID. Pass your own in the request init, the way mppx takes `context`, and persist it first; a retry under the same ID resumes funding instead of funding again. `operationId` is never sent to the paid server, so whether a retried request is charged again is up to the server. One wrapper signs at most one payment per operation ID; set `allowRepay` to pay again under it.
+Every paid request runs under an operation ID. Pass your own in the request init, the way mppx takes `context`, and persist it first; a retry under the same ID resumes funding instead of funding again. `operationId` is never sent to the paid server, so whether a retried request is charged again is up to the server. One wrapper signs at most one payment per operation ID; set `allowRepay` to pay again under it. With mppx, `MppxFunder.from({ operationId })` returns the persisted ID for each payment.
 
 ```ts
 const operationId = crypto.randomUUID()

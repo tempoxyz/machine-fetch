@@ -215,6 +215,24 @@ export async function fundPayment<context = never>(
   })
 }
 
+/**
+ * Validates funders and funding policy once, and returns a function that plans each payment
+ * against them and runs the first matching funder, as `Payment.plan` then `Payment.fund` would.
+ * It neither authorizes nor tracks payments: the protocol client that calls it owns both.
+ */
+export function createFunding<context = never>(
+  options: Pick<PrepareOptions<context>, 'funders'> & PaymentPolicy,
+): (
+  requirement: PaymentRequirement,
+  context: PaymentContext,
+) => Promise<PaymentPreparation<context> | undefined> {
+  const policy = resolvePolicy(options)
+  const funders = funderSnapshots(options.funders)
+  const tokens: ReadonlyMap<string, TokenMetadata> = new Map()
+  return async (requirement, context) =>
+    fund(await planSnapshot(immutableSnapshot(requirement), policy, funders, tokens), context)
+}
+
 function assertPlan(plan: PaymentPlan<unknown>): void {
   if (!plans.has(plan))
     throw new InvalidConfigurationError('Payment plans must come from Payment.plan')

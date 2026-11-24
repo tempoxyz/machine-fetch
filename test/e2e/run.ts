@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { Funder, Policy } from 'machine-fetch'
+import { Funder } from 'machine-fetch'
 import { CrossChainFunder, StargateRoute } from 'machine-fetch/cross-chain'
 import { type Address, createWalletClient, http } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
@@ -313,7 +313,8 @@ await runLocal(async (local) => {
           ]
           await assert.rejects(
             run(local.tempoPayer, local.tempoUsdc, `${origin}/api/expensive`),
-            Policy.LimitExceededError,
+            // The method's maxAmount skips the only offer, so nothing is selected or signed.
+            /No method found/,
           )
           assert.deepEqual(
             [await tempoBalance(), await tempoBalance(local.tempoUsdc, local.recipient.address)],
