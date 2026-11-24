@@ -90,7 +90,7 @@ are package entry points.
 
 ```text
 machine-fetch                      MachineFetch, Payment, Policy, Funder, Budget, Errors
-machine-fetch/mppx                 MppxFetch: existing mppx clients, the CLI extension, challenges
+machine-fetch/mppx                 MppxFunder: machine-fetch funders for mppx's client
 machine-fetch/x402                 X402Fetch: official x402 client adapter
 machine-fetch/evm                  Evm, EvmFunder, EvmRoute: Viem tokens, limits, and accounts, and
                                    same-chain exact-output swaps
@@ -139,9 +139,9 @@ implementation must preserve.
 ### `MachineFetch.create`
 
 `MachineFetch.create(options)`, from the root entry, is the only constructor of a paid Fetch
-function. `options.client` is any `Payment.Client`: an mppx client adapted by `MppxFetch.client`
-(see [mppx](#mppx)), an official x402 client adapted by `X402Fetch.client` (see [Official x402 client](#official-x402-client)), or a
-custom one. Protocol entries only adapt clients; every paid Fetch function runs the same pipeline.
+function. `options.client` is any `Payment.Client`: an official x402 client adapted by `X402Fetch.client` (see [Official x402 client](#official-x402-client)), or a
+custom one. mppx clients enforce `maxPayment` and budgets themselves and take machine-fetch funders
+through `MppxFunder.from` (see [mppx](#mppx)). Protocol entries only adapt clients; every paid Fetch function runs the same pipeline.
 Options without a `client` that has a `bind` function, including a client passed in place of the
 options, throw `Errors.InvalidConfigurationError`. The root entry never loads mppx.
 
@@ -161,11 +161,10 @@ rejected with `Errors.InvalidConfigurationError` rather than ignored, so a calle
 old shape never loses its limits silently.
 
 Options in the wrong constructor are rejected the same way, even with an `undefined` value, naming
-the constructor that takes them. `MppxFetch.client` and `X402Fetch.client` throw for any
+the constructor that takes them. `X402Fetch.client` throws for any
 `MachineFetch.create` option: a policy field, `funders`, `tokens`, `payer`, `allowRepay`,
-`authorize`, or an `on<Event>` observer. `MachineFetch.create` throws for an adapter option:
-`autoSwap`, `identity` (`attestation` before mppx 0.16), `acceptPaymentPolicy`, `maxPaymentRetries`, `orderChallenges`, and
-`paymentPreferences` (`MppxFetch.client`), and `fetch` (`X402Fetch.client`).
+`authorize`, or an `on<Event>` observer. `MachineFetch.create` throws for the adapter option
+`fetch` (`X402Fetch.client`).
 
 `dispose()` marks the wrapper disposed, then releases adapter state. Every later call rejects with
 `MachineFetch.DisposedError` before validating its init or reaching the payment client. `raw` is unaffected. Dispose only after pending requests finish.
@@ -184,9 +183,9 @@ resolved policy as `Funder.Context`, and every lifecycle event carries its `oper
   `Request` input's signal, or a signal that never aborts.
 - `payer` is optional: the account that will sign the payment credential. `MachineFetch.create`
   takes it as the `payer` option and puts it in every request's context;
-  `Payment.fund` and `MppxFetch.extension` also accept it per call. Each rejects an empty, blank, or
-  non-string value with `Errors.InvalidConfigurationError`, `MachineFetch.create` and `MppxFetch.extension` when they are
-  created. `MppxFetch.extension` rejects a per-call payer that is not its configured payer.
+  `Payment.fund` also accepts it per call, and `MppxFunder.from` takes it as an option. Each rejects an
+  empty, blank, or non-string value with `Errors.InvalidConfigurationError`, `MachineFetch.create`
+  and `MppxFunder.from` when they are created.
 
 Funders that deliver funds to an account must not deliver them to an account that will not pay.
 When `payer` is set and is not that account (EVM addresses compare case-insensitively),
@@ -199,7 +198,7 @@ interrupted by a crash, persist an ID before the call and retry the same request
 `{ operationId: id }`; the funder then reconciles the earlier work instead of funding again. One
 operation funds one payment: never reuse an operation ID for a different payment.
 
-Unless `allowRepay` is `true`, each paid Fetch function and `MppxFetch.extension` prepares at most
+Unless `allowRepay` is `true`, each paid Fetch function prepares at most
 one payment per operation ID: a later preparation under an ID whose payment already passed
 preparation, such as a protocol client's paid retry or a repeated call, rejects with
 `Policy.LimitExceededError` before signing. A failed preparation does not count, nor one whose
@@ -240,10 +239,7 @@ operation ID. Rejection from the hook must abort credential creation and propaga
 When creating a credential fails or is cancelled after `beforePayment` resolved, the adapter calls
 `paymentFailed(error, context)` once for that payment and propagates the error; that payment's
 authorization is released and its operation ID may pay again, unless a later payment under the ID
-has since passed preparation. A failure that may follow a sent payment is not released: the mppx
-adapter counts a Tempo challenge that allows push mode (its `methodDetails.supportedModes` is absent
-or includes `push`) as paid when credential creation fails, since mppx broadcasts that payment
-before the credential exists, and reports the failure when the request settles.
+has since passed preparation.
 After `dispose()`, the bound `fetch` must reject without creating credentials.
 
 The adapter owns protocol negotiation, challenge ordering, credential creation, retry behavior, and
@@ -252,14 +248,14 @@ selected payment.
 
 ### Credential context
 
-A funder may return credential context for the payment client, such as mppx auto-swap settings.
+A funder may return credential context for the payment client.
 The context type is part of the contract: a payment client declares the context it accepts, and
 every configured funder must return a compatible type. A client that accepts none, the default,
 cannot be combined with a funder that returns context; TypeScript rejects that configuration.
 Funders that never return context fit every client. Adapters still reject context they cannot use
 at run time.
 
-The mppx adapter accepts any context. The x402 adapter accepts none.
+The x402 adapter accepts none.
 
 ### `Funder.Funder`
 
@@ -288,8 +284,7 @@ normal credential flow. When the matching funder vouches for less than both fiel
 matches, [configured tokens](#trusted-token-metadata) may vouch for them.
 
 A `Payment.Client` may supply its own `funders` for payments it knows how to fund. They are tried
-after the configured funders, under the same rules. The mppx client supplies
-[Tempo auto-swap](#tempo-atomic-auto-swap) this way.
+after the configured funders, under the same rules.
 
 ### `Payment.Plan`
 
@@ -366,8 +361,7 @@ After metadata resolution and policy validation, and before funding, machine-fet
 signed. The hook may return `{ commit, release }`, and machine-fetch calls exactly one of them, at
 most once. `release` runs when funding or signing fails, so nothing was sent. `commit` runs when a
 credential may have reached the server: the paid request returned a response or failed after
-signing, or `MppxFetch` handed the credential to the host (`MppxFetch.extension` commits when
-`preparePayment` returns; `MppxFetch.createCredential` commits after signing).
+signing.
 
 ### Budget
 
@@ -410,7 +404,8 @@ without `quote`, yield `[]`.
 
 ## Policy
 
-Policy fields are flat options of `MachineFetch.create`, `Payment.plan`, and `MppxFetch.extension`. Policy is
+Policy fields are flat options of `MachineFetch.create` and `Payment.plan`; `MppxFunder.from` takes
+the funding fields (`maxFundingSpend`, `sameCurrencyOnly`, `maxSlippageBps`, `deadlineMs`). Policy is
 resolved once, when the wrapper or plan is created, into a frozen snapshot with defaults applied,
 which funders receive as `Funder.Context['policy']`. Any invalid value, a leftover nested
 `policy` option, or the renamed `deadlineSeconds` (now `deadlineMs`), throws
@@ -454,7 +449,7 @@ the intent `x402:<scheme>` and is rejected the same way.
 
 ### Trusted token metadata
 
-`tokens`, an option of `MachineFetch.create`, `Payment.plan`, and `MppxFetch.extension`, lists
+`tokens`, an option of `MachineFetch.create` and `Payment.plan`, lists
 integrator-configured metadata entries, `Payment.Token`: `{ network, asset, currency, decimals }`.
 Entries are chain-agnostic data; the payment core never loads a chain library to read them.
 `Evm.token({ token, chainId })` in `machine-fetch/evm` builds one from a Viem token (`usdc` from
@@ -546,7 +541,7 @@ with the error itself, that `match` accepts.
 | `Funder.NoRouteError` | No trusted route can acquire the payment asset; `cause` preserves one quote failure or aggregates several. |
 | `Funder.InsufficientFundsError` | `EvmFunder.create` finds no configured input with spendable balance. Cross-chain funders do not read the source balance; a route that cannot fund fails its quote. |
 | `Funder.SourceBalanceError` | A route refused a quote because the funding account holds less of the source asset than it debits, before signing. Carries `network`, `asset`, `required` (the debit the route checked, which includes gas only when the route pays gas in that asset), and `held`. Raised by routes and reported among `Funder.NoRouteError` causes. |
-| `Funder.FundingLimitError` | A quote's maximum debit of one asset exceeds its `maxFundingSpend` ceiling (`setting: 'maxFundingSpend'`), or the signer's spending limit on a Tempo auto-swap or a Relay or Stargate route is below what it needs (`setting: 'spendLimit'`), so it was refused before signing. Carries `network`, `asset`, `required`, and `limit` (zero for an asset with no `maxFundingSpend` entry). Reported among `Funder.NoRouteError` causes. |
+| `Funder.FundingLimitError` | A quote's maximum debit of one asset exceeds its `maxFundingSpend` ceiling (`setting: 'maxFundingSpend'`), or the signer's spending limit on a Relay or Stargate route is below what it needs (`setting: 'spendLimit'`), so it was refused before signing. Carries `network`, `asset`, `required`, and `limit` (zero for an asset with no `maxFundingSpend` entry). Reported among `Funder.NoRouteError` causes. |
 | `Funder.FundingRecoveryError` | Funds may have moved; reconcile `operationId` before retrying. |
 | `CrossChainFunder.OperationMismatchError` | An operation ID already holds a record for different payment terms or accounts. Carries the saved `operation` and its route's `status`. |
 | `Errors.OperationStoreError` | A store could not be created, or a read or write failed, such as a corrupt record, a conflicting reference, or an I/O or quota error; `cause` is the original error. |
@@ -579,63 +574,32 @@ bounded generic error.
 
 ### mppx
 
-`MppxFetch.client(client, options?)` adapts an mppx client into a `Payment.Client` for
-`MachineFetch.create`. mppx pays both MPP and x402 challenges. The adapter reuses the client's
-methods, transport, and raw Fetch implementation; create-time mppx settings that the client does not
-expose (`identity`, or `attestation` before mppx 0.16, `acceptPaymentPolicy`, `maxPaymentRetries`, `orderChallenges`, and
-`paymentPreferences`) must be supplied again through `options`. Omitted settings take mppx's
-defaults for an unpolyfilled client; in particular `acceptPaymentPolicy` defaults to `'always'`,
-paying challenges from any origin. `maxPaymentRetries` defaults to 1, so one request signs at most
-once. Funders may return any mppx credential context. `options.autoSwap` configures the client's
-own funder; see [Tempo atomic auto-swap](#tempo-atomic-auto-swap).
+mppx's own client owns the paid request: it selects the challenge, enforces `maxPayment`,
+`authorize` (with `Budget.create`) and `tokens`, swaps Tempo stablecoins through
+`tempo.charge({ autoSwap })`, signs, retries, and reports receipts. machine-fetch only funds it.
 
-A polyfilled `globalThis.fetch` pays without machine-fetch's limits. `MppxFetch.client` throws
-`Errors.InvalidConfigurationError` when it is created, and its requests reject the same way, while
-any mppx payment wrapper replaces `globalThis.fetch` or is the client's raw Fetch. Create the mppx
-client with `polyfill: false`. Each request runs through a fresh mppx wrapper over the client's raw
-Fetch, so the client's own `onChallenge` and event handlers are not used.
+`MppxFunder.from(options)` turns ordered machine-fetch funders, such as an `EvmFunder` or a
+`CrossChainFunder`, into one entry of mppx's `funders` option. mppx calls it after its limits
+pass and before it signs, for `charge` payments only; mppx refuses sessions and subscriptions
+before any funder runs. For each payment it converts mppx's normalized requirement with
+`MppxFunder.requirement` (the challenge's `realm` becomes `resource`; `currency` and `decimals`
+come only from mppx's client configuration), plans it against the funding policy
+(`maxFundingSpend`, `sameCurrencyOnly`, `maxSlippageBps`, `deadlineMs`), and runs the first
+funder whose `resolve` matches, as `Payment.plan` then `Payment.fund` do. A payment no funder
+matches is paid from the wallet's balance. A rejection stops mppx from signing, and mppx releases
+the payment's authorization. It neither authorizes nor tracks payments: mppx owns both.
 
-mppx selects native MPP or x402 challenges, creates their credentials, and retries requests. Only a
-challenge mppx marks as translated from an x402 response is read as x402; any other challenge,
-whatever its ID, is read as the native challenge mppx signs. A native `tempo` or `evm` challenge
-must name `methodDetails.chainId`, which is the chain mppx signs on; a top-level `network` or
-`chainId` that differs from it is rejected with `Policy.InvalidPaymentError`. mppx
-event listeners are observational and swallow errors, so each request runs through a request-local
-mppx wrapper whose `onChallenge` hook calls `beforePayment` with that request's payment context and
-lets policy or funding failures stop credential creation.
+- `payer`, when set, is checked by funders that deliver funds to an account, as in
+  [Payment operations](#payment-operations).
+- `operationId(context)` returns the payment's operation ID, under which cross-chain funders record
+  durable operations; return the ID persisted for the request to recover funding interrupted by a
+  crash. Without it, each payment gets a random ID.
+- Options are validated when it is created: a non-object, an empty `funders`, an invalid `payer`
+  or `operationId`, invalid policy, or a `MachineFetch.create`-only option (`maxPayment`,
+  `authorize`, `tokens`, `allowRepay`, an `on<Event>` observer) throws
+  `Errors.InvalidConfigurationError` naming where it belongs.
 
-`MppxFetch.extension(options?)` exposes the same policy and funder pipeline as a method-agnostic mppx CLI
-extension. mppx selects and displays the challenge, obtains optional user confirmation, then calls
-the extension immediately before credential creation. Each payment is its own operation, with the
-host's operation ID and signal when it supplies them, otherwise a random ID and a signal that never
-aborts. The mppx CLI supplies neither, so CLI-driven funding cannot resume after a crash. Hosts
-that supply an operation ID must persist it before preparation and use one ID per payment;
-preparation then reconciles funding interrupted by a crash, exactly as a request's `operationId`
-does. The
-result also carries the funder's funding receipt, when it reported one. Extensions run only when
-explicitly listed in `mppx.config.ts`; `machine-fetch` does not install a separate CLI. It takes
-`autoSwap` and tries Tempo auto-swap after its configured funders. Rejection aborts signing. When
-both mppx and a funder provide object credential contexts, they are shallow-merged with funder
-fields taking precedence. `compose(current, prepared)` defines the combination for non-object
-contexts or custom merge semantics; without it, non-object contexts are rejected with
-`Errors.InvalidConfigurationError`. A funder's undefined context counts as none; `null` is a context and reaches `compose`. `compose` sees only
-the configured funders' contexts: the built-in Tempo context sets only `autoSwap` on the host's
-object context, and a non-object host context for a Tempo payment is rejected with
-`Errors.InvalidConfigurationError`.
-
-A host that drives an mppx client itself calls `MppxFetch.createCredential(mppx, response, options)`
-with the 402 response and an extension. mppx selects the challenge; the extension resolves, checks
-policy, and funds it; only then does mppx sign. Any rejection, or cancellation observed before
-signing, stops signing, and a credential that answers a different challenge than the one checked
-rejects with `Errors.InvalidConfigurationError`. Running the extension from mppx's
-`onChallengeReceived` or another event listener is unsupported: mppx ignores listener errors, so a
-policy rejection there would not stop signing.
-
-Native MPP request bodies are method-defined. The adapter normalizes their common amount, asset,
-network, recipient, currency, and decimal fields. The amount must follow the atomic grammar, chain
-IDs must be positive safe integers, every network a challenge names must agree, and EVM networks
-must be canonical. mppx x402 challenges are parsed through mppx's public x402 schema. A challenge
-that fails any of these checks, or names no asset, is rejected with `Policy.InvalidPaymentError`.
+Create the mppx client with `polyfill: false` so only `mppx.fetch` pays.
 
 ### Official x402 client
 
@@ -672,102 +636,6 @@ When the official x402 client's `spendControls` or `policies` reject every requi
 fails with `Policy.LimitExceededError`, with the upstream error as `cause`.
 
 ## Stablecoin funding
-
-### Tempo atomic auto-swap
-
-Every mppx entry point (`MppxFetch.client` and `MppxFetch.extension`) funds
-MPP `tempo` payments through mppx's canonical Tempo Stablecoin DEX auto-swap, with no funder to
-configure. mppx checks the requested TIP-20 balance and may batch an exact-output swap with the
-payment in one transaction. Machine-fetch adds a built-in funder after the configured funders, so a
-configured funder that matches a payment takes precedence.
-
-The built-in funder knows pathUSD, USDC.e, and OUSD on every Tempo chain Viem lists them for, plus
-any tokens configured through `autoSwap`. It matches only `tempo` charges in a known token on that
-token's network, and vouches for the token's configured currency and decimals through a
-`Funder.Resolution`, never the challenge's. Only these tokens get trusted metadata. Sessions,
-subscriptions, and other intents are declined, with no auto-swap context and no trusted metadata.
-Any other Tempo payment is declined, so a currency `maxPayment` rejects it with
-`Policy.InvalidPaymentError`.
-
-`autoSwap` takes one of four forms:
-
-- `true`, the default: swap from pathUSD, USDC.e, and OUSD.
-- `{ tokens }`: Viem tokens (`viem/tokens`, or `defineToken`) to trust and swap from first, in
-  order, before the defaults. Only a token's TIP-20 addresses (prefix
-  `0x20c000000000000000000000`) are used; a configured token with none is rejected. Each must
-  declare a non-empty `currency` and valid `decimals`; chain IDs must be positive safe integers
-  and addresses EVM addresses. Otherwise the entry point throws `Errors.InvalidConfigurationError`
-  when it is created. When two tokens declare the same address on a network, the first wins. Local
-  chains have no canonical tokens, so declare both the payment token and its inputs.
-- `{ tokens, only: true }`: swap only from `tokens`, which must not be empty. The defaults stay
-  trusted payment tokens.
-- `false`: never swap. The funder still vouches for known tokens' metadata.
-
-Machine-fetch passes mppx an exact input list (`fallback: false`), so mppx never adds its own
-defaults. It supplies the auto-swap context immediately before signing, so its policy overrides the
-Tempo method's own `autoSwap` setting:
-
-- `maxSlippageBps` is converted to mppx's percent unit.
-- The requested token is never offered as its own input.
-- Only inputs with the requested token's decimals are offered, so mppx's cap on each swap's input,
-  in the requested token's atomic units, is a parity bound whatever the DEX quotes.
-- With `sameCurrencyOnly`, only inputs in the requested token's currency are offered.
-- When no input is eligible, or `autoSwap` is `false`, auto-swap is disabled for the payment.
-
-A swap's maximum input is parity plus `maxSlippageBps`, rounded up, on the shortfall, or on the
-whole payment amount when the balance is unknown. Under `maxFundingSpend`, an input is offered only
-when its ceiling (zero without an entry) covers that maximum, and mppx enforces it as
-`maxAmountIn`. When `autoSwap` is passed explicitly and no input has a ceiling, creating the entry
-point throws `Errors.InvalidConfigurationError`.
-
-The object form also takes three readers, each a function or `Errors.InvalidConfigurationError` at
-creation. They run only when some input is eligible. `spendLimit` and `balance` receive the
-payment's `network`, the `token`, and the `payer` when the host supplied one.
-
-- `defer` receives the requirement and `{ payer }`, before any other reader. `true` leaves the
-  payment to another settlement the method supports, such as a machine token mppx tries first:
-  swapping is disabled and nothing else is read. A value that is not a boolean rejects with
-  `Funder.FundingError`.
-- `spendLimit` reads how much of a token the signer may still spend, such as an access key's
-  remaining limit; `undefined` means unrestricted. The requested token's limit must cover the
-  payment amount, otherwise the payment is rejected with `Funder.FundingLimitError` (`setting:
-  'spendLimit'`). An access key's limit pays for both the swap's `approve` of the DEX and the
-  DEX's pull of the input, so an input's limit must cover twice its maximum input.
-- `balance` reads the payer's balance of a token. When the payer already holds the payment amount
-  of the requested token, swapping is disabled and the payment gets an `available` receipt.
-  Otherwise an input must hold at least its maximum input. The swap uses the first eligible input,
-  with `maxAmountIn` set, and the payment gets an `acquired` receipt: route `tempo`,
-  `input.quotedAmount` the maximum input, and `output.amount` the shortfall. When no input
-  qualifies, the payment is rejected before signing with `Funder.NoRouteError`, whose `cause` holds
-  one refusal per input: a `Funder.FundingLimitError` for a `maxFundingSpend` ceiling or a spending
-  limit, a `Funder.SourceBalanceError` for a balance below the maximum input, or a
-  `Funder.FundingError` for a failed read. Without `balance`, a payment no input qualifies for runs
-  with auto-swap disabled, because the payer may already hold the requested token.
-
-The requested token's balance and limit are read first, then every input's, concurrently. If the
-requested token's can't be read, the payment is rejected; if an input's can't be read, only that
-input is skipped. A value that is neither `undefined` (for a limit) nor a non-negative bigint
-rejects with `Funder.FundingError`, and cancellation during a read rejects with the signal's
-reason. An input in another currency, eligible only without `sameCurrencyOnly`, has no exchange
-rate to bound it, so no reader is called for it and it is offered unchecked; a swap it cannot fund
-fails in mppx's simulation before signing. Fees the signer pays in an input token count against its
-limit too and are not included.
-
-Payment then uses the existing balance, and mppx rejects a shortfall. A `tempo` payment that no
-funder supplies context for also runs with auto-swap disabled, so the method's own setting never
-swaps outside machine-fetch policy. This covers unknown tokens and configured funders that return
-no context or an undefined one.
-
-The funder's `quote` returns one quote per eligible input, with `maxDebit` that input's maximum
-input. When the payer holds the payment, it returns one quote with an empty `maxDebit`; when
-swapping is disabled or no input qualifies, it returns `[]`.
-
-The funder declares `enforcesFundingSpend`. A nonzero `tempo` charge with `machineTokenEnabled`
-lets mppx pay by swapping its machine token, whatever the auto-swap context says, and debit the
-transaction fee in a pathUSD or USDC.e fee token it selects. Neither debit is known before signing.
-The mppx adapter marks such a payment `unboundedFunding`, unless it is in the machine token itself,
-so every `maxFundingSpend` policy rejects it whichever funder matches. A zero-amount challenge is a
-signed proof and is not marked.
 
 ### Viem-backed EVM funding
 
