@@ -1,8 +1,8 @@
 /**
- * Adapts mppx clients, which pay MPP and x402 challenges, for `MachineFetch.create`
- * (`MppxFetch`). Requires the optional `mppx` peer dependency.
+ * Funds mppx client payments with machine-fetch funders (`MppxFunder`). Requires the optional
+ * `mppx` peer dependency for its types; mppx's own client enforces `maxPayment` and budgets.
  * @packageDocumentation
  */
-import * as MppxFetch from '../modules/MppxFetch.js'
+import * as MppxFunder from '../modules/MppxFunder.js'
 
-export { MppxFetch }
+export { MppxFunder }

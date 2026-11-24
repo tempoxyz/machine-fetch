@@ -1,6 +1,7 @@
 /**
- * The paid Fetch function. `create` builds it from any protocol client, such as an mppx client
- * adapted by `MppxFetch.client` in `machine-fetch/mppx`.
+ * The paid Fetch function. `create` builds it from any protocol client, such as an x402 client
+ * adapted by `X402Fetch.client` in `machine-fetch/x402`. mppx clients enforce their own limits and
+ * take machine-fetch funders through `MppxFunder.from` in `machine-fetch/mppx`.
  * @module
  */
 import { machineFetch } from '../core/machine-fetch.js'
@@ -35,19 +36,17 @@ export type {
 export type Options<context = never> = MachineFetchOptions<context>
 
 /**
- * Creates a paid Fetch function from a protocol client, such as an mppx client adapted by
- * `MppxFetch.client`, an x402 client adapted by `X402Fetch.client`, or a custom `Payment.Client`,
+ * Creates a paid Fetch function from a protocol client, such as an x402 client adapted by
+ * `X402Fetch.client` or a custom `Payment.Client`,
  * plus funders, policy, and lifecycle callbacks.
  *
  * @example
  * ```ts
  * import { MachineFetch } from 'machine-fetch'
- * import { MppxFetch } from 'machine-fetch/mppx'
- * import { Mppx, tempo } from 'mppx/client'
+ * import { X402Fetch } from 'machine-fetch/x402'
  *
- * const mppx = Mppx.create({ methods: [tempo.charge({ account })], polyfill: false })
  * const fetchPaid = MachineFetch.create({
- *   client: MppxFetch.client(mppx),
+ *   client: X402Fetch.client(x402),
  *   maxPayment: { value: '0.25', currency: 'USD' },
  * })
  * const response = await fetchPaid('https://api.example.com/data')

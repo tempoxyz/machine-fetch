@@ -576,7 +576,7 @@ describe('machineFetch options', () => {
   })
 
   const missing = new InvalidConfigurationError(
-    'client must be a Payment.Client, such as MppxFetch.client(mppx) or X402Fetch.client(x402)',
+    'client must be a Payment.Client, such as X402Fetch.client(x402)',
   )
   test.each<{ name: string; options: unknown }>([
     { name: 'no options', options: undefined },

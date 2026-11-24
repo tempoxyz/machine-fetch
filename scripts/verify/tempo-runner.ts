@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { MachineFetch, Policy } from 'machine-fetch'
-import { MppxFetch } from 'machine-fetch/mppx'
-import { Receipt } from 'mppx'
-import { Mppx, tempo } from 'mppx/client'
+import { Errors, Receipt } from 'mppx'
+import { Budget, Mppx, tempo } from 'mppx/client'
 import {
   type Address,
   createClient,
@@ -17,7 +15,6 @@ import {
 } from 'viem'
 import { getBlockNumber, getChainId, getTransactionReceipt } from 'viem/actions'
 import { Abis, Actions, Addresses } from 'viem/tempo'
-import { defineToken } from 'viem/tokens'
 import { withServer } from '../../test/e2e/servers/runtime.js'
 import { tempoServer } from '../../test/e2e/servers/tempo-server.js'
 import { chains } from './chains.js'
@@ -166,33 +163,29 @@ export async function verifyTempo() {
         }
       }
       const events: string[] = []
-      const fetchPaid = MachineFetch.create({
-        client: MppxFetch.client(
-          Mppx.create({
-            methods: [
-              tempo.charge({
-                account,
-                expectedChainId: 4217,
-                expectedRecipients: [merchantAddress],
-                getClient: () => client,
-              }),
-            ],
-            polyfill: false,
+      // mppx's spend options pay only the charge currency, so a charge in another token never swaps.
+      const mppx = Mppx.create({
+        methods: [
+          tempo.charge({
+            account,
+            expectedChainId: 4217,
+            expectedRecipients: [merchantAddress],
+            getClient: () => client,
           }),
-          {
-            autoSwap: {
-              tokens: [defineToken({ addresses: { 4217: token }, currency: 'USD', decimals: 6 })],
-            },
-            maxPaymentRetries: 1,
-          },
-        ),
+        ],
         maxPayment: { value: formatUnits(paymentAmount, 6), currency: 'USD' },
-        maxSlippageBps: 50,
-        onPaymentRequired: () => void events.push('payment.challenge'),
-        onFundingComplete: () => void events.push('funding.complete'),
-        onPaymentReady: () => void events.push('payment.ready'),
-        onPaymentFailed: () => void events.push('payment.failed'),
+        // Room past the two settled payments, so the later rejection checks reach method
+        // selection rather than an exhausted budget.
+        authorize: Budget.create({
+          total: { value: formatUnits(4n * paymentAmount, 6), currency: 'USD' },
+        }),
+        maxPaymentRetries: 1,
+        polyfill: false,
       })
+      mppx.onChallengeReceived(() => void events.push('payment.challenge'))
+      mppx.onCredentialCreated(() => void events.push('payment.ready'))
+      mppx.onPaymentFailed(() => void events.push('payment.failed'))
+      const fetchPaid = mppx.fetch
       const app = tempoServer({
         recipient: merchantAddress,
         currency: token,
@@ -209,7 +202,7 @@ export async function verifyTempo() {
           })
           await check('raw fetch returns unpaid 402 without signing', async () => {
             const start = signed
-            assert.equal((await fetchPaid.raw(`${origin}/api/paid`)).status, 402)
+            assert.equal((await mppx.rawFetch(`${origin}/api/paid`)).status, 402)
             assert.equal(signed, start)
           })
           await check(
@@ -217,7 +210,10 @@ export async function verifyTempo() {
             async () => {
               const before = await snapshot()
               const start = signed
-              await assert.rejects(fetchPaid(`${origin}/api/expensive`), Policy.PaymentPolicyError)
+              await assert.rejects(
+                fetchPaid(`${origin}/api/expensive`),
+                Errors.PaymentLimitExceededError,
+              )
               assert.equal(signed, start)
               const after = await snapshot()
               assert.equal(before.payer, after.payer)
@@ -283,7 +279,7 @@ export async function verifyTempo() {
             rpcUrl: chains[4217].rpc,
           }),
           async (origin) => {
-            await check(`unavailable OUSD route to ${output} rejects without signing`, async () => {
+            await check(`${output} charge from OUSD rejects without signing`, async () => {
               const start = signed
               const before = await snapshot()
               await assert.rejects(fetchPaid(`${origin}/api/paid`))
@@ -293,7 +289,6 @@ export async function verifyTempo() {
           },
         )
       }
-      fetchPaid.dispose()
       saveResults()
     }
 

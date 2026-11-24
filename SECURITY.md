@@ -22,8 +22,7 @@ them; payments without vouched metadata are rejected, and a server value that co
 funder's is rejected too. A custom funder must list only fields it took from trusted token
 configuration, never from the challenge; a bare requirement vouches for nothing. Policy bounds one
 charge, so sessions, subscriptions, and other intents are rejected, as is any x402 scheme other
-than `exact`. Only a challenge mppx marks as translated from x402 is checked as x402, and a native
-Tempo or EVM challenge is checked on the `methodDetails.chainId` mppx signs on.
+than `exact`.
 
 The `tokens` option of `MachineFetch.create` is trusted metadata too: when no matching funder
 vouches for both fields, a payment whose network and asset match a configured entry takes that
@@ -33,11 +32,9 @@ configuration, or written out by hand, never from a challenge or another server 
 asset or decimals there changes what a currency ceiling allows. Tokens never fund a payment or
 change its asset, amount, or recipient.
 
-Without `allowRepay`, a wrapper signs at most one payment per operation ID, and mppx clients make
-one paid attempt per request. An ID whose credential was never produced, because signing failed or
-was cancelled, may pay again; one that produced a credential may not. A Tempo payment that allows
-push mode, which mppx sends before the credential exists, counts as paid when credential creation
-fails. `operationId` is never sent
+Without `allowRepay`, a wrapper signs at most one payment per operation ID. An ID whose credential
+was never produced, because signing failed or was cancelled, may pay again; one that produced a
+credential may not. `operationId` is never sent
 to the paid server: funding is idempotent under it, but payment idempotency needs server support.
 
 A `Budget` with a currency total trusts only the currency and decimals that the matching funder or
@@ -55,7 +52,7 @@ weaker policy into funding.
 
 Funders that deliver funds to a configured account check it against the payment's `payer` when one
 is set, and reject before any funds move if they differ. Set `payer` on the wrapper, or pass it to
-`Payment.fund` and `MppxFetch.extension`, so a misconfigured destination cannot receive funds for a
+`Payment.fund`, or to `MppxFunder.from`, so a misconfigured destination cannot receive funds for a
 payment it will not sign. Without `payer`, the configured account is trusted to be the signer.
 
 The EVM funder executes only routes supplied by the application. It never executes a router
@@ -69,13 +66,12 @@ even after the caller cancels or the acquisition times out with `Funder.FundingR
 queued payment cannot buy the same shortfall twice. Nothing reserves a balance between preparation
 and payment, so concurrent payments from one account can count the same balance.
 
-The built-in Tempo funder vouches only for its configured tokens, and only on charges. Every
-auto-swap input it offers has the requested token's decimals, so mppx's cap keeps each swap's input
-within the missing amount plus `maxSlippageBps` at parity, whatever the DEX quotes. Tempo auto-swap
-enforces `maxFundingSpend`: it offers an input only when that input's ceiling covers parity plus
-slippage, and passes that bound to mppx as `maxAmountIn`, which caps the DEX approve and pull
-whatever the quote. mppx only swaps from the inputs machine-fetch lists (`fallback: false`). mppx's
-machine-token route is still marked `unboundedFunding` and is rejected under any ceiling.
+machine-fetch no longer funds Tempo payments itself. mppx's `tempo.charge({ autoSwap })` swaps on
+its own terms (`tokenIn`, `fallback`, `slippage`, `maxAmountIn`), and machine-fetch's funding policy,
+`maxFundingSpend` included, does not bound it. mppx refuses those swaps and its machine-token route
+whenever spend options (`maxPayment`, `authorize`, or `funders`) are set, so a payment that reaches
+`MppxFunder` debits only its own asset, and a `maxFundingSpend` there bounds only the configured
+funders. Cap a swapping mppx client with the method's `maxAmount`.
 
 Cross-chain funders contact and execute only routes supplied by the application. Named adapters
 are opt-in convenience integrations, not an endorsement or automatic trust grant. Relay quotes are
@@ -136,9 +132,8 @@ evidence in place of the destination balance.
 Funding caps are per-operation, asset-denominated maximum debits, including all gas and approval
 costs. A route must validate those maxima against the transactions it signs; an estimate is not
 a bound. Missing accounting fails closed when caps are enabled. A payment client that can fund a
-payment itself with debits it cannot bound, such as mppx's Tempo machine-token route and its fee
-token, marks the requirement `unboundedFunding`; any funding cap then rejects it before signing,
-whichever funder matches. Payment price limits do not cap
+payment itself with debits it cannot bound marks the requirement `unboundedFunding`; any funding
+cap then rejects it before signing, whichever funder matches. Payment price limits do not cap
 bridge fees. `Funder.quote` is read-only, and `Payment.quote` re-checks every quote against
 `maxFundingSpend`. Replenishment leaves wallet inventory, and separate operation IDs do not reserve
 that inventory or provide a cumulative spending budget.
@@ -164,11 +159,10 @@ Credential context crosses from funders into credential creation, so its type is
 time and adapters reject context they cannot use. x402 credentials are built entirely by the
 registered scheme and accept no funder context.
 
-A polyfilled `globalThis.fetch` pays without policy, so `MppxFetch.client` rejects one, and
-`X402Fetch.client` rejects an x402 transport that is an mppx payment wrapper; create mppx clients with
-`polyfill: false`. A host that drives mppx itself must sign through
-`MppxFetch.createCredential`, never from `onChallengeReceived` or another mppx event listener,
-whose errors mppx ignores.
+A polyfilled `globalThis.fetch` pays without policy, so `X402Fetch.client` rejects an x402
+transport that is an mppx payment wrapper; create mppx clients with `polyfill: false`. With mppx,
+its own client enforces `maxPayment` and budgets before `MppxFunder` funders run, and a funder's
+rejection stops signing.
 
 A bound x402 client creates credentials only for requests sent through its binding; any other
 credential creation on that client fails closed instead of skipping policy. After `dispose()`, a

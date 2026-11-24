@@ -1,16 +1,16 @@
 import { x402Client } from '@x402/core/client'
 import { ExactEvmScheme } from '@x402/evm/exact/client'
-import { evm as evmMethod, Mppx, tempo as tempoMethod } from 'mppx/client'
-import { createWalletClient, decodeFunctionData, getAddress, http, parseAbi } from 'viem'
+import { Errors as MppxErrors } from 'mppx'
+import { Budget, evm as evmMethod, Mppx, tempo as tempoMethod } from 'mppx/client'
+import { createWalletClient, decodeFunctionData, http, parseAbi } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { simulateContract, waitForTransactionReceipt, writeContract } from 'viem/actions'
-import { base, tempo as tempoChain } from 'viem/chains'
-import { defineToken, usdc, usdce, ousd as viemOusd } from 'viem/tokens'
+import { base } from 'viem/chains'
+import { usdc } from 'viem/tokens'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { uniswap } from '../../../examples/swap-x402/uniswap.js'
-import { LimitExceededError } from '../../../src/core/errors.js'
 import { Evm } from '../../../src/entries/evm.js'
-import { MppxFetch } from '../../../src/entries/mppx.js'
+import { MppxFunder } from '../../../src/entries/mppx.js'
 import { X402Fetch } from '../../../src/entries/x402.js'
 import { MachineFetch } from '../../../src/index.js'
 import type { EvmExecuteRequest } from '../../../src/interfaces/evm.js'
@@ -27,7 +27,6 @@ vi.mock('viem/actions', async (original) => ({
 
 const key = generatePrivateKey()
 const account = privateKeyToAccount(key)
-const ousd = '0x20c0000000000000000000000000000000000001'
 const source = '0x0000000000000000000000000000000000000003' as const
 const deployment = {
   chainId: base.id,
@@ -98,76 +97,62 @@ describe('runnable paid servers', () => {
     const payer = privateKeyToAccount(generatePrivateKey())
     const mppx = Mppx.create({
       methods: [evmMethod({ account: payer, currencies: [evmMethod.assets.base.USDC] })],
+      ...baseUsdcLimit(10_000n),
+      maxPaymentRetries: 1,
       polyfill: false,
     })
-    const paid = MachineFetch.create({
-      client: MppxFetch.client(mppx, { maxPaymentRetries: 1 }),
-      ...baseUsdcLimit(10_000n),
-    })
-    try {
-      await withServer(
-        x402Server({ amount: '0.01', authorization: { name, version: '2' } }),
-        async (origin) => {
-          expect((await paid(`${origin}/api/paid`)).status).toBe(status)
-        },
-      )
-      expect(writeContract).toHaveBeenCalledTimes(status === 200 ? 1 : 0)
-    } finally {
-      paid.dispose()
-    }
+    await withServer(
+      x402Server({ amount: '0.01', authorization: { name, version: '2' } }),
+      async (origin) => {
+        expect((await mppx.fetch(`${origin}/api/paid`)).status).toBe(status)
+      },
+    )
+    expect(writeContract).toHaveBeenCalledTimes(status === 200 ? 1 : 0)
   })
 
   test.each([
     { path: '/api/paid', allowed: true },
     { path: '/api/expensive', allowed: false },
-  ])('Tempo policy gates $path before credential creation', async ({ path, allowed }) => {
-    const beforeSigning = new Error('Stopped before live signing')
-    const createCredential = vi.fn().mockRejectedValue(beforeSigning)
-    const mppx = Mppx.create({
-      methods: [{ ...tempoMethod.charge({ account }), createCredential }],
-      polyfill: false,
-    })
-    const fetchPaid = MachineFetch.create({
-      client: MppxFetch.client(mppx, {
-        autoSwap: {
-          tokens: [
-            defineToken({ addresses: { [tempoChain.id]: ousd }, currency: 'USD', decimals: 6 }),
-          ],
-        },
-      }),
-      maxPayment: { value: '0.25', currency: 'USD' },
-      maxSlippageBps: 50,
-    })
-    try {
+  ])(
+    'Tempo spend options gate $path before funding and credential creation',
+    async ({ path, allowed }) => {
+      const beforeSigning = new Error('Stopped before live signing')
+      const createCredential = vi.fn().mockRejectedValue(beforeSigning)
+      // A catch-all funder that only records the payment it was asked to fund.
+      const prepare = vi.fn().mockResolvedValue(undefined)
+      const budget = Budget.create({ total: { value: '1', currency: 'USD' } })
+      const mppx = Mppx.create({
+        methods: [{ ...tempoMethod.charge({ account }), createCredential }],
+        maxPayment: { value: '0.25', currency: 'USD' },
+        authorize: budget,
+        funders: [
+          MppxFunder.from({
+            funders: [{ name: 'recorder', prepare }],
+            payer: account.address,
+            maxSlippageBps: 50,
+          }),
+        ],
+        polyfill: false,
+      })
       await withServer(tempoServer(), async (origin) => {
-        await expect(fetchPaid(`${origin}${path}`)).rejects.toThrow(
-          allowed ? beforeSigning : LimitExceededError,
+        await expect(mppx.fetch(`${origin}${path}`)).rejects.toThrow(
+          allowed ? beforeSigning : MppxErrors.PaymentLimitExceededError,
         )
       })
-      if (allowed)
-        expect(createCredential).toHaveBeenCalledWith(
-          expect.objectContaining({
-            context: expect.objectContaining({
-              // The configured token first, then the trusted defaults other than the requested
-              // pathUSD; Mppx swaps only from these (`fallback: false`).
-              autoSwap: {
-                tokenIn: [
-                  getAddress(ousd),
-                  getAddress(usdce.addresses[tempoChain.id]),
-                  getAddress(viemOusd.addresses[tempoChain.id]),
-                ],
-                slippage: 0.5,
-                fallback: false,
-              },
-            }),
-          }),
-        )
-      else expect(createCredential).not.toHaveBeenCalled()
+      if (allowed) {
+        expect(prepare).toHaveBeenCalledOnce()
+        expect(prepare.mock.calls[0]?.[1]).toMatchObject({
+          payer: account.address,
+          policy: { maxSlippageBps: 50 },
+        })
+        expect(createCredential).toHaveBeenCalledOnce()
+      } else {
+        expect(prepare).not.toHaveBeenCalled()
+        expect(createCredential).not.toHaveBeenCalled()
+      }
       expect(writeContract).not.toHaveBeenCalled()
-    } finally {
-      fetchPaid.dispose()
-    }
-  })
+    },
+  )
 
   test('official x402 client pays the local server with a real signature and mocked settlement', async () => {
     const payer = privateKeyToAccount(generatePrivateKey())

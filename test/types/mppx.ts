@@ -1,31 +1,25 @@
 /**
  * Compile-time contracts for the Mppx entry. Every `@ts-expect-error` line must fail to compile.
  */
-import { MachineFetch } from 'machine-fetch'
-import { MppxFetch } from 'machine-fetch/mppx'
-import type { Mppx } from 'mppx/client'
-import { base } from 'viem/chains'
-import { usdc } from 'viem/tokens'
+import type { EvmFunder } from 'machine-fetch/evm'
+import { MppxFunder } from 'machine-fetch/mppx'
+import { Fetch, Mppx, type Spend } from 'mppx/client'
 
-declare const mppx: Mppx.Mppx
-declare const response: Response
+declare const funder: EvmFunder.EvmFunder
+declare const methods: Mppx.Methods
+declare const requirement: Spend.Requirement
+declare const context: Spend.Context
 
-// Any Mppx client creates a credential through the extension's policy.
-export const credential: Promise<string> = MppxFetch.createCredential(mppx, response, {
-  extension: MppxFetch.extension({ maxPayment: { value: '0.25', currency: 'USD' } }),
-  operationId: 'attempt-1',
-})
-// @ts-expect-error the extension is required
-MppxFetch.createCredential(mppx, response, {})
+// Machine-fetch funders become one entry of mppx's own funders option.
+export const funded: Spend.Funder = MppxFunder.from({ funders: [funder], maxSlippageBps: 50 })
+export const mppx = Mppx.create({ methods, funders: [funded], polyfill: false })
+export const fetchPaid = Fetch.from({ methods, funders: [MppxFunder.from({ funders: [funder] })] })
+// @ts-expect-error funders are required
+MppxFunder.from({})
+// @ts-expect-error mppx enforces maxPayment itself, so the funder does not take it
+MppxFunder.from({ funders: [funder], maxPayment: { value: '0.25', currency: 'USD' } })
+// @ts-expect-error the operation ID is derived per payment, never fixed
+MppxFunder.from({ funders: [funder], operationId: 'operation-1' })
 
-// Tempo auto-swap is on by default; it takes a boolean or Viem tokens, never bare addresses.
-export const autoSwapOff: MppxFetch.AutoSwap = false
-export const autoSwapTokens: MppxFetch.AutoSwap = { tokens: [usdc] }
-// @ts-expect-error auto-swap tokens are Viem tokens carrying their chain addresses and currency
-export const autoSwapAddress: MppxFetch.AutoSwap = { tokens: [usdc.addresses[base.id]] }
-export const autoSwapOptions: MppxFetch.AutoSwapOptions = { autoSwap: false }
-
-// An adapted Mppx client builds the same paid Fetch as any other client.
-export const created: MachineFetch.MachineFetch = MachineFetch.create({
-  client: MppxFetch.client(mppx),
-})
+// mppx's requirement converts to the one Payment.plan, quote, and requirementKey take.
+export const converted = MppxFunder.requirement({ requirement, challenge: context.challenge })

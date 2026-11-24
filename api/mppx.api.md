@@ -4,129 +4,38 @@
 
 ```ts
 
-import { Address } from 'viem';
-import { Challenge } from 'mppx';
-import { Mppx } from 'mppx/client';
-import { Token } from 'viem/tokens';
-import { Transport } from 'mppx/client';
+import type { Address } from 'viem';
+import type { Spend } from 'mppx/client';
 
 // @public
-const client_2: <const methods extends Mppx.Methods, const transport extends Transport.AnyTransport>(client: MppxClient<methods, transport>, options?: client_2.Options<methods, transport>) => PaymentClient;
+const from: (options: from.Options) => MppxFunder_2;
 
 // @public
-namespace client_2 {
+namespace from {
     type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
-    type Options<methods extends Mppx.Methods = Mppx.Methods, transport extends Transport.AnyTransport = Transport.Transport> = FromMppxOptions<methods, transport>;
+    type FundErrorType = Errors.InvalidConfigurationErrorType | Policy.InvalidPaymentErrorType | Policy.LimitExceededErrorType | Funder_2.FundingErrorType | Funder_2.NoRouteErrorType | Funder_2.InsufficientFundsErrorType | Funder_2.SourceBalanceErrorType | Funder_2.FundingLimitErrorType | Funder_2.FundingRecoveryErrorType | Errors.OperationStoreErrorType | Errors.GlobalErrorType;
+    type Options = MppxFunderOptions;
 }
 
-// @public
-const createCredential: <const transport extends Transport.AnyTransport>(mppx: MppxCredentialClient<transport>, response: Transport.ResponseOf<transport>, options: createCredential.Options) => Promise<string>;
-
-// @public
-namespace createCredential {
-    type ErrorType = Errors.InvalidConfigurationErrorType | Policy.InvalidPaymentErrorType | Policy.LimitExceededErrorType | Funder_2.FundingErrorType | Errors.GlobalErrorType;
-    type Options = MppxCreateCredentialOptions;
-}
-
-// @public
-type DeferSwap = (requirement: PaymentRequirement, context: Readonly<{
-    payer?: string | undefined;
-}>) => boolean | Promise<boolean>;
-
-// @public
-const extension: (options?: extension.Options) => MppxExtension;
-
-// @public
-namespace extension {
-    type ErrorType = Errors.InvalidConfigurationErrorType | Errors.GlobalErrorType;
-    type Options = MppxExtensionOptions;
-}
-
-// @public
-type MppxAutoSwapOptions = Readonly<{
-    autoSwap?: TempoAutoSwap | undefined;
-}>;
-
-// @public
-type MppxClient<methods extends Mppx.Methods = Mppx.Methods, transport extends Transport.AnyTransport = Transport.Transport> = Readonly<{
-    methods: methods;
-    rawFetch: Mppx.Mppx<readonly [], transport>['rawFetch'];
-    transport: transport;
-}>;
-
-// @public
-type MppxCredentialClient<transport extends Transport.AnyTransport = Transport.Transport> = Readonly<{
-    preparePayment(response: Transport.ResponseOf<transport>): Promise<Readonly<{
-        challenge: Challenge.Challenge;
-        createCredential(context?: never): Promise<string>;
-    }>>;
-}>;
-
-// @public
-interface MppxExtension {
-    readonly preparePayment: (context: Readonly<{
-        challenge: Challenge.Challenge;
-        credentialContext?: unknown;
-        signal?: AbortSignal | undefined;
-        operationId?: string | undefined;
-        payer?: string | undefined;
-    }>) => MppxPreparation | undefined | Promise<MppxPreparation | undefined>;
-}
-
-declare namespace MppxFetch {
+declare namespace MppxFunder {
     export {
-        MppxAutoSwapOptions as AutoSwapOptions,
-        MppxClient as Client,
-        MppxCredentialClient as CredentialClient,
-        MppxExtension as Extension,
-        MppxPreparation as Preparation,
-        DeferSwap as AutoSwapDefer,
-        SpendLimit as AutoSwapSpendLimit,
-        TempoAutoSwap as AutoSwap,
-        TokenBalance as AutoSwapBalance,
-        PaymentClient,
-        client_2 as client,
-        extension,
-        requirement_2 as requirement,
-        createCredential
+        MppxFunder_2 as MppxFunder,
+        from,
+        requirement_2 as requirement
     }
 }
-export { MppxFetch }
+export { MppxFunder }
 
 // @public
-type MppxPreparation = Readonly<{
-    credentialContext?: unknown;
-    funding?: FundingReceipt | undefined;
-}>;
-
-// @public
-interface PaymentClient extends PaymentClient_2<unknown> {
+interface MppxFunder_2 extends Spend.Funder {
 }
 
 // @public
-const requirement_2: (challenge: Challenge.Challenge) => PaymentRequirement;
+const requirement_2: (options: requirement_2.Options) => PaymentRequirement;
 
 // @public
-type SpendLimit = (input: Readonly<{
-    network: string;
-    token: Address;
-    payer?: string | undefined;
-}>) => bigint | undefined | Promise<bigint | undefined>;
-
-// @public
-type TempoAutoSwap = boolean | Readonly<{
-    tokens?: readonly Token[] | undefined;
-    only?: boolean | undefined;
-    spendLimit?: SpendLimit | undefined;
-    balance?: TokenBalance | undefined;
-    defer?: DeferSwap | undefined;
-}>;
-
-// @public
-type TokenBalance = (input: Readonly<{
-    network: string;
-    token: Address;
-    payer?: string | undefined;
-}>) => bigint | Promise<bigint>;
+namespace requirement_2 {
+    type Options = MppxRequirementOptions;
+}
 
 ```

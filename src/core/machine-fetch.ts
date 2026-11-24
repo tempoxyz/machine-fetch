@@ -16,7 +16,7 @@ export function machineFetch<context = never>(
   // An untyped caller may pass the client itself, as the first argument, instead of options.
   if (!isRecord(options) || !isRecord(options.client) || typeof options.client.bind !== 'function')
     throw new InvalidConfigurationError(
-      'client must be a Payment.Client, such as MppxFetch.client(mppx) or X402Fetch.client(x402)',
+      'client must be a Payment.Client, such as X402Fetch.client(x402)',
     )
   assertMachineFetchOptions(options)
   const { payer } = options

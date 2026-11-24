@@ -1,13 +1,10 @@
 import assert from 'node:assert/strict'
 import { closeSync, openSync, writeFileSync } from 'node:fs'
-import { MachineFetch } from 'machine-fetch'
-import { MppxFetch } from 'machine-fetch/mppx'
 import { Receipt } from 'mppx'
 import { Mppx, tempo } from 'mppx/client'
 import { type Address, createClient, type Hex, http, parseEventLogs } from 'viem'
 import { getTransactionReceipt } from 'viem/actions'
 import { Abis, Actions, Addresses } from 'viem/tempo'
-import { defineToken } from 'viem/tokens'
 import { failed, withServer } from './servers/runtime.js'
 import { tempoServer } from './servers/tempo-server.js'
 import { runLocal } from './setup.js'
@@ -62,53 +59,37 @@ await runLocal(async (local) => {
     assert.equal(await balance(), amount)
   }
   const request = async (origin: string, inputs: readonly Address[]) => {
-    const paid = MachineFetch.create({
-      client: MppxFetch.client(
-        Mppx.create({
-          methods: [
-            tempo.charge({
-              account: local.payer,
-              expectedChainId: 31337,
-              getClient: () => payerClient,
-            }),
-          ],
-          polyfill: false,
+    // mppx's own auto-swap, without spend options, which refuse swaps. Swap only from `inputs`.
+    const mppx = Mppx.create({
+      methods: [
+        tempo.charge({
+          account: local.payer,
+          autoSwap: { tokenIn: inputs, fallback: false, slippage: 0.5 },
+          expectedChainId: 31337,
+          getClient: () => payerClient,
         }),
-        {
-          // The local chain has no canonical tokens, so declare the payment token and every input.
-          autoSwap: {
-            tokens: [...inputs, local.tempoUsdc].map((address) =>
-              defineToken({ addresses: { 31337: address }, currency: 'USD', decimals: 6 }),
-            ),
-          },
-        },
-      ),
-      maxPayment: [{ network: 'eip155:31337', asset: local.tempoUsdc, amount: 10_000n }],
-      maxSlippageBps: 50,
+      ],
+      polyfill: false,
     })
-    try {
-      const response = await paid(`${origin}/api/paid`)
-      assert.equal(response.status, 200)
-      const hash = Receipt.fromResponse(response).reference as Hex
-      const receipt = await getTransactionReceipt(local.tempoPayer, { hash })
-      assert.equal(receipt.status, 'success')
-      const transfers = parseEventLogs({
-        abi: Abis.tip20,
-        logs: receipt.logs,
-        eventName: 'Transfer',
-      })
-      const sourceSpent = transfers
-        .filter(
-          (log) =>
-            log.address.toLowerCase() === Addresses.pathUsd &&
-            log.args.from.toLowerCase() === local.payer.address.toLowerCase() &&
-            log.args.to.toLowerCase() !== Addresses.feeManager,
-        )
-        .reduce((sum, log) => sum + log.args.amount, 0n)
-      return { hash, sourceSpent: sourceSpent.toString() }
-    } finally {
-      paid.dispose()
-    }
+    const response = await mppx.fetch(`${origin}/api/paid`)
+    assert.equal(response.status, 200)
+    const hash = Receipt.fromResponse(response).reference as Hex
+    const receipt = await getTransactionReceipt(local.tempoPayer, { hash })
+    assert.equal(receipt.status, 'success')
+    const transfers = parseEventLogs({
+      abi: Abis.tip20,
+      logs: receipt.logs,
+      eventName: 'Transfer',
+    })
+    const sourceSpent = transfers
+      .filter(
+        (log) =>
+          log.address.toLowerCase() === Addresses.pathUsd &&
+          log.args.from.toLowerCase() === local.payer.address.toLowerCase() &&
+          log.args.to.toLowerCase() !== Addresses.feeManager,
+      )
+      .reduce((sum, log) => sum + log.args.amount, 0n)
+    return { hash, sourceSpent: sourceSpent.toString() }
   }
   await withServer(
     tempoServer({

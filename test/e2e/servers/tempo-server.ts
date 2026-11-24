@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { Store } from 'mppx'
 import { Mppx, tempo } from 'mppx/server'
 import { type Account, type Address, type Chain, createClient, http } from 'viem'
 import { tempo as chain } from 'viem/chains'
@@ -26,6 +27,8 @@ export function tempoServer(
     feePayer: options.feePayer,
     recipient: options.recipient ?? addressFromEnv('RECIPIENT_ADDRESS'),
     getClient: () => client,
+    // One process serves each test server, so replay protection can stay in memory.
+    store: Store.memory(),
   })
   const payments = Mppx.create({
     methods: [

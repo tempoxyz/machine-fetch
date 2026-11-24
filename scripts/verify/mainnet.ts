@@ -14,7 +14,7 @@ import { ExactEvmScheme } from '@x402/evm/exact/client'
 import { MachineFetch } from 'machine-fetch'
 import { type CrossChain, CrossChainFunder, RelayProtocolRoute } from 'machine-fetch/cross-chain'
 import type { Evm } from 'machine-fetch/evm'
-import { MppxFetch } from 'machine-fetch/mppx'
+import { MppxFunder } from 'machine-fetch/mppx'
 import { X402Fetch } from 'machine-fetch/x402'
 
 import { evm, Mppx } from 'mppx/client'
@@ -766,32 +766,53 @@ export async function verify() {
         const to = asset(8453, baseUsdc)
         const funder = funding(from, to)
         const events: string[] = []
-        const options = {
-          funders: [funder],
-          ...policy,
-          onPaymentRequired: () => void events.push('payment.challenge'),
-          onFundingComplete: () => void events.push('funding.complete'),
-          onPaymentReady: () => void events.push('payment.ready'),
-          onPaymentFailed: () => void events.push('payment.failed'),
+        const fetchPaid = (): { paid: typeof fetch; dispose?: () => void } => {
+          if (adapter === 'x402') {
+            const paid = MachineFetch.create({
+              client: X402Fetch.client(
+                new x402Client().register('eip155:8453', new ExactEvmScheme(guardedPayer)),
+              ),
+              funders: [funder],
+              ...policy,
+              onPaymentRequired: () => void events.push('payment.challenge'),
+              onFundingComplete: () => void events.push('funding.complete'),
+              onPaymentReady: () => void events.push('payment.ready'),
+              onPaymentFailed: () => void events.push('payment.failed'),
+            })
+            return {
+              // The case name is the operation ID, so a rerun reconciles instead of funding again.
+              paid: (input, init) => paid(input, { ...init, operationId: activeCase }),
+              dispose: () => paid.dispose(),
+            }
+          }
+          // mppx enforces maxPayment and pays; MppxFunder funds before it signs.
+          const funded = MppxFunder.from({
+            funders: [funder],
+            payer: guardedPayer.address,
+            // The case name is the operation ID, so a rerun reconciles instead of funding again.
+            operationId: () => activeCase,
+            ...fundingLimits,
+          })
+          const mppx = Mppx.create({
+            methods: [evm({ account: guardedPayer, currencies: [evm.assets.base.USDC] })],
+            maxPayment: policy.maxPayment,
+            funders: [
+              {
+                async fund(requirement, context) {
+                  await funded.fund(requirement, context)
+                  events.push('funding.complete')
+                },
+              },
+            ],
+            maxPaymentRetries: 1,
+            polyfill: false,
+          })
+          mppx.onChallengeReceived(() => void events.push('payment.challenge'))
+          mppx.onCredentialCreated(() => void events.push('payment.ready'))
+          mppx.onPaymentFailed(() => void events.push('payment.failed'))
+          return { paid: mppx.fetch }
         }
-        const paid =
-          adapter === 'mppx'
-            ? MachineFetch.create({
-                client: MppxFetch.client(
-                  Mppx.create({
-                    methods: [evm({ account: guardedPayer, currencies: [evm.assets.base.USDC] })],
-                    polyfill: false,
-                  }),
-                  { maxPaymentRetries: 1 },
-                ),
-                ...options,
-              })
-            : MachineFetch.create({
-                client: X402Fetch.client(
-                  new x402Client().register('eip155:8453', new ExactEvmScheme(guardedPayer)),
-                ),
-                ...options,
-              })
+        const { paid, dispose } = fetchPaid()
         const initialBlock = await publicClient(8453).getBlockNumber()
         const initial = await publicClient(8453).readContract({
           address: baseUsdc,
@@ -816,8 +837,7 @@ export async function verify() {
             }),
             async (origin) => {
               phase = 'paid-fetch'
-              // The case name is the operation ID, so a rerun reconciles instead of funding again.
-              const result = await paid(`${origin}/api/paid`, { operationId: activeCase })
+              const result = await paid(`${origin}/api/paid`)
               phase = 'verify-paid-http-response'
               log('payment.http-response', { status: result.status })
               assert.equal(result.status, 200, 'Paid endpoint did not return HTTP 200')
@@ -825,7 +845,7 @@ export async function verify() {
             },
           )
         } finally {
-          paid.dispose()
+          dispose?.()
         }
         phase = 'verify-merchant-balance'
         assert(settlement, 'Server must provide a settlement receipt')

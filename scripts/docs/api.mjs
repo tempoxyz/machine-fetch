@@ -253,8 +253,8 @@ const ORDER = [ApiItemKind.Function, ApiItemKind.Variable, ApiItemKind.Class, Ap
 const rank = (item) => (ORDER.indexOf(item.kind) + ORDER.length + 1) % (ORDER.length + 1)
 const byName = (a, b) => a.displayName.localeCompare(b.displayName)
 
-// Namespaces a signature may reference: the public modules, plus Mppx's own types.
-const EXTERNAL_NAMESPACES = new Set(['Challenge', 'Mppx', 'Transport'])
+// Namespaces a signature may reference: the public modules, plus mppx's Spend types.
+const EXTERNAL_NAMESPACES = new Set(['Spend'])
 const publicModules = new Set()
 
 /** Fails when a signature names a namespace users cannot import, such as a private import alias. */

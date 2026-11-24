@@ -1,14 +1,11 @@
 import { x402Client } from '@x402/core/client'
 import { describe, expect, test } from 'vitest'
 import { Errors, MachineFetch, type Payment } from '../index.js'
-import { MppxFetch } from './mppx.js'
 import { X402Fetch } from './x402.js'
 
 const client: Payment.Client = {
   bind: () => ({ fetch: async () => new Response(), raw: globalThis.fetch }),
 }
-/** Rejected before the client is inspected, so its shape does not matter here. */
-const mppx = {} as Parameters<typeof MppxFetch.client>[0]
 
 /** Every MachineFetch.create option, as an untyped or migrating caller might misplace it. */
 const machineFetchOptions: Record<string, unknown> = {
@@ -31,7 +28,6 @@ const machineFetchOptions: Record<string, unknown> = {
 
 const adapters: readonly Readonly<{ adapter: string; run: (options: object) => unknown }>[] = [
   { adapter: 'X402Fetch.client', run: (options) => X402Fetch.client(new x402Client(), options) },
-  { adapter: 'MppxFetch.client', run: (options) => MppxFetch.client(mppx, options) },
 ]
 
 describe('MachineFetch.create options passed to an adapter', () => {
@@ -61,15 +57,7 @@ describe('MachineFetch.create options passed to an adapter', () => {
 
 describe('adapter options passed to MachineFetch.create', () => {
   test.each<{ key: string; value: unknown; adapter: string }>([
-    { key: 'acceptPaymentPolicy', value: 'always', adapter: 'MppxFetch.client' },
-    { key: 'attestation', value: {}, adapter: 'MppxFetch.client' },
-    { key: 'autoSwap', value: false, adapter: 'MppxFetch.client' },
     { key: 'fetch', value: globalThis.fetch, adapter: 'X402Fetch.client' },
-    { key: 'identity', value: [], adapter: 'MppxFetch.client' },
-    { key: 'maxPaymentRetries', value: 1, adapter: 'MppxFetch.client' },
-    { key: 'orderChallenges', value: () => [], adapter: 'MppxFetch.client' },
-    { key: 'paymentPreferences', value: {}, adapter: 'MppxFetch.client' },
-    { key: 'autoSwap', value: undefined, adapter: 'MppxFetch.client' },
   ])('rejects $key ($value) instead of ignoring it', ({ key, value, adapter }) => {
     const options = { [key]: value } as Record<string, unknown>
     expect(() => MachineFetch.create({ client, ...options })).toThrow(

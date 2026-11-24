@@ -124,7 +124,7 @@ export declare namespace quote {
  *
  * @example
  * ```ts
- * const key = Payment.requirementKey({ requirement: MppxFetch.requirement(challenge) })
+ * const key = Payment.requirementKey({ requirement: MppxFunder.requirement({ requirement, challenge }) })
  * ```
  */
 export const requirementKey: (options: requirementKey.Options) => string = keyOf

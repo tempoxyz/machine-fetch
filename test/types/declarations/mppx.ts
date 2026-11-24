@@ -2,12 +2,13 @@
  * Declaration-emit contract: a consumer exporting values it built from machine-fetch/mppx with inferred types.
  * `pnpm check:package` emits declarations, so a type the entry does not name fails (TS2742).
  */
-import { MachineFetch } from 'machine-fetch'
-import { MppxFetch } from 'machine-fetch/mppx'
-import type { Mppx } from 'mppx/client'
+import type { EvmFunder } from 'machine-fetch/evm'
+import { MppxFunder } from 'machine-fetch/mppx'
+import type { Spend } from 'mppx/client'
 
-declare const mppx: Mppx.Mppx
+declare const funder: EvmFunder.EvmFunder
+declare const requirement: Spend.Requirement
+declare const context: Spend.Context
 
-export const client = MppxFetch.client(mppx)
-export const fetchPaid = MachineFetch.create({ client })
-export const extension = MppxFetch.extension()
+export const funded = MppxFunder.from({ funders: [funder] })
+export const converted = MppxFunder.requirement({ requirement, challenge: context.challenge })
