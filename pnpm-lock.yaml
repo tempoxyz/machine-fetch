@@ -61,7 +61,7 @@ importers:
         version: 1.32.1(zod@4.6.7)
       '@privy-io/node':
         specifier: 0.35.0
-        version: 0.35.0(@x402/evm@2.28.0(bufferutil@4.1.0)(typescript@7.0.2)(utf-8-validate@6.0.6))(@x402/fetch@2.28.0)(viem@2.57.1(bufferutil@4.1.0)(typescript@7.0.2)(utf-8-validate@6.0.6)(zod@4.6.7))
+        version: 0.35.0(@x402/evm@2.28.0)(@x402/fetch@2.28.0)(viem@2.57.19)
       '@relay-protocol/settlement-sdk':
         specifier: 0.0.143
         version: 0.0.143(bufferutil@4.1.0)(typescript@7.0.2)(utf-8-validate@6.0.6)(zod@4.6.7)
@@ -91,7 +91,7 @@ importers:
         version: 2.28.0
       '@x402/evm':
         specifier: 2.28.0
-        version: 2.28.0(bufferutil@4.1.0)(typescript@7.0.2)(utf-8-validate@6.0.6)
+        version: 2.28.0(bufferutil@4.1.0)(mppx@0.0.0-main-20261124173209)(typescript@7.0.2)(utf-8-validate@6.0.6)
       '@x402/fetch':
         specifier: 2.28.0
         version: 2.28.0
@@ -105,8 +105,8 @@ importers:
         specifier: 4.20260730.0
         version: 4.20260730.0(bufferutil@4.1.0)(utf-8-validate@6.0.6)
       mppx:
-        specifier: 0.16.0
-        version: 0.16.0(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(@x402/core@2.28.0)(express@5.2.1)(hono@4.13.16)(typescript@7.0.2)(viem@2.57.1(bufferutil@4.1.0)(typescript@7.0.2)(utf-8-validate@6.0.6)(zod@4.6.7))
+        specifier: 0.0.0-main-20261124173209
+        version: 0.0.0-main-20261124173209(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(@x402/core@2.28.0)(@x402/evm@2.28.0)(express@5.2.1)(hono@4.13.16)(typescript@7.0.2)(viem@2.57.19)
       opentype.js:
         specifier: 2.0.0
         version: 2.0.0
@@ -138,8 +138,8 @@ importers:
         specifier: npm:typescript@6.0.3
         version: typescript@6.0.3
       viem:
-        specifier: 2.57.1
-        version: 2.57.1(bufferutil@4.1.0)(typescript@7.0.2)(utf-8-validate@6.0.6)(zod@4.6.7)
+        specifier: 2.57.19
+        version: 2.57.19(bufferutil@4.1.0)(mppx@0.0.0-main-20261124173209)(typescript@7.0.2)(utf-8-validate@6.0.6)(zod@4.6.7)
       vite:
         specifier: ^8.0.0
         version: 8.2.4(@types/node@24.13.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)
@@ -1208,10 +1208,6 @@ packages:
   '@stablelib/base64@1.0.1':
     resolution: {integrity: sha512-1bnPQqSxSuc3Ii6MhBysoWCg58j97aUjuCSZrGSmDxNqtytIi0k8utUenAwTZN4V5mXXYGsVUI9zeBqy+jBOSQ==}
 
-  '@stripe/stripe-js@9.17.0':
-    resolution: {integrity: sha512-uidL4OJum5kivsOAQnVfQmYLJ2zdgirtmT0zWgskASZ4TPXxpXQ0MNrzW4NsXB90uEqmPHpSEtciLFbF1QQvNA==}
-    engines: {node: '>=12.16'}
-
   '@stryker-mutator/api@10.0.0':
     resolution: {integrity: sha512-ZtAJ0ZT3MVRCWJTBE2h90XB/6E+4lifHYtcTyNG6nU2nLekPgTo4gD5esjX6Okxo1b/JB4jJzyxYB54fwKAoJw==}
     engines: {node: '>=22.0.0'}
@@ -1925,10 +1921,6 @@ packages:
     resolution: {integrity: sha512-EKN1vKAMcZ8MlYMpaNuxN6R9yakzH6uajHcHVTqWJzvu5pWw9DyhbP35HH8MVBQ+dZjAfDxk+A8NiR9KWaXiyQ==}
     engines: {node: '>=18.0.0'}
 
-  eventsource-parser@4.1.1:
-    resolution: {integrity: sha512-zaWNqeSLeyzEAAt2Q6aDBRDRk/VnPmsKqvToyGvv6aahvLv71A4Jw7jG93Hckf11zXurbqgsffvpSgKPoeU1Qw==}
-    engines: {node: '>=22.12'}
-
   eventsource@3.0.7:
     resolution: {integrity: sha512-CRT1WTyuQoD771GW56XEZFQ/ZoSfWid1alKGDYMmkt2yl8UXrVR4pspqWNEcqKvVIzg6PAltWjxcSSPrboA4iA==}
     engines: {node: '>=18.0.0'}
@@ -2379,12 +2371,14 @@ packages:
     resolution: {integrity: sha512-snPlVppFcYWfLLFQGhDxUyBcHNtMlWmn3jtj7pEaO+DP8pqL0IvAzXhMYmn1z9ASNtgmwLBdFxSf4tMUB0OTKA==}
     engines: {node: 20 || >=22}
 
-  mppx@0.16.0:
-    resolution: {integrity: sha512-bZRK82fwy5HczsCGUmHqzen8vCVMh5DlkQD/B30JYfAvn9QIGyLsFTS7Wbpc6CXMB9eQeMRI+rgYGR1DfN9D9g==}
+  mppx@0.0.0-main-20261124173209:
+    resolution: {integrity: sha512-yAKXiP6k7VrANBVMXurT0MGIjbwAYoZNbV5UIa5NdEAUStLszpQ92FoM10i+OXf8pGtnL5JAoAlDGk0sBoMfpA==}
     hasBin: true
     peerDependencies:
       '@modelcontextprotocol/sdk': '>=1.25.0'
+      '@stripe/agent-identity': '>=0.3.0'
       '@x402/core': '>=2.22.0'
+      '@x402/evm': '>=2.22.0'
       '@x402/express': '>=2.22.0'
       '@x402/hono': '>=2.22.0'
       '@x402/mcp': '>=2.22.0'
@@ -2393,11 +2387,15 @@ packages:
       express: '>=5'
       hono: 4.13.16
       next: '>=16.2.6'
-      viem: '>=2.57.1'
+      viem: '>=2.57.19'
     peerDependenciesMeta:
       '@modelcontextprotocol/sdk':
         optional: true
+      '@stripe/agent-identity':
+        optional: true
       '@x402/core':
+        optional: true
+      '@x402/evm':
         optional: true
       '@x402/express':
         optional: true
@@ -2500,8 +2498,8 @@ packages:
     resolution: {integrity: sha512-kCyjv6xdDY1W/jLWZ/L3QhhTlKUqDZMQ5+Jdlw12b3dXkKNpYBqqlMMj0YDQPShWFTMwgZI1hG14kN3XUDSg/A==}
     hasBin: true
 
-  ox@0.14.45:
-    resolution: {integrity: sha512-jpsQ+p0JZh9mKCxxzxz0d5qFHZZg2/O9xW18IpEC/dNXXPVqmDJ0c//9RMz0CILkbSGPA42+cbU0fC/ghwJ03w==}
+  ox@0.14.65:
+    resolution: {integrity: sha512-K7oj+jvEP4Gf78ZOYuWAWzKEX/g5z7p6ukj84gdbFnezmFSt6SpprEp9tH5tymXsywSqRdeqk+8JL4+9o0Schw==}
     peerDependencies:
       typescript: '>=5.4.0'
     peerDependenciesMeta:
@@ -2993,11 +2991,14 @@ packages:
       typescript:
         optional: true
 
-  viem@2.57.1:
-    resolution: {integrity: sha512-eOV3fHnaMzkIFRefZg1icWztAKvBHg7RMKEH89ywY7hnyq1VxI4s/osXnTBViOsEZ7/LbbxU3w+JaIrbeIXRPQ==}
+  viem@2.57.19:
+    resolution: {integrity: sha512-ULAHSwef42oL1reV41Os40iR34PF9BFNIX/RBapHLAJL1X6VmrgQikS4q4ulZ7/8GqlFLqrRI5GoNms3hcxsHw==}
     peerDependencies:
+      mppx: '>=0.17.0'
       typescript: '>=5.0.4'
     peerDependenciesMeta:
+      mppx:
+        optional: true
       typescript:
         optional: true
 
@@ -4026,7 +4027,7 @@ snapshots:
 
   '@poppinss/exception@1.2.3': {}
 
-  '@privy-io/node@0.35.0(@x402/evm@2.28.0(bufferutil@4.1.0)(typescript@7.0.2)(utf-8-validate@6.0.6))(@x402/fetch@2.28.0)(viem@2.57.1(bufferutil@4.1.0)(typescript@7.0.2)(utf-8-validate@6.0.6)(zod@4.6.7))':
+  '@privy-io/node@0.35.0(@x402/evm@2.28.0)(@x402/fetch@2.28.0)(viem@2.57.19)':
     dependencies:
       '@hpke/chacha20poly1305': 1.8.0
       '@hpke/core': 1.9.0
@@ -4038,9 +4039,9 @@ snapshots:
       lru-cache: 11.5.3
       svix: 1.99.1
     optionalDependencies:
-      '@x402/evm': 2.28.0(bufferutil@4.1.0)(typescript@7.0.2)(utf-8-validate@6.0.6)
+      '@x402/evm': 2.28.0(bufferutil@4.1.0)(mppx@0.0.0-main-20261124173209)(typescript@7.0.2)(utf-8-validate@6.0.6)
       '@x402/fetch': 2.28.0
-      viem: 2.57.1(bufferutil@4.1.0)(typescript@7.0.2)(utf-8-validate@6.0.6)(zod@4.6.7)
+      viem: 2.57.19(bufferutil@4.1.0)(mppx@0.0.0-main-20261124173209)(typescript@7.0.2)(utf-8-validate@6.0.6)(zod@4.6.7)
 
   '@publint/pack@0.1.7':
     dependencies:
@@ -4161,7 +4162,7 @@ snapshots:
 
   '@scure/bip32@1.7.0':
     dependencies:
-      '@noble/curves': 1.9.1
+      '@noble/curves': 1.9.7
       '@noble/hashes': 1.8.0
       '@scure/base': 1.2.6
 
@@ -4230,8 +4231,6 @@ snapshots:
   '@speed-highlight/core@1.2.24': {}
 
   '@stablelib/base64@1.0.1': {}
-
-  '@stripe/stripe-js@9.17.0': {}
 
   '@stryker-mutator/api@10.0.0':
     dependencies:
@@ -4468,13 +4467,14 @@ snapshots:
     dependencies:
       zod: 3.25.76
 
-  '@x402/evm@2.28.0(bufferutil@4.1.0)(typescript@7.0.2)(utf-8-validate@6.0.6)':
+  '@x402/evm@2.28.0(bufferutil@4.1.0)(mppx@0.0.0-main-20261124173209)(typescript@7.0.2)(utf-8-validate@6.0.6)':
     dependencies:
       '@x402/core': 2.28.0
-      viem: 2.57.1(bufferutil@4.1.0)(typescript@7.0.2)(utf-8-validate@6.0.6)(zod@3.25.76)
+      viem: 2.57.19(bufferutil@4.1.0)(mppx@0.0.0-main-20261124173209)(typescript@7.0.2)(utf-8-validate@6.0.6)(zod@3.25.76)
       zod: 3.25.76
     transitivePeerDependencies:
       - bufferutil
+      - mppx
       - typescript
       - utf-8-validate
 
@@ -4934,8 +4934,6 @@ snapshots:
 
   eventsource-parser@3.1.1: {}
 
-  eventsource-parser@4.1.1: {}
-
   eventsource@3.0.7:
     dependencies:
       eventsource-parser: 3.1.1
@@ -5360,17 +5358,16 @@ snapshots:
       '@isaacs/nonrecursive-glob-match': 1.1.0
       brace-expansion: 5.0.12
 
-  mppx@0.16.0(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(@x402/core@2.28.0)(express@5.2.1)(hono@4.13.16)(typescript@7.0.2)(viem@2.57.1(bufferutil@4.1.0)(typescript@7.0.2)(utf-8-validate@6.0.6)(zod@4.6.7)):
+  mppx@0.0.0-main-20261124173209(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(@x402/core@2.28.0)(@x402/evm@2.28.0)(express@5.2.1)(hono@4.13.16)(typescript@7.0.2)(viem@2.57.19):
     dependencies:
-      '@stripe/stripe-js': 9.17.0
-      eventsource-parser: 4.1.1
-      ox: 0.14.45(typescript@7.0.2)(zod@4.6.7)
+      ox: 0.14.65(typescript@7.0.2)(zod@4.6.7)
       structured-headers: 2.1.0
-      viem: 2.57.1(bufferutil@4.1.0)(typescript@7.0.2)(utf-8-validate@6.0.6)(zod@4.6.7)
+      viem: 2.57.19(bufferutil@4.1.0)(mppx@0.0.0-main-20261124173209)(typescript@7.0.2)(utf-8-validate@6.0.6)(zod@4.6.7)
       zod: 4.6.7
     optionalDependencies:
       '@modelcontextprotocol/sdk': 1.32.1(zod@4.6.7)
       '@x402/core': 2.28.0
+      '@x402/evm': 2.28.0(bufferutil@4.1.0)(mppx@0.0.0-main-20261124173209)(typescript@7.0.2)(utf-8-validate@6.0.6)
       express: 5.2.1
       hono: 4.13.16
     transitivePeerDependencies:
@@ -5443,7 +5440,7 @@ snapshots:
 
   opentype.js@2.0.0: {}
 
-  ox@0.14.45(typescript@7.0.2)(zod@3.25.76):
+  ox@0.14.65(typescript@7.0.2)(zod@3.25.76):
     dependencies:
       '@adraffy/ens-normalize': 1.11.1
       '@noble/ciphers': 1.3.0
@@ -5458,7 +5455,7 @@ snapshots:
     transitivePeerDependencies:
       - zod
 
-  ox@0.14.45(typescript@7.0.2)(zod@4.6.7):
+  ox@0.14.65(typescript@7.0.2)(zod@4.6.7):
     dependencies:
       '@adraffy/ens-normalize': 1.11.1
       '@noble/ciphers': 1.3.0
@@ -5988,7 +5985,7 @@ snapshots:
       - utf-8-validate
       - zod
 
-  viem@2.57.1(bufferutil@4.1.0)(typescript@7.0.2)(utf-8-validate@6.0.6)(zod@3.25.76):
+  viem@2.57.19(bufferutil@4.1.0)(mppx@0.0.0-main-20261124173209)(typescript@7.0.2)(utf-8-validate@6.0.6)(zod@3.25.76):
     dependencies:
       '@noble/curves': 1.9.1
       '@noble/hashes': 1.8.0
@@ -5996,16 +5993,17 @@ snapshots:
       '@scure/bip39': 1.6.0
       abitype: 1.2.3(typescript@7.0.2)(zod@3.25.76)
       isows: 1.0.7(ws@8.21.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))
-      ox: 0.14.45(typescript@7.0.2)(zod@3.25.76)
+      ox: 0.14.65(typescript@7.0.2)(zod@3.25.76)
       ws: 8.21.0(bufferutil@4.1.0)(utf-8-validate@6.0.6)
     optionalDependencies:
+      mppx: 0.0.0-main-20261124173209(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(@x402/core@2.28.0)(@x402/evm@2.28.0)(express@5.2.1)(hono@4.13.16)(typescript@7.0.2)(viem@2.57.19)
       typescript: 7.0.2
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
       - zod
 
-  viem@2.57.1(bufferutil@4.1.0)(typescript@7.0.2)(utf-8-validate@6.0.6)(zod@4.6.7):
+  viem@2.57.19(bufferutil@4.1.0)(mppx@0.0.0-main-20261124173209)(typescript@7.0.2)(utf-8-validate@6.0.6)(zod@4.6.7):
     dependencies:
       '@noble/curves': 1.9.1
       '@noble/hashes': 1.8.0
@@ -6013,9 +6011,10 @@ snapshots:
       '@scure/bip39': 1.6.0
       abitype: 1.2.3(typescript@7.0.2)(zod@4.6.7)
       isows: 1.0.7(ws@8.21.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))
-      ox: 0.14.45(typescript@7.0.2)(zod@4.6.7)
+      ox: 0.14.65(typescript@7.0.2)(zod@4.6.7)
       ws: 8.21.0(bufferutil@4.1.0)(utf-8-validate@6.0.6)
     optionalDependencies:
+      mppx: 0.0.0-main-20261124173209(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(@x402/core@2.28.0)(@x402/evm@2.28.0)(express@5.2.1)(hono@4.13.16)(typescript@7.0.2)(viem@2.57.19)
       typescript: 7.0.2
     transitivePeerDependencies:
       - bufferutil
