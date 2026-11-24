@@ -152,11 +152,14 @@ function assertNotPolyfilled(rawFetch: unknown): void {
     throw new InvalidConfigurationError('The Mppx client raw fetch must not be a payment wrapper')
 }
 
-/** An extension preparation whose settlement waits for the caller: an error fails it. */
+/**
+ * An extension preparation whose settlement waits for the caller: an error fails it, unless
+ * `sent` says the payment may have been sent, which settles it as paid.
+ */
 type DeferredPreparation = (context: Parameters<MppxExtension['preparePayment']>[0]) => Promise<
   Readonly<{
     prepared: MppxPreparation | undefined
-    settle: (error?: unknown) => void
+    settle: (error?: unknown, sent?: boolean) => void
   }>
 >
 
@@ -206,8 +209,10 @@ export function mppxExtension(options: MppxExtensionOptions = {}): MppxExtension
       ...(payer === undefined ? {} : { payer }),
     })
     const prepared = await lifecycle.beforePayment(mppxRequirement(challenge), paymentContext)
-    const settle = (error?: unknown) => {
+    const settle = (error?: unknown, sent = false) => {
       if (error === undefined) lifecycle.paymentSettled(paymentContext)
+      // A payment that may have been sent counts as paid, and its failure is still reported.
+      else if (sent) lifecycle.paymentSettled(paymentContext, { error: signingError(error) })
       else lifecycle.paymentFailed(signingError(error), paymentContext)
     }
     try {
@@ -277,7 +282,9 @@ export type MppxCreateCredentialOptions = Readonly<{
 /**
  * Creates the credential for a 402 response through machine-fetch: mppx selects the challenge, the
  * extension resolves, checks policy, and funds it, and only then does mppx sign. Any rejection
- * stops signing. The signed credential must answer the prepared challenge.
+ * stops signing. The signed credential must answer the prepared challenge. A failure while mppx
+ * creates the credential for a Tempo challenge that allows push mode counts as paid, since mppx
+ * sends that payment itself before the credential exists.
  */
 export async function mppxCreateCredential<const transport extends Transport.AnyTransport>(
   mppx: MppxCredentialClient<transport>,
@@ -289,15 +296,17 @@ export async function mppxCreateCredential<const transport extends Transport.Any
   const { challenge } = payment
   const request = { challenge, credentialContext, operationId, payer, signal }
   // An extension from mppxExtension settles after signing, so a signing failure releases the
-  // payment; any other extension settles on its own terms.
+  // payment, unless it may have been sent; any other extension settles on its own terms.
   const prepare = deferred.get(extension)
   const { prepared, settle } = prepare
     ? await prepare(request)
     : { prepared: await extension.preparePayment(request), settle: () => undefined }
+  let signing = false
   try {
     signal?.throwIfAborted()
     const context =
       prepared?.credentialContext === undefined ? credentialContext : prepared.credentialContext
+    signing = true
     const credential = await payment.createCredential(context as never)
     // A challenge.received listener may substitute its own credential; never return one for a
     // challenge policy did not check.
@@ -306,7 +315,7 @@ export async function mppxCreateCredential<const transport extends Transport.Any
     settle()
     return credential
   } catch (error) {
-    settle(error)
+    settle(error, signing && sendsWhileSigning(challenge))
     throw error
   }
 }
@@ -341,14 +350,19 @@ function createMppxPayment<
             polyfill: false,
             async onChallenge(challenge, { createCredential }) {
               const prepared = await beforePayment(mppxRequirement(challenge), context)
+              let signing = false
               try {
                 // Observers and other callbacks may cancel after the hook settles; never sign then.
                 context.signal.throwIfAborted()
+                signing = true
                 return await createCredential(
                   preparedContext(challenge, prepared?.context) as never,
                 )
               } catch (error) {
-                paymentFailed?.(signingError(error), context)
+                // A payment that may have been sent is not released: the request's settlement
+                // counts it as paid and reports the failure.
+                if (!(signing && sendsWhileSigning(challenge)))
+                  paymentFailed?.(signingError(error), context)
                 throw error
               }
             },
@@ -380,10 +394,36 @@ function withAutoSwap(current: unknown, context: TempoContext): unknown {
   return Object.freeze({ ...current, autoSwap: context.autoSwap })
 }
 
-/** Converts an MPP or mppx-translated x402 challenge to the common model. */
+/**
+ * Whether mppx may send the payment while it creates the credential: in push mode, mppx's Tempo
+ * method broadcasts the transfer itself, and it allows push whenever the challenge names no modes.
+ * A failure then may follow a sent payment. A zero amount is a signed proof, which sends nothing.
+ */
+function sendsWhileSigning(challenge: Challenge.Challenge): boolean {
+  if (challenge.method !== 'tempo' || challenge.request.amount === '0') return false
+  const modes = recordField(challenge.request, 'methodDetails')?.supportedModes
+  return !Array.isArray(modes) || modes.includes('push')
+}
+
+/**
+ * mppx marks each challenge it translates from an x402 response with this global symbol, as a
+ * non-enumerable property its challenge snapshots keep. A challenge's ID is chosen by the server,
+ * so only this mark tells a translated challenge from a native one.
+ */
+const x402Challenge = Symbol.for('mppx.x402.challenge')
+
+/** Whether mppx translated the challenge from an x402 response. */
+function isX402Challenge(challenge: Challenge.Challenge): boolean {
+  return (challenge as unknown as Readonly<Record<symbol, unknown>>)[x402Challenge] === true
+}
+
+/**
+ * Converts an MPP or mppx-translated x402 challenge to the common model. Only a challenge mppx
+ * marked as translated from x402 is read as x402; any other challenge, whatever its ID, is read as
+ * the native challenge mppx signs.
+ */
 export function mppxRequirement(challenge: Challenge.Challenge): PaymentRequirement {
-  if (challenge.id.startsWith(X402.syntheticChallengeIdPrefix))
-    return normalizeX402Challenge(challenge)
+  if (isX402Challenge(challenge)) return normalizeX402Challenge(challenge)
   // Native MPP request fields are method-defined. Normalize the shared conventions after mppx has
   // selected the method; x402 is handled above by its concrete public schema.
   const request = challenge.request
@@ -446,20 +486,26 @@ function normalizeX402Challenge(challenge: Challenge.Challenge): PaymentRequirem
   return immutableSnapshot(x402PaymentRequirement(parsed.data, resource ?? challenge.realm, 2))
 }
 
+/** Native methods that mppx signs on `methodDetails.chainId`, or else on a chain of its own. */
+const chainMethods: ReadonlySet<string> = new Set(['tempo', 'evm'])
+
 /**
  * The network a native method signs on. A method may name it several ways, and they must agree:
- * policy and funders would otherwise see a different network than the one that is paid.
+ * policy and funders would otherwise see a different network than the one that is paid. mppx's
+ * `tempo` and `evm` methods sign on `methodDetails.chainId` alone, and on a chain the client
+ * picks when it is absent, so such a challenge must name it.
  */
 function nativeNetwork(
   method: string,
   request: Readonly<Record<string, unknown>>,
   methodDetails: Readonly<Record<string, unknown>> | undefined,
 ): string {
-  const named = [
-    stringField(request, 'network'),
-    chainNetwork(request.chainId),
-    chainNetwork(methodDetails?.chainId),
-  ].filter((network) => network !== undefined)
+  const signed = chainNetwork(methodDetails?.chainId)
+  const named = [stringField(request, 'network'), chainNetwork(request.chainId), signed].filter(
+    (network) => network !== undefined,
+  )
+  if (chainMethods.has(method) && signed === undefined)
+    throw invalidPayment(`Mppx ${method} payment challenge names no methodDetails.chainId`)
   const [network = networkFromId(method, methodDetails?.networkId) ?? `mpp:${method}`] = named
   if (named.some((other) => other !== network))
     throw invalidPayment('Mppx payment challenge names conflicting networks')

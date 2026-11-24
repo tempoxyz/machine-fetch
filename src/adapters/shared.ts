@@ -12,7 +12,12 @@ type X402Selection = Readonly<{
   extra?: Readonly<Record<string, unknown>> | undefined
 }>
 
-/** Converts a selected x402 requirement to the common model, identically for every adapter. */
+/**
+ * Converts a selected x402 requirement to the common model, identically for every adapter. Only the
+ * `exact` scheme pays exactly `amount`, so only it is a `charge`; any other scheme, such as a
+ * batch settlement that signs a larger deposit, gets the intent `x402:<scheme>`, which policy
+ * rejects before funding or signing.
+ */
 export function x402PaymentRequirement(
   selection: X402Selection,
   resource: string,
@@ -21,7 +26,7 @@ export function x402PaymentRequirement(
   return {
     protocol: 'x402',
     method: selection.scheme,
-    intent: 'charge',
+    intent: selection.scheme === 'exact' ? 'charge' : `x402:${selection.scheme}`,
     network: parseNetwork(selection.network),
     asset: selection.asset,
     amount: parseAtomicAmount(selection.amount),

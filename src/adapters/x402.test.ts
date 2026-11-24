@@ -126,6 +126,18 @@ describe('x402Requirement', () => {
   })
 
   test.each([
+    { scheme: 'exact', intent: 'charge' },
+    { scheme: 'batch-settlement', intent: 'x402:batch-settlement' },
+    { scheme: 'charge', intent: 'x402:charge' },
+  ])('gives the $scheme scheme the intent $intent', ({ scheme, intent }) => {
+    const selectedRequirements = { ...selected, scheme } as PaymentRequirements
+    expect(x402Requirement({ ...creation, selectedRequirements })).toMatchObject({
+      method: scheme,
+      intent,
+    })
+  })
+
+  test.each([
     { name: 'zero amount', overrides: { amount: '0' }, field: { amount: 0n } },
     {
       name: 'missing extra',
@@ -294,6 +306,50 @@ describe('fromX402', () => {
     expect(sign).toHaveBeenCalledTimes(paid ? 1 : 0)
     fetch.dispose()
   })
+
+  test.each([
+    { name: 'a batch settlement', scheme: 'batch-settlement', extra: { minDeposit: '5000' } },
+    { name: 'an upto', scheme: 'upto', extra: {} },
+    { name: 'a charge-named', scheme: 'charge', extra: {} },
+  ])(
+    'rejects $name scheme under a maxPayment of its amount before funding or signing',
+    async ({ scheme, extra }) => {
+      const sign = vi.fn<SchemeNetworkClient['createPaymentPayload']>(async (x402Version) => ({
+        x402Version,
+        payload: {},
+      }))
+      const client = x402Client.fromConfig({
+        spendControls: false,
+        schemes: [{ network: 'eip155:8453', client: { scheme, createPaymentPayload: sign } }],
+      })
+      const prepare = vi.fn<Funder['prepare']>(() => undefined)
+      const transport = vi.fn<typeof globalThis.fetch>(async (input) => {
+        const { url } = input as Request
+        const required: PaymentRequired = {
+          x402Version: 2,
+          resource: { url },
+          accepts: [{ ...selected, scheme, extra }],
+        }
+        return new Response(null, {
+          status: 402,
+          headers: { 'payment-required': encodePaymentRequiredHeader(required) },
+        })
+      })
+      const fetch = x402PaidFetch(client, {
+        fetch: transport,
+        funders: [{ name: 'test', prepare }],
+        maxPayment: [{ network: 'eip155:8453', asset: usdc, amount: 1000n }],
+      })
+
+      await expect(fetch('https://api.example.com')).rejects.toStrictEqual(
+        new InvalidPaymentError('Only charge payments can be checked against policy'),
+      )
+      expect(prepare).not.toHaveBeenCalled()
+      expect(sign).not.toHaveBeenCalled()
+      expect(paidRetries(transport)).toBe(0)
+      fetch.dispose()
+    },
+  )
 
   test('passes the configured payer to funders', async () => {
     const payer = '0x0000000000000000000000000000000000000003'

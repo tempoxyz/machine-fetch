@@ -5,6 +5,7 @@ import { Challenge, Credential, Method, Receipt, z } from 'mppx'
 import { Mppx } from 'mppx/client'
 import { describe, expect, test, vi } from 'vitest'
 import { mppxPaidFetch, x402PaidFetch } from '../../test/fixtures/paid-fetch.js'
+import { createBudget } from '../core/budget.js'
 import { LimitExceededError } from '../core/errors.js'
 import type {
   PaymentCompleteEvent,
@@ -166,6 +167,144 @@ describe('Mppx extension lifecycle', () => {
     })
     expect(Credential.deserialize(credential).challenge.id).toBe('challenge-1')
     expect(preparePayment).toHaveBeenCalledOnce()
+  })
+})
+
+/** A Tempo charge whose client sends nothing: only the modes it allows matter here. */
+const tempoMethod = Method.from({
+  name: 'tempo',
+  intent: 'charge',
+  schema: {
+    credential: { payload: z.object({ token: z.string() }) },
+    request: z.object({
+      amount: z.string(),
+      currency: z.string(),
+      methodDetails: z.object({
+        chainId: z.number(),
+        supportedModes: z.optional(z.array(z.string())),
+      }),
+    }),
+  },
+})
+
+const tempoAsset = '0x0000000000000000000000000000000000000001'
+
+function tempoChallenge(supportedModes?: readonly string[], amount = '100'): Response {
+  const value = Challenge.from({
+    id: 'challenge-1',
+    intent: 'charge',
+    method: 'tempo',
+    realm: 'api.example.com',
+    request: {
+      amount,
+      currency: tempoAsset,
+      methodDetails: { chainId: 4217, ...(supportedModes ? { supportedModes } : {}) },
+    },
+  })
+  return new Response(null, {
+    status: 402,
+    headers: { 'WWW-Authenticate': Challenge.serialize(value) },
+  })
+}
+
+/** Signing for a Tempo challenge that fails, and a budget the payment reserves. */
+function failingTempo(supportedModes?: readonly string[], amount = '100') {
+  const fail = new Error('broadcast failed')
+  const sign = vi.fn(async () => {
+    throw fail
+  })
+  const method = Method.toClient(tempoMethod, { createCredential: sign })
+  const budget = createBudget({
+    total: { network: 'eip155:4217', asset: tempoAsset, amount: 1000n },
+  })
+  const server = vi.fn(async () => tempoChallenge(supportedModes, amount))
+  return { budget, fail, method, server, sign }
+}
+
+const tempoModes = [
+  { name: 'that names no modes', modes: undefined, amount: '100', sent: true },
+  { name: 'that allows push', modes: ['pull', 'push'], amount: '100', sent: true },
+  { name: 'that allows only pull', modes: ['pull'], amount: '100', sent: false },
+  { name: 'proof of zero that allows push', modes: undefined, amount: '0', sent: false },
+] as const
+
+describe('Tempo payments whose signing fails', () => {
+  test.each(tempoModes)(
+    'keeps a Tempo payment $name spent only when mppx may have sent it',
+    async ({ amount, modes, sent }) => {
+      const { budget, fail, method, server, sign } = failingTempo(modes, amount)
+      const failed: PaymentFailedEvent[] = []
+      const fetch = mppxPaidFetch({
+        methods: [method],
+        fetch: server,
+        authorize: budget,
+        onPaymentFailed: (event) => failed.push(event),
+      })
+      await expect(fetch('https://api.example.com', { operationId: 'op' })).rejects.toBe(fail)
+      await flush()
+      expect(failed.map((event) => [event.error, event.credentials])).toEqual([
+        [fail, sent ? 1 : 0],
+      ])
+      if (sent) {
+        expect(budget.spent().amount).toBe(100n)
+        await expect(fetch('https://api.example.com', { operationId: 'op' })).rejects.toStrictEqual(
+          new LimitExceededError(
+            'Operation already prepared a payment; set allowRepay to pay again',
+            { hint: 'Set `allowRepay` to pay again under this operation ID, or skip the request.' },
+          ),
+        )
+        expect(sign).toHaveBeenCalledOnce()
+      } else {
+        expect(budget.spent().amount).toBe(0n)
+        await expect(fetch('https://api.example.com', { operationId: 'op' })).rejects.toBe(fail)
+        expect(sign).toHaveBeenCalledTimes(2)
+      }
+      expect(budget.reserved().amount).toBe(0n)
+    },
+  )
+
+  test.each(tempoModes)(
+    'createCredential keeps a Tempo payment $name spent only when mppx may have sent it',
+    async ({ amount, modes, sent }) => {
+      const { budget, fail, method, server, sign } = failingTempo(modes, amount)
+      const failed: PaymentFailedEvent[] = []
+      const mppx = Mppx.create({ methods: [method], fetch: server, polyfill: false })
+      const extension = mppxExtension({
+        authorize: budget,
+        onPaymentFailed: (event) => failed.push(event),
+      })
+      const options = { extension, operationId: 'op' }
+      await expect(mppxCreateCredential(mppx, tempoChallenge(modes, amount), options)).rejects.toBe(
+        fail,
+      )
+      await flush()
+      expect(failed.map((event) => [event.error, event.credentials])).toEqual([
+        [fail, sent ? 1 : 0],
+      ])
+      expect(budget.spent().amount).toBe(sent ? 100n : 0n)
+      const retry = mppxCreateCredential(mppx, tempoChallenge(modes, amount), options)
+      if (sent) await expect(retry).rejects.toBeInstanceOf(LimitExceededError)
+      else await expect(retry).rejects.toBe(fail)
+      expect(sign).toHaveBeenCalledTimes(sent ? 1 : 2)
+      expect(budget.reserved().amount).toBe(0n)
+    },
+  )
+
+  test('releases a Tempo push payment cancelled before signing', async () => {
+    const { budget, method, server, sign } = failingTempo()
+    const controller = new AbortController()
+    const reason = new Error('stop')
+    const mppx = Mppx.create({ methods: [method], fetch: server, polyfill: false })
+    const extension = mppxExtension({
+      authorize: budget,
+      funders: [{ name: 'source', prepare: () => void controller.abort(reason) }],
+    })
+    await expect(
+      mppxCreateCredential(mppx, tempoChallenge(), { extension, signal: controller.signal }),
+    ).rejects.toBe(reason)
+    expect(sign).not.toHaveBeenCalled()
+    expect(budget.spent().amount).toBe(0n)
+    expect(budget.reserved().amount).toBe(0n)
   })
 })
 

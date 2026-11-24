@@ -11,9 +11,12 @@ import { isTempo } from './evm-tx.js'
 import { orderDeadlineOf } from './relay-order.js'
 import { check } from './shared.js'
 
-/** What status polling needs: delivery state, and Relay's endpoint. */
+/**
+ * What status polling needs: delivery state, Relay's endpoint, and whether the route quotes deposit
+ * addresses, whose order data it never validates.
+ */
 export type RelayStatusOptions = DeliveryState &
-  Readonly<{ fetch: typeof globalThis.fetch; url: string }>
+  Readonly<{ fetch: typeof globalThis.fetch; url: string; useDepositAddress: boolean }>
 
 /** Relay fills with one or a few transactions; more is malformed, not more RPC work. */
 const maxDestinationHashes = 8
@@ -90,15 +93,16 @@ export async function viemStatus(
 /**
  * Whether a request Relay has seen no deposit for can no longer receive one that fills: its saved
  * order's deadline passed, or, for a deposit-address quote on Tempo, the quote expired, after which
- * the expiring-nonce transfer cannot land. A deposit-address transfer elsewhere has no such bound.
+ * the expiring-nonce transfer cannot land. A deposit-address quote's order data is never validated,
+ * so its deadline is never read; a deposit-address transfer outside Tempo has no such bound.
  */
 function noDepositPossible(
-  viem: Pick<DeliveryState, 'clients'>,
+  viem: Pick<RelayStatusOptions, 'clients' | 'useDepositAddress'>,
   operation: CrossChainOperation<BoundedCrossChainQuote>,
 ): boolean {
   const client = viem.clients[operation.request.from.chainId]
   const deadlineAt =
-    orderDeadlineOf(operation.quote.data) ??
+    (viem.useDepositAddress ? undefined : orderDeadlineOf(operation.quote.data)) ??
     (client && isTempo(client) ? operation.quote.expiresAt : undefined)
   return deadlineAt !== undefined && Date.now() > deadlineAt + noDepositGraceMs
 }
