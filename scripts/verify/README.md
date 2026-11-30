@@ -90,7 +90,11 @@ The runner reconstructs Relay calls locally and never signs provider calldata. E
 may debit at most 0.25 OUSD. Fees are prepared and bounded before signing, and capacity for
 the whole source operation is checked before approval. Base gas is valued by the account's
 entire native balance at a fixed $10,000/ETH, a deliberately conservative envelope that
-needs review before relying on it. Named bounds are at the top of
+needs review before relying on it. Each source transaction's gas limit times its fee cap, plus
+the L1 data fee on Base, must also fit in what is left of the gas fee saved with the quote. Orders
+must refund the payer on the source chain until the output deadline. A transaction is never
+reserved or sent once its request is cancelled or past its deadline, and its reservation and
+`source-transactions.json` entry name the request's operation ID. Named bounds are at the top of
 [`mainnet.ts`](./mainnet.ts).
 
 ### Run directory
