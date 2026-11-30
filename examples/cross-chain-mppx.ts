@@ -27,6 +27,9 @@ export function createCrossChainMppx(
         deadlineMs: 20_000,
       }),
     ],
+    // mppx pays again whenever a paid retry gets another 402, checking `maxPayment` against each
+    // payment alone: fund and sign one payment per request.
+    maxPaymentRetries: 1,
     polyfill: false,
   })
 }

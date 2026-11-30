@@ -65,6 +65,7 @@ const mppx = Mppx.create({
       maxSlippageBps: 50,
     }),
   ],
+  maxPaymentRetries: 1,
   polyfill: false,
 })
 
@@ -77,14 +78,26 @@ runs the first machine-fetch funder whose `resolve` matches; a payment none matc
 the wallet's balance. A rejection stops signing, mppx releases the payment's authorization, and
 `mppx.fetch` rejects with the funder's error unchanged.
 
+- mppx pays a new challenge each time a paid retry is answered with another `402`, up to
+  `maxPaymentRetries` (default 3) payments per request, and checks `maxPayment` against each
+  payment alone. Set `maxPaymentRetries: 1` so one request funds and signs at most one payment.
 - A currency limit trusts only the currency and decimals mppx configures itself: its `tokens` and
   Tempo's built-in stablecoins, never the challenge.
+- A challenge whose amount or EVM network is not in canonical form rejects with
+  `Policy.InvalidPaymentError` before funding or signing, as with `MachineFetch.create`.
 - `payer` is the account that signs; funders that deliver to an account reject a payment for
   another one before any funds move.
 - `operationId` returns the operation ID for each payment, under which cross-chain funding records
   its work. Return the ID persisted for the request to resume funding after a crash; it defaults
   to a random ID per payment. Return a new ID for each payment: one funder rejects a payment under
-  an ID it already funded, or is funding, with `Policy.LimitExceededError` before funding.
+  an ID it already funded, or is funding, with `Policy.LimitExceededError` before funding. A payment
+  mppx cannot sign because its challenge expired during funding leaves the ID free, so a retry of
+  the request under it reconciles the funding instead. mppx tells funders nothing after funding, so
+  after a signing failure retry the ID through a new `MppxFunder.from`.
+- `zone` takes the `zone` passed to mppx's `tempo.charge`. mppx pays a Tempo charge that accepts
+  that Zone from the Zone balance, so the funder skips it rather than top up the Tempo balance. It
+  also skips one mppx pays on Tempo after all (a pull-mode signer, or a Zone that cannot settle
+  before the challenge expires), which is then paid from the Tempo balance.
 - `MppxFunder.from` rejects `maxPayment`, `authorize`, and `tokens`, which belong to `Mppx.create`,
   and the `MachineFetch.create` observers with `Errors.InvalidConfigurationError`.
 - mppx refuses sessions and subscriptions whenever spending options are set, so funders see only
@@ -92,8 +105,9 @@ the wallet's balance. A rejection stops signing, mppx releases the payment's aut
 
 Tempo swaps are mppx's own: `tempo.charge({ autoSwap })` swaps from pathUSD, USDC.e, or OUSD into
 the requested token, atomically with the payment. `tokenIn` lists inputs to try first,
-`fallback: false` swaps from them alone, `slippage` is a percentage, and `maxAmountIn` caps each
-swap's input. mppx builds the swap while it signs, so machine-fetch's funding policy, including
+`fallback: false` swaps from them alone, and `slippage` is a percentage: a swap spends at most its
+shortfall plus `slippage` at parity. `maxAmountIn` replaces that cap rather than adding to it, so a
+swap with it spends up to the DEX quote plus `slippage`, bounded only by `maxAmountIn`. mppx builds the swap while it signs, so machine-fetch's funding policy, including
 `maxFundingSpend`, does not govern it, and it refuses swaps while `maxPayment`, `authorize`, or
 `funders` is set: cap a swapping client with the method's `maxAmount` instead, and keep funders on a
 separate client. Viem's `ousd` lists no Moderato address; on Moderato (chain
@@ -117,13 +131,15 @@ const mppx = Mppx.create({
       maxAmount: '0.25',
     }),
   ],
+  maxPaymentRetries: 1,
   polyfill: false,
 })
 ```
 
 When an access key signs, its spending limit pays for both the swap's `approve` of the DEX and the
-DEX's pull of the input. Pass a `maxAmountIn` the key's remaining limit covers as the request's
-`autoSwap` context, and fees the key pays in the same token count against that limit too
+DEX's pull of the input. Offer the swap in the request's `autoSwap` context only when the key's
+remaining limit covers twice the most it can spend (`maxAmount` plus `slippage` at parity), and
+pass `autoSwap: false` otherwise; fees the key pays in the same token count against that limit too
 ([access key example](https://github.com/tempoxyz/machine-fetch/blob/main/examples/swap-with-key-limit/client.ts)).
 
 To key, plan, or quote mppx's payment with machine-fetch, convert it with

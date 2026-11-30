@@ -14,6 +14,8 @@ const mppx = Mppx.create({
   tokens: [usdc(base.id)],
   maxPayment: { value: '1', currency: 'USD' },
   authorize: Budget.create({ total: { value: '10', currency: 'USD' } }),
+  // Pays once per request: mppx otherwise pays each new 402 a paid retry gets, up to three times.
+  maxPaymentRetries: 1,
   polyfill: false,
 })
 

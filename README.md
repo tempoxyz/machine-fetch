@@ -81,6 +81,8 @@ const mppx = Mppx.create({
   authorize: Budget.create({ total: { value: '5', currency: 'USD' } }),
   // `funding`: an EvmFunder or CrossChainFunder (see Funding below).
   funders: [MppxFunder.from({ funders: [funding], payer: account.address, maxSlippageBps: 50 })],
+  // Pay once per request; mppx otherwise pays each new 402 a paid retry gets, up to three times.
+  maxPaymentRetries: 1,
   polyfill: false,
 })
 
@@ -94,7 +96,7 @@ node pay.js
 # → 200 OK
 ```
 
-mppx owns the paid request: `maxPayment` and `authorize` cap every payment before anything is signed. `MppxFunder.from` adds machine-fetch funders, which mppx runs after its limits pass and before it signs, under machine-fetch's funding policy (`maxSlippageBps`, `sameCurrencyOnly`, `maxFundingSpend`, `deadlineMs`). Create the client with `polyfill: false` so only `mppx.fetch` pays.
+mppx owns the paid request: `maxPayment` and `authorize` cap every payment before anything is signed. `MppxFunder.from` adds machine-fetch funders, which mppx runs after its limits pass and before it signs, under machine-fetch's funding policy (`maxSlippageBps`, `sameCurrencyOnly`, `maxFundingSpend`, `deadlineMs`). `maxPayment` bounds each payment, and mppx pays again when a paid retry gets another `402`, so set `maxPaymentRetries: 1` to fund and sign one payment per request. Create the client with `polyfill: false` so only `mppx.fetch` pays.
 
 ### Paying x402 endpoints
 
@@ -109,6 +111,7 @@ const mppx = Mppx.create({
   maxPayment: { value: '1', currency: 'USD' },
   // Trusted metadata: USDC is USD with 6 decimals.
   tokens: [usdc],
+  maxPaymentRetries: 1,
   polyfill: false,
 })
 ```
