@@ -248,7 +248,7 @@ class FundingError extends Errors.BaseError {
 
 #### `class Funder.FundingLimitError`
 
-Funding would debit more of one asset than a limit allows, so it was refused before anything was signed. With `setting: 'maxFundingSpend'`, a route's quote exceeds that policy ceiling: `required` is its maximum debit of `asset`, fees and gas included, and `limit` the ceiling, zero for an asset with no entry. With `setting: 'spendLimit'`, a Tempo auto-swap input's remaining signer spending limit, `limit`, is below the `required` budget of the swap's approve and pull.
+Funding would debit more of one asset than a limit allows, so it was refused before anything was signed. With `setting: 'maxFundingSpend'`, a route's quote exceeds that policy ceiling: `required` is its maximum debit of `asset`, fees and gas included, and `limit` the ceiling, zero for an asset with no entry. With `setting: 'spendLimit'`, a route's `spendLimit` reader returned a remaining signer spending limit for the source asset, `limit`, below the `required` budget of the route's approvals and pulls of its input.
 
 ```ts
 class FundingLimitError extends Funder.FundingError {
@@ -953,7 +953,7 @@ type Client<context = never> = Readonly<{
     bind: (hooks: Payment.Hooks<context>) => Payment.BoundClient;
     /**
      * Funders the client supplies for payments it knows how to fund, tried after the configured
-     * ones. The mppx client supplies Tempo auto-swap.
+     * ones.
      * @default []
      */
     funders?: readonly Funder.Funder<context>[] | undefined;
@@ -990,8 +990,9 @@ type Hooks<context = never> = Readonly<{
     /** Runs policy, authorization, and funding; rejection must stop signing. */
     beforePayment: Payment.BeforePayment<context>;
     /**
-     * Call when signing fails after `beforePayment` resolved, then propagate the error. Machine-fetch
-     * always supplies it; it is optional only for hosts that bind a client themselves.
+     * Call when signing fails after `beforePayment` resolved, unless the payment may have been sent
+     * while signing, then propagate the error. Machine-fetch always supplies it; it is optional only
+     * for hosts that bind a client themselves.
      */
     paymentFailed?: Payment.PaymentFailed | undefined;
 }>;
@@ -999,7 +1000,7 @@ type Hooks<context = never> = Readonly<{
 
 #### `Payment.PaymentFailed`
 
-Reports that credential creation failed after `Payment.BeforePayment` resolved for `context`, so nothing was signed or sent: the payment is released and `onPaymentFailed` fires. A client that may have sent the payment while creating the credential, such as mppx's Tempo method in push mode, does not call it: the request's settlement counts that payment as paid and reports the failure.
+Reports that credential creation failed after `Payment.BeforePayment` resolved for `context`, so nothing was signed or sent: the payment is released and `onPaymentFailed` fires. A client that may have sent the payment while creating the credential, such as one that broadcasts a payment transaction itself, does not call it: the request's settlement counts that payment as paid and reports the failure.
 
 ```ts
 type PaymentFailed = (error: Error, context: Payment.Context) => void;

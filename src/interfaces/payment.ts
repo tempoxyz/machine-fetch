@@ -58,8 +58,9 @@ export type BeforePayment<context = never> = (
 /**
  * Reports that credential creation failed after {@link BeforePayment} resolved for `context`, so
  * nothing was signed or sent: the payment is released and `onPaymentFailed` fires. A client that
- * may have sent the payment while creating the credential, such as mppx's Tempo method in push mode,
- * does not call it: the request's settlement counts that payment as paid and reports the failure.
+ * may have sent the payment while creating the credential, such as one that broadcasts a payment
+ * transaction itself, does not call it: the request's settlement counts that payment as paid and
+ * reports the failure.
  */
 export type PaymentFailed = (error: Error, context: PaymentContext) => void
 
@@ -68,8 +69,9 @@ export type PaymentHooks<context = never> = Readonly<{
   /** Runs policy, authorization, and funding; rejection must stop signing. */
   beforePayment: BeforePayment<context>
   /**
-   * Call when signing fails after `beforePayment` resolved, then propagate the error. Machine-fetch
-   * always supplies it; it is optional only for hosts that bind a client themselves.
+   * Call when signing fails after `beforePayment` resolved, unless the payment may have been sent
+   * while signing, then propagate the error. Machine-fetch always supplies it; it is optional only
+   * for hosts that bind a client themselves.
    */
   paymentFailed?: PaymentFailed | undefined
 }>
@@ -102,7 +104,7 @@ export type PaymentClient<context = never> = Readonly<{
   bind: (hooks: PaymentHooks<context>) => BoundPaymentClient
   /**
    * Funders the client supplies for payments it knows how to fund, tried after the configured
-   * ones. The mppx client supplies Tempo auto-swap.
+   * ones.
    * @default []
    */
   funders?: readonly Funder<context>[] | undefined
