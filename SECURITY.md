@@ -71,7 +71,22 @@ its own terms (`tokenIn`, `fallback`, `slippage`, `maxAmountIn`), and machine-fe
 `maxFundingSpend` included, does not bound it. mppx refuses those swaps and its machine-token route
 whenever spend options (`maxPayment`, `authorize`, or `funders`) are set, so a payment that reaches
 `MppxFunder` debits only its own asset, and a `maxFundingSpend` there bounds only the configured
-funders. Cap a swapping mppx client with the method's `maxAmount`.
+funders. Cap a swapping mppx client with the method's `maxAmount`. An `autoSwap` `maxAmountIn`
+replaces mppx's cap of the shortfall plus `slippage` at parity, so the swap then spends up to the DEX
+quote plus `slippage`; leave it unset unless that is the bound you want.
+
+`maxPayment` and `maxAmount` bound one payment. An mppx client pays a new challenge each time a
+paid retry is answered with another `402`, up to `maxPaymentRetries` (default 3) payments per
+request, so a server can charge one request several times, each within the limit, and with
+`MppxFunder` each payment is funded too. Set `maxPaymentRetries: 1` on every mppx client that pays,
+and an `authorize` budget to cap the total.
+
+`MppxFunder` funds a payment under one operation ID at most once per funder. mppx tells funders
+nothing after funding, so the ID stays used unless mppx could not sign because the challenge
+expired during funding; after a signing failure, retry the ID through a new `MppxFunder.from`,
+whose durable funder reconciles the earlier funding. With a `zone` on mppx's `tempo.charge`, pass
+the same `zone` to `MppxFunder.from`: mppx pays a charge that accepts the Zone from the Zone
+balance, and the funder skips it instead of topping up a Tempo balance the payment does not spend.
 
 Cross-chain funders contact and execute only routes supplied by the application. Named adapters
 are opt-in convenience integrations, not an endorsement or automatic trust grant. Relay quotes are
@@ -164,7 +179,8 @@ registered scheme and accept no funder context.
 A polyfilled `globalThis.fetch` pays without policy, so `X402Fetch.client` rejects an x402
 transport that is an mppx payment wrapper; create mppx clients with `polyfill: false`. With mppx,
 its own client enforces `maxPayment` and budgets before `MppxFunder` funders run, and a funder's
-rejection stops signing.
+rejection stops signing. `MppxFunder` rejects a challenge whose amount or EVM network is not
+canonical, which mppx itself accepts, before funding, so mppx does not sign it.
 
 A bound x402 client creates credentials only for requests sent through its binding; any other
 credential creation on that client fails closed instead of skipping policy. After `dispose()`, a

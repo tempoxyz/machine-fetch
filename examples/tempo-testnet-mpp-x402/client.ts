@@ -62,6 +62,8 @@ export async function run(options: ClientOptions): Promise<void> {
         },
       },
     ],
+    // Funds and signs one payment per request, as the operation ID above assumes.
+    maxPaymentRetries: 1,
     polyfill: false,
   })
   mppx.onChallengeReceived(() => void events.push('payment.challenge'))

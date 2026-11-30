@@ -35,6 +35,7 @@ const requirement_2: (options: requirement_2.Options) => PaymentRequirement;
 
 // @public
 namespace requirement_2 {
+    type ErrorType = Policy.InvalidPaymentErrorType | Errors.GlobalErrorType;
     type Options = MppxRequirementOptions;
 }
 

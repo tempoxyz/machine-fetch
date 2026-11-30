@@ -26,6 +26,10 @@ export interface MppxFunder extends Spend.Funder {}
  * A rejection stops signing, and mppx releases the payment's authorization. mppx's spend options
  * accept only `charge` payments, so sessions and subscriptions are refused before any funder runs.
  *
+ * mppx pays a new challenge each time a paid retry is answered with another `402`, up to
+ * `maxPaymentRetries` (default 3) payments per request, and checks `maxPayment` against each one
+ * alone, so set `maxPaymentRetries: 1` to fund and sign one payment per request.
+ *
  * @example
  * ```ts
  * import { EvmFunder } from 'machine-fetch/evm'
@@ -37,6 +41,7 @@ export interface MppxFunder extends Spend.Funder {}
  *   maxPayment: { value: '0.25', currency: 'USD' },
  *   authorize: Budget.create({ total: { value: '5', currency: 'USD' } }),
  *   funders: [MppxFunder.from({ funders: [EvmFunder.create({ routes })], payer: account.address })],
+ *   maxPaymentRetries: 1,
  *   polyfill: false,
  * })
  * const response = await mppx.fetch('https://api.example.com/data')
@@ -86,4 +91,6 @@ export const requirement: (options: requirement.Options) => PaymentRequirement =
 export declare namespace requirement {
   /** Options for {@link requirement}. */
   type Options = MppxRequirementOptions
+  /** Errors {@link requirement} can throw for a challenge with a non-canonical amount or network. */
+  type ErrorType = Policy.InvalidPaymentErrorType | Errors.GlobalErrorType
 }

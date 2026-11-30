@@ -2451,6 +2451,8 @@ Funds mppx payments with machine-fetch funders. mppx's client owns the paid requ
 
 Adapts machine-fetch funders into one mppx funder. mppx calls it after `maxPayment` and `authorize` pass and before it signs: it plans the payment against `maxFundingSpend`, `sameCurrencyOnly`, `maxSlippageBps`, and `deadlineMs`, then runs the first matching funder. A rejection stops signing, and mppx releases the payment's authorization. mppx's spend options accept only `charge` payments, so sessions and subscriptions are refused before any funder runs.
 
+mppx pays a new challenge each time a paid retry is answered with another `402`, up to `maxPaymentRetries` (default 3) payments per request, and checks `maxPayment` against each one alone, so set `maxPaymentRetries: 1` to fund and sign one payment per request.
+
 ```ts
 import { EvmFunder } from 'machine-fetch/evm'
 import { MppxFunder } from 'machine-fetch/mppx'
@@ -2461,6 +2463,7 @@ const mppx = Mppx.create({
   maxPayment: { value: '0.25', currency: 'USD' },
   authorize: Budget.create({ total: { value: '5', currency: 'USD' } }),
   funders: [MppxFunder.from({ funders: [EvmFunder.create({ routes })], payer: account.address })],
+  maxPaymentRetries: 1,
   polyfill: false,
 })
 const response = await mppx.fetch('https://api.example.com/data')
@@ -2510,6 +2513,21 @@ type Options = Readonly<{
      * @default a random ID per payment
      */
     operationId?: ((context: Spend.Context) => string) | undefined;
+    /**
+     * The `zone` passed to mppx's `tempo.charge`. mppx pays a Tempo charge that accepts this Zone
+     * from the Zone balance, which funders do not top up, so such a charge is not funded. Its Zone
+     * ID is `zoneId`, else derived from `client.chain.id`; its parent chain is
+     * `client.chain.sourceId`, else derived from `client.chain.id`, as mppx reads them.
+     */
+    zone?: Readonly<{
+        client: Readonly<{
+            chain?: Readonly<{
+                id: number;
+                sourceId?: number | undefined;
+            }> | undefined;
+        }>;
+        zoneId?: number | undefined;
+    }> | undefined;
 }> & Policy.Funding;
 ```
 
@@ -2529,6 +2547,14 @@ const funder = {
 
 ```ts
 const requirement: (options: requirement.Options) => Payment.Requirement
+```
+
+#### `MppxFunder.requirement.ErrorType`
+
+Errors `requirement` can throw for a challenge with a non-canonical amount or network.
+
+```ts
+type ErrorType = Policy.InvalidPaymentErrorType | Errors.GlobalErrorType;
 ```
 
 #### `MppxFunder.requirement.Options`

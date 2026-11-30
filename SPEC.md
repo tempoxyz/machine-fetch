@@ -590,18 +590,32 @@ the payment's authorization. It neither authorizes nor tracks payments: mppx own
 
 - `payer`, when set, is checked by funders that deliver funds to an account, as in
   [Payment operations](#payment-operations).
+- mppx pays a new challenge each time a paid retry is answered with another `402`, up to its
+  `maxPaymentRetries` (default 3) per request, and calls the funder for each. Clients that fund
+  with `MppxFunder` set `maxPaymentRetries: 1`, so one request funds and signs at most one payment;
+  every example and guide does.
+- `MppxFunder.requirement`, and so the funder, rejects a challenge whose `request.amount` is not a
+  canonical atomic amount or whose EVM network is not canonical with `Policy.InvalidPaymentError`
+  ([Amount grammar](#amount-grammar)); mppx accepts both, so the rejection stops it from signing.
 - `operationId(context)` returns the payment's operation ID, under which cross-chain funders record
   durable operations; return the ID persisted for the request to recover funding interrupted by a
   crash. Without it, each payment gets a random ID. A payment under an ID the funder already
   funded, or is funding, rejects with `Policy.LimitExceededError` before funding; an ID whose funding
-  failed may fund again. Tracking is in memory, per funder, and keeps the latest 10,000 funded IDs.
+  failed may fund again, as may one whose challenge expired before funding finished, which mppx
+  then refuses to sign. Tracking is in memory, per funder, and keeps the latest 10,000 funded IDs.
+- `zone`, the `zone` passed to mppx's `tempo.charge`, names the Zone mppx pays from: its ID is
+  `zoneId`, else derived from `client.chain.id`, and its parent chain is `client.chain.sourceId`,
+  else derived from `client.chain.id`, as mppx derives them; a zone without both throws
+  `Errors.InvalidConfigurationError`. A `tempo` charge on the parent chain with a nonzero amount,
+  no `splits`, `supportedModes` that allow `push` or are unset, and `zones` that are `true` or list
+  the Zone is not funded: mppx pays it from the Zone balance, or else from the Tempo balance.
 - mppx signs without funder context, so a funder's preparation that returns `context` rejects with
   `Errors.InvalidConfigurationError`.
 - mppx turns off its own funding (its Tempo machine-token route and `autoSwap`) whenever spend
   options, `funders` included, are set, so a payment `MppxFunder` sees debits only its asset;
   `unboundedFunding` is never set for it.
-- Options are validated when it is created: a non-object, an empty `funders`, an invalid `payer`
-  or `operationId`, invalid policy, or a `MachineFetch.create`-only option (`maxPayment`,
+- Options are validated when it is created: a non-object, an empty `funders`, an invalid `payer`,
+  `operationId` or `zone`, invalid policy, or a `MachineFetch.create`-only option (`maxPayment`,
   `authorize`, `tokens`, `allowRepay`, an `on<Event>` observer) throws
   `Errors.InvalidConfigurationError` naming where it belongs.
 

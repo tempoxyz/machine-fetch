@@ -27,6 +27,9 @@ export async function run(
         getClient: () => wallet,
       }),
     ],
+    // mppx pays again whenever a paid retry gets another 402, and `maxAmount` checks each charge
+    // alone: pay once per request.
+    maxPaymentRetries: 1,
     polyfill: false,
   })
   return mppx.fetch(url)
