@@ -1,5 +1,17 @@
 # machine-fetch
 
+## 0.6.0
+
+### Minor Changes
+
+- a690e41: `MppxFunder.from` takes `zone`, the `zone` of mppx's `tempo.charge`, and skips funding charges mppx pays from that Zone's balance. `MppxFunder` and `MppxFunder.requirement` reject challenges whose amount or EVM network is not canonical with `Policy.InvalidPaymentError`, and a payment whose challenge expired during funding no longer uses up its operation ID. The examples and guides set `maxPaymentRetries: 1` so an mppx client funds and signs one payment per request, and the access-key swap example keeps mppx's parity cap on the swap.
+- 4c42f43: Removed `MppxFetch` and the built-in Tempo auto-swap funder: mppx's own client now enforces `maxPayment`, budgets and receipts, and swaps Tempo stablecoins with `tempo.charge({ autoSwap })`. Added `MppxFunder.from`, which passes machine-fetch funders to mppx's `funders` option.
+
+### Patch Changes
+
+- 7476255: Clarified the `Payment.Hooks` `paymentFailed` reference: a client that may have sent the payment while signing does not call it. Dropped references to the removed Tempo auto-swap funder from the `Payment.Client` and `Funder.FundingLimitError` references.
+- 20f9ce1: `StargateRoute` checks cancellation again after signing and after saving the transaction hash, so a request cancelled meanwhile broadcasts nothing. Reconciling an operation read without a reference rereads it before accepting a `refunded` or `actionRequired` status, and polls again with a reference another worker saved since, only when the reread operation is the same claim. `RelayProtocolRoute` rejects orders whose addresses are not spelled `0x` and 40 hex digits, or whose `extraData` is not even-length `0x` hex.
+
 ## 0.5.1
 
 ### Patch Changes
