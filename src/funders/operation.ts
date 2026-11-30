@@ -19,7 +19,9 @@ export type Settlement = Readonly<{
 }>
 
 /**
- * Submits only a newly claimed operation, then waits for provider completion. A claimed operation
+ * Submits only a newly claimed operation, then waits for provider completion. Before accepting a
+ * status other than `pending` or `completed` without a reference, it rereads the operation and polls
+ * again with a reference saved since, such as by the worker that claimed it. A claimed operation
  * that cannot be submitted (expired quote or cancellation) is released when the store supports it,
  * because nothing was broadcast, and then fails with a plain FundingError; otherwise it stays
  * claimed for reconciliation. A bounded route that reports spending more than its quote's
@@ -97,8 +99,17 @@ export async function settleOperation(
           ...(destinationTxs.length === 0 ? {} : { destinationTxs }),
         })
       }
-      if (result.status !== 'pending')
-        throw new FundingError(`Cross-chain operation requires reconciliation: ${result.status}`)
+      if (result.status !== 'pending') {
+        // Another worker may have saved its reference since this operation was read, and a route
+        // polled without it can report a send that landed as never made.
+        const saved =
+          reference === undefined ? (await store.get(operation.id))?.reference : undefined
+        if (!isText(saved))
+          throw new FundingError(`Cross-chain operation requires reconciliation: ${result.status}`)
+        reference = saved
+        operation = immutableSnapshot({ ...operation, reference: saved })
+        continue
+      }
       await sleep(options.pollIntervalMs, signal)
     }
   } catch (cause) {

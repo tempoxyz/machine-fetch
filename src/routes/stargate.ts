@@ -330,10 +330,13 @@ export function stargateRoute(
       request.signal.throwIfAborted()
       check(data.validBefore * 1_000 > Date.now(), 'Stargate quote expired before signing')
       const serialized = await signTransaction(client, prepared as never)
+      request.signal.throwIfAborted()
       const hash = keccak256(serialized)
       // Saved before broadcasting: a run killed in between leaves the hash for `status`, and a send
       // that never lands is dropped once the source chain passes `validBefore`.
       await saveReference(hash)
+      // A saved hash that is never broadcast is reported `refunded` once it can no longer land.
+      request.signal.throwIfAborted()
       const sent = await sendRawTransaction(client, { serializedTransaction: serialized })
       check(same(sent, hash), 'Stargate send hash is not the one saved')
       const receipt = await waitForTransactionReceipt(client, {

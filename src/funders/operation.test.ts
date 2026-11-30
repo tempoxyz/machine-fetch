@@ -480,7 +480,7 @@ describe('settleOperation', () => {
   test.each(['refunded', 'actionRequired'] as const)(
     'requires reconciliation after a %s status',
     async (status) => {
-      const { route, settle } = harness()
+      const { route, store, settle } = harness()
       route.status.mockReturnValue({ status })
       await rejectsExactly(
         settle({ operation: submitted }),
@@ -489,8 +489,83 @@ describe('settleOperation', () => {
           reference: 'saved',
         }),
       )
+      // The saved reference is already the one polled.
+      expect(store.get).not.toHaveBeenCalled()
+      expect(route.status).toHaveBeenCalledOnce()
     },
   )
+
+  describe('a reference another worker saved while reconciling', () => {
+    const statuses = ['refunded', 'actionRequired'] as const
+    test.each<{
+      name: string
+      status: (typeof statuses)[number]
+      stored: CrossChainOperation | undefined
+      withReference?: CrossChainStatus
+      polls: number
+      outcome: Readonly<{ settlement: object }> | Readonly<{ reference?: string }>
+    }>(
+      statuses.flatMap((status) => [
+        {
+          name: `is polled after a ${status} status without it`,
+          status,
+          stored: { ...storedOperation, reference: 'hash' },
+          withReference: completed,
+          polls: 2,
+          outcome: { settlement: { reference: 'hash' } },
+        },
+        {
+          name: `still requires reconciliation when it is also ${status}`,
+          status,
+          stored: { ...storedOperation, reference: 'hash' },
+          withReference: { status },
+          polls: 2,
+          outcome: { reference: 'hash' },
+        },
+        {
+          name: `is absent, so ${status} requires reconciliation`,
+          status,
+          stored: storedOperation,
+          polls: 1,
+          outcome: {},
+        },
+        {
+          name: `is blank, so ${status} requires reconciliation`,
+          status,
+          stored: { ...storedOperation, reference: ' ' },
+          polls: 1,
+          outcome: {},
+        },
+        {
+          name: `cannot be read from a pruned operation, so ${status} requires reconciliation`,
+          status,
+          stored: undefined,
+          polls: 1,
+          outcome: {},
+        },
+      ]),
+    )('$name', async ({ status, stored, withReference, polls, outcome }) => {
+      const { route, store, settle } = harness()
+      store.get.mockResolvedValue(stored)
+      route.status.mockImplementation((operation) =>
+        operation.reference === undefined ? { status } : (withReference ?? completed),
+      )
+      const work = settle()
+      if ('settlement' in outcome) await expect(work).resolves.toStrictEqual(outcome.settlement)
+      else
+        await rejectsExactly(
+          work,
+          new FundingRecoveryError(id, {
+            cause: new FundingError(`Cross-chain operation requires reconciliation: ${status}`),
+            ...outcome,
+          }),
+        )
+      expect(store.get.mock.calls).toEqual([[id]])
+      expect(route.status.mock.calls.map(([operation]) => operation.reference)).toEqual(
+        [undefined, 'hash'].slice(0, polls),
+      )
+    })
+  })
 })
 
 describe('recoveryError', () => {

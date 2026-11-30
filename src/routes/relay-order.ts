@@ -27,7 +27,7 @@ const depositAbi = parseAbi([
 ])
 
 /** EIP-712 order types whose struct hash is Relay's order ID for EVM chains. */
-const orderTypes = {
+export const orderTypes = {
   Order: [
     { name: 'version', type: 'string' },
     { name: 'solverChainId', type: 'string' },
@@ -291,15 +291,15 @@ function verifiedOrder(
     )
     check(
       input?.payment.chainId === from.name &&
-        same(input.payment.currency, request.from.asset) &&
+        sameAddress(input.payment.currency, request.from.asset) &&
         BigInt(input.payment.amount) === amount,
       'Relay Protocol order input does not match the quote',
     )
     check(
       order.output.chainId === to.name &&
         output !== undefined &&
-        same(output.recipient, request.to.owner) &&
-        same(output.currency, request.to.asset) &&
+        sameAddress(output.recipient, request.to.owner) &&
+        sameAddress(output.currency, request.to.asset) &&
         BigInt(output.minimumAmount) >= request.amountOut &&
         Number.isSafeInteger(order.output.deadline) &&
         order.output.deadline * 1_000 > Date.now(),
@@ -319,8 +319,8 @@ function verifiedOrder(
             : undefined
       check(
         asset !== undefined &&
-          same(refund.recipient, request.from.owner) &&
-          same(refund.currency, asset),
+          sameAddress(refund.recipient, request.from.owner) &&
+          sameAddress(refund.currency, asset),
         'Relay Protocol order refunds an unexpected account',
       )
       check(
@@ -331,6 +331,12 @@ function verifiedOrder(
         'Relay Protocol order refund has an invalid minimum or deadline',
       )
     }
+    check(
+      [order.output.extraData, ...input.refunds.map((refund) => refund.extraData)].every(
+        isHexBytes,
+      ),
+      'Relay Protocol order extra data is not hex bytes',
+    )
     const orderId = hashStruct({ types: orderTypes, primaryType: 'Order', data: order as never })
     check(same(protocol.orderId, orderId), 'Relay Protocol order ID does not match its order')
     check(
@@ -356,6 +362,7 @@ type RelayOrder = Readonly<{
       currency: string
       minimumAmount: string
       deadline: number
+      extraData: unknown
     }>[]
   }>[]
   output: Readonly<{
@@ -363,9 +370,23 @@ type RelayOrder = Readonly<{
     payments: readonly Readonly<{ recipient: string; currency: string; minimumAmount: string }>[]
     calls: readonly unknown[]
     deadline: number
+    extraData: unknown
   }>
   fees: readonly unknown[]
 }>
+
+/**
+ * Whether an order's `bytes` address is `expected`, spelled `0x` and 40 hex digits. Viem hashes
+ * any other spelling, such as a `0X` prefix, as text, giving an ID Relay never computes.
+ */
+function sameAddress(value: unknown, expected: string): boolean {
+  return same(value, expected) && isEvmAddress(value as string)
+}
+
+/** Whether `value` is `0x`-prefixed, even-length hex, the only `bytes` value Relay's order ID hashes. */
+function isHexBytes(value: unknown): boolean {
+  return typeof value === 'string' && /^0x(?:[\da-fA-F]{2})*$/.test(value)
+}
 
 /**
  * The output deadline, in Unix milliseconds, of a saved Relay quote's order, when it has a
