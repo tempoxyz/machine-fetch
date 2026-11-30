@@ -1,6 +1,16 @@
 import { getEventListeners } from 'node:events'
 import { readFileSync } from 'node:fs'
-import { type Address, encodeFunctionData, erc20Abi, parseTransaction, zeroAddress } from 'viem'
+import {
+  type Address,
+  decodeFunctionData,
+  encodeFunctionData,
+  erc20Abi,
+  type Hex,
+  hashStruct,
+  parseAbi,
+  parseTransaction,
+  zeroAddress,
+} from 'viem'
 import { base, baseSepolia, mainnet, optimism, optimismSepolia, tempo } from 'viem/chains'
 import { chainConfig as opStackConfig } from 'viem/op-stack'
 import { Transaction } from 'viem/tempo'
@@ -39,7 +49,7 @@ import type {
 import { memoryStore } from '../stores/memory.js'
 import { viemBalance, viemDelivered } from './evm-delivery.js'
 import { clientsOf, estimatingAccount, isOpStack } from './evm-tx.js'
-import { depositoriesOf, relayChains } from './relay-order.js'
+import { depositoriesOf, orderTypes, relayChains } from './relay-order.js'
 import { type RelayApiQuote, relayProtocolRoute } from './relay-protocol.js'
 import { viemStatus } from './relay-status.js'
 
@@ -1073,6 +1083,16 @@ describe('step verification', () => {
       (q) => edit(q, [...order, 'inputs', 0, 'refunds', 1, 'deadline'], String(now + 1_000)),
       refundTerms,
     ],
+    [
+      'extra data that is not a string',
+      (q) => edit(q, [...order, 'output', 'extraData'], ['0x']),
+      'Relay Protocol order extra data is not hex bytes',
+    ],
+    [
+      'no extra data',
+      (q) => edit(q, [...order, 'inputs', 0, 'refunds', 1, 'extraData'], undefined),
+      'Relay Protocol order extra data is not hex bytes',
+    ],
     ['no deposit', (q) => edit(q, ['steps', 1, 'items'], []), steps],
     ['two deposits', (q) => edit(q, ['steps', 0], q.steps[1]), steps],
     ['two approvals', (q) => edit(q, ['steps'], [q.steps[0], q.steps[0], q.steps[1]]), steps],
@@ -1080,6 +1100,97 @@ describe('step verification', () => {
   ])('rejects %s', async (_name, change, message) => {
     const { route, request } = setup({ quote: (request) => change(relayQuote(request)) })
     await expect(route.quote(request)).rejects.toThrow(error(message))
+  })
+
+  describe('an order Relay cannot hash, with an ID and deposit Viem would accept for it', () => {
+    const depositAbi = parseAbi([
+      'function depositErc20(address depositor,address token,uint256 amount,bytes32 id)',
+    ])
+    /** Rewrites the order ID and the deposit to Viem's hash of the order as written. */
+    const withRawOrderId = (quote: RelayApiQuote): RelayApiQuote => {
+      const v2 = (quote.protocol as { v2: { orderData: unknown } }).v2
+      const orderId = hashStruct({
+        types: orderTypes,
+        primaryType: 'Order',
+        data: v2.orderData as never,
+      })
+      const deposit = quote.steps[1]?.items?.[0]?.data as { data: Hex }
+      const { args } = decodeFunctionData({ abi: depositAbi, data: deposit.data })
+      const data = encodeFunctionData({
+        abi: depositAbi,
+        args: [args[0], args[1], args[2], orderId],
+      })
+      return edit(edit(quote, ['protocol', 'v2', 'orderId'], orderId), [...depositTx, 'data'], data)
+    }
+    const upper = (address: string) => `0X${address.slice(2)}`
+    const extraData = 'Relay Protocol order extra data is not hex bytes'
+    const output = [...order, 'output'] as const
+    const refund = [...order, 'inputs', 0, 'refunds'] as const
+    test.each<
+      [string, readonly (string | number)[], (request: CrossChainRequest) => unknown, string]
+    >([
+      [
+        'an input currency spelled 0X',
+        [...order, 'inputs', 0, 'payment', 'currency'],
+        (r) => upper(r.from.asset),
+        inputMismatch,
+      ],
+      [
+        'an output recipient spelled 0X',
+        [...output, 'payments', 0, 'recipient'],
+        (r) => upper(r.to.owner),
+        outputMismatch,
+      ],
+      [
+        'an output currency spelled 0X',
+        [...output, 'payments', 0, 'currency'],
+        (r) => upper(r.to.asset),
+        outputMismatch,
+      ],
+      [
+        'a refund recipient spelled 0X',
+        [...refund, 0, 'recipient'],
+        (r) => upper(r.from.owner),
+        refundMismatch,
+      ],
+      [
+        'a refund currency spelled 0X',
+        [...refund, 1, 'currency'],
+        (r) => upper(r.to.asset),
+        refundMismatch,
+      ],
+      ['output extra data that is text', [...output, 'extraData'], () => 'extra', extraData],
+      ['output extra data without 0x', [...output, 'extraData'], () => '00', extraData],
+      ['output extra data after text', [...output, 'extraData'], () => 'x0x00', extraData],
+      [
+        'source refund extra data of odd length',
+        [...refund, 0, 'extraData'],
+        () => '0x123',
+        extraData,
+      ],
+      [
+        'destination refund extra data that is text',
+        [...refund, 1, 'extraData'],
+        () => 'extra',
+        extraData,
+      ],
+    ])('rejects %s', async (_name, path, value, message) => {
+      const { route, request, source } = setup({
+        quote: (request) => withRawOrderId(edit(relayQuote(request), path, value(request))),
+      })
+      await expect(route.quote(request)).rejects.toThrow(error(message))
+      expect(source.sent).toEqual([])
+    })
+
+    test('accepts an order whose bytes are hex in any letter case', async () => {
+      const { route, request } = setup({
+        quote: (request) =>
+          withRawOrderId(
+            edit(relayQuote(request), [...output, 'extraData'], `0x${'AB'.repeat(32)}`),
+          ),
+      })
+      await expect(route.quote(request)).resolves.toMatchObject({ maxAmountIn: 36_014n })
+    })
   })
 
   test('refuses a destination refund to the recipient rather than the sender', async () => {

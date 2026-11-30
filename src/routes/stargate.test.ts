@@ -918,28 +918,44 @@ describe('submit', () => {
     ).resolves.toMatchObject({ reference: expect.any(String) })
   })
 
-  test.each(['before', 'after preparing'])('refuses to sign once cancelled %s', async (when) => {
-    const f = setup()
-    const quote = await f.route.quote(request())
+  test.each([
+    { when: 'before', signs: false, saves: false },
+    { when: 'after preparing', signs: false, saves: false },
+    { when: 'while signing', signs: true, saves: false },
+    { when: 'while saving the reference', signs: true, saves: true },
+  ])('never broadcasts once cancelled $when', async ({ when, signs, saves }) => {
     const controller = new AbortController()
     const reason = new Error('cancelled')
+    let signatures = 0
+    const f = setup({
+      sourceAccount: {
+        ...relayAccount,
+        signTransaction: async (...args: Parameters<typeof relayAccount.signTransaction>) => {
+          signatures++
+          const signed = await relayAccount.signTransaction(...args)
+          if (when === 'while signing') controller.abort(reason)
+          return signed
+        },
+      },
+    })
+    const quote = await f.route.quote(request())
     if (when === 'before') controller.abort(reason)
-    else
-      f.source.state.gas = (() => {
-        // Cancelled while the transaction is prepared.
-        queueMicrotask(() => controller.abort(reason))
-        return 50_000n
-      })()
-    const save = vi.fn(async () => undefined)
+    const save = vi.fn(async () => {
+      if (when === 'while saving the reference') controller.abort(reason)
+    })
     const work = f.route.submit({
       quote,
       request: request({ signal: controller.signal }),
       saveReference: save,
     })
-    if (when !== 'before') controller.abort(reason)
+    // Cancelled while the transaction is prepared.
+    if (when === 'after preparing') controller.abort(reason)
     const calls = f.log.length
     await expect(work).rejects.toBe(reason)
-    expect(save).not.toHaveBeenCalled()
+    expect(signatures).toBe(signs ? 1 : 0)
+    expect(save).toHaveBeenCalledTimes(saves ? 1 : 0)
+    expect(f.raw).toEqual([])
+    expect(f.log).not.toContain('eth_sendRawTransaction')
     // Cancelled before submission, it prepares nothing.
     if (when === 'before') expect(f.log.length).toBe(calls)
   })

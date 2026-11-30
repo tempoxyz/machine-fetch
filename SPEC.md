@@ -867,7 +867,12 @@ different one rejects with `Funder.FundingError`, as does returning a reference 
 saved, and either raises `Funder.FundingRecoveryError` carrying the saved reference. A failed write
 rejects, and the route must not broadcast. An operation with a saved reference cannot be released,
 so `status` must also resolve a reference that was never broadcast, for example as `refunded` once
-it can no longer land.
+it can no longer land. Reconciling an operation read without a reference, a status other than
+`pending` or `completed` first rereads the operation from the store: a reference saved since, such
+as by the worker that claimed it, is polled instead, and the status it gives stands. The reference
+is adopted only when the reread record is the same claim, with the same route, requirement key,
+request, and quote as stored records encode them; a released ID claimed again for other terms
+requires reconciliation instead.
 
 Cancellation before funding work starts is a plain failure. Once it starts, expiry and cancellation
 raise `Funder.FundingRecoveryError`, because another worker sharing the operation ID may claim and
@@ -964,7 +969,10 @@ any other is refused as well. Unpinned chains use the registry's depository.
   the source chain; every refund goes to the `from` owner (the quote's `refundTo`), on the source
   chain in the source asset or on the destination chain in the destination asset, with a
   decimal-integer `minimumAmount` and an integer deadline no earlier than the order's output
-  deadline; and its payment details name the registry's depository.
+  deadline; and its payment details name the registry's depository. Every address the order
+  compares is `0x` and 40 hex digits, in any letter case, and its output's and refunds'
+  `extraData` is `0x`-prefixed, even-length hex; any other spelling of those bytes hashes to an
+  order ID Relay never computes.
 - With `useDepositAddress`, the quote is exactly one ERC-20 `transfer` of the quoted input to its
   single-use deposit address. No order exists to bind delivery; the address is trusted from Relay.
 - Every step is a transaction on the source chain from the `from` owner with no native value.
@@ -1109,7 +1117,9 @@ the amount to the OFT, and `sendToken` with the exact output as `minAmountLD` an
 as refund address. The prepared gas limit times its maximum fee per gas must be positive and fit in
 the quote's gas fees in the source token, and the quote must not have expired. The signed
 transaction's hash is saved with `saveReference` before it is broadcast; a failed save broadcasts
-nothing. A broadcast that returns another hash, or a reverted source transaction, rejects with
+nothing. The request must not be cancelled before signing, once signed, or once the hash is saved;
+a request cancelled by then broadcasts nothing, and a saved hash it never broadcasts is `refunded`
+once it can no longer land. A broadcast that returns another hash, or a reverted source transaction, rejects with
 `Funder.FundingError`. The reference is the transaction hash.
 
 The hash is saved before broadcasting, so `status` reports an operation with no saved hash as
