@@ -1,12 +1,13 @@
 import { describe, expect, test, vi } from 'vitest'
 import { storedOperation } from '../../test/fixtures/store.js'
-import { FundingError, FundingRecoveryError } from '../core/errors.js'
+import { FundingError, FundingRecoveryError, OperationStoreError } from '../core/errors.js'
 import type {
   CrossChainOperation,
   CrossChainRequest,
   CrossChainRoute,
   CrossChainStatus,
 } from '../interfaces/cross-chain.js'
+import { deserialize, serialize } from '../stores/serialization.js'
 import { recoveryError, settleOperation } from './operation.js'
 
 const { id } = storedOperation
@@ -564,6 +565,122 @@ describe('settleOperation', () => {
       expect(route.status.mock.calls.map(([operation]) => operation.reference)).toEqual(
         [undefined, 'hash'].slice(0, polls),
       )
+    })
+  })
+
+  describe('a reference saved under the same operation ID', () => {
+    const saved = { ...storedOperation, reference: 'hash' }
+    const { request, quote } = storedOperation
+    const roundTrip = (operation: CrossChainOperation) =>
+      deserialize(serialize(operation), operation.id)
+    test.each<{
+      name: string
+      operation?: CrossChainOperation
+      stored: CrossChainOperation
+      adopted: boolean
+    }>([
+      { name: 'is adopted from the same claim', stored: saved, adopted: true },
+      {
+        name: 'is adopted from the same claim read back through a store',
+        stored: roundTrip(saved),
+        adopted: true,
+      },
+      {
+        name: 'is adopted for an operation read back through a store',
+        operation: roundTrip(storedOperation),
+        stored: saved,
+        adopted: true,
+      },
+      {
+        name: 'is adopted when only metadata differs',
+        stored: { ...saved, metadata: { order: 'other' } },
+        adopted: true,
+      },
+      {
+        name: 'is adopted when an optional quote field is explicitly undefined',
+        operation: { ...storedOperation, quote: { ...quote, data: undefined } },
+        stored: { ...saved, quote: { ...quote, data: undefined } },
+        adopted: true,
+      },
+      { name: 'is not adopted from another ID', stored: { ...saved, id: 'other' }, adopted: false },
+      {
+        name: 'is not adopted from another route',
+        stored: { ...saved, route: 'other' },
+        adopted: false,
+      },
+      {
+        name: 'is not adopted from another requirement',
+        stored: { ...saved, requirementKey: 'other' },
+        adopted: false,
+      },
+      {
+        name: 'is not adopted from another request amount',
+        stored: { ...saved, request: { ...request, amountOut: 101n } },
+        adopted: false,
+      },
+      {
+        name: 'is not adopted from another request deadline',
+        stored: { ...saved, request: { ...request, deadlineAt: request.deadlineAt + 1 } },
+        adopted: false,
+      },
+      {
+        name: 'is not adopted from another source',
+        stored: { ...saved, request: { ...request, from: request.to } },
+        adopted: false,
+      },
+      {
+        name: 'is not adopted from another quote reference',
+        stored: { ...saved, quote: { ...quote, reference: 'fresh' } },
+        adopted: false,
+      },
+      {
+        name: 'is not adopted from another quote amount',
+        stored: { ...saved, quote: { ...quote, amountIn: 102n, maxAmountIn: 102n } },
+        adopted: false,
+      },
+      {
+        name: 'is not adopted from another quote expiry',
+        stored: { ...saved, quote: { ...quote, expiresAt: quote.expiresAt + 1 } },
+        adopted: false,
+      },
+      {
+        name: 'is not adopted from other provider quote data',
+        stored: { ...saved, quote: { ...quote, data: { nested: [2n] } } },
+        adopted: false,
+      },
+    ])('$name', async ({ operation, stored, adopted }) => {
+      const { route, store, settle } = harness()
+      store.get.mockResolvedValue(stored)
+      route.status.mockImplementation((polled) =>
+        polled.reference === undefined ? { status: 'refunded' } : completed,
+      )
+      const work = settle(operation === undefined ? {} : { operation })
+      if (adopted) await expect(work).resolves.toStrictEqual({ reference: 'hash' })
+      else
+        await rejectsExactly(
+          work,
+          new FundingRecoveryError(id, {
+            cause: new FundingError('Cross-chain operation requires reconciliation: refunded'),
+          }),
+        )
+      expect(store.get.mock.calls).toEqual([[id]])
+      expect(route.status.mock.calls.map(([polled]) => polled.reference)).toEqual(
+        adopted ? [undefined, 'hash'] : [undefined],
+      )
+    })
+
+    test('is not adopted from a record that cannot be encoded', async () => {
+      const { route, store, settle } = harness()
+      const unencodable = { ...quote, data: () => undefined }
+      store.get.mockResolvedValue({ ...saved, quote: unencodable })
+      route.status.mockReturnValue({ status: 'refunded' })
+      await rejectsExactly(
+        settle({ operation: { ...storedOperation, quote: unencodable } }),
+        new FundingRecoveryError(id, {
+          cause: new OperationStoreError('Operation data must be JSON serializable'),
+        }),
+      )
+      expect(route.status).toHaveBeenCalledOnce()
     })
   })
 })

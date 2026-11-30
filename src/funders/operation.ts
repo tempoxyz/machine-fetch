@@ -7,6 +7,7 @@ import type {
   CrossChainOperationStore,
   CrossChainRoute,
 } from '../interfaces/cross-chain.js'
+import { encode } from '../stores/serialization.js'
 
 /** Terminal provider completion of a settled operation. */
 export type Settlement = Readonly<{
@@ -21,7 +22,8 @@ export type Settlement = Readonly<{
 /**
  * Submits only a newly claimed operation, then waits for provider completion. Before accepting a
  * status other than `pending` or `completed` without a reference, it rereads the operation and polls
- * again with a reference saved since, such as by the worker that claimed it. A claimed operation
+ * again with a reference saved since, such as by the worker that claimed it, when the reread is the
+ * same claim rather than a later one for the same ID after a release. A claimed operation
  * that cannot be submitted (expired quote or cancellation) is released when the store supports it,
  * because nothing was broadcast, and then fails with a plain FundingError; otherwise it stays
  * claimed for reconciliation. A bounded route that reports spending more than its quote's
@@ -102,9 +104,11 @@ export async function settleOperation(
       if (result.status !== 'pending') {
         // Another worker may have saved its reference since this operation was read, and a route
         // polled without it can report a send that landed as never made.
-        const saved =
-          reference === undefined ? (await store.get(operation.id))?.reference : undefined
-        if (!isText(saved))
+        // The ID may have been released and claimed again for other terms, whose reference this
+        // operation's quote must not be polled with.
+        const stored = reference === undefined ? await store.get(operation.id) : undefined
+        const saved = stored?.reference
+        if (!isText(saved) || !sameClaim(stored as CrossChainOperation, operation))
           throw new FundingError(`Cross-chain operation requires reconciliation: ${result.status}`)
         reference = saved
         operation = immutableSnapshot({ ...operation, reference: saved })
@@ -115,6 +119,19 @@ export async function settleOperation(
   } catch (cause) {
     throw recoveryError(operation.id, reference, { cause })
   }
+}
+
+/**
+ * Whether a stored operation is the same claim: the same ID, route, requirement, request, and quote,
+ * compared as stores record them, so a round trip through a built-in store compares equal. An
+ * operation that cannot be recorded throws an OperationStoreError.
+ */
+function sameClaim(stored: CrossChainOperation, operation: CrossChainOperation): boolean {
+  return claimOf(stored) === claimOf(operation)
+}
+
+function claimOf({ id, route, requirementKey, request, quote }: CrossChainOperation): string {
+  return encode({ id, route, requirementKey, request, quote })
 }
 
 /** Whether a bounded route reports an actual spend above the quote's guaranteed maximum. */

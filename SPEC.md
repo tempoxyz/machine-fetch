@@ -869,7 +869,10 @@ rejects, and the route must not broadcast. An operation with a saved reference c
 so `status` must also resolve a reference that was never broadcast, for example as `refunded` once
 it can no longer land. Reconciling an operation read without a reference, a status other than
 `pending` or `completed` first rereads the operation from the store: a reference saved since, such
-as by the worker that claimed it, is polled instead, and the status it gives stands.
+as by the worker that claimed it, is polled instead, and the status it gives stands. The reference
+is adopted only when the reread record is the same claim, with the same route, requirement key,
+request, and quote as stored records encode them; a released ID claimed again for other terms
+requires reconciliation instead.
 
 Cancellation before funding work starts is a plain failure. Once it starts, expiry and cancellation
 raise `Funder.FundingRecoveryError`, because another worker sharing the operation ID may claim and
