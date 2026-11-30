@@ -12,7 +12,8 @@ declare const context: Spend.Context
 
 // Machine-fetch funders become one entry of mppx's own funders option.
 export const funded: Spend.Funder = MppxFunder.from({ funders: [funder], maxSlippageBps: 50 })
-export const mppx = Mppx.create({ methods, funders: [funded], polyfill: false })
+// The annotation names the client: Mppx.create infers a transport type consumers cannot name.
+export const mppx: Mppx.Mppx = Mppx.create({ methods, funders: [funded], polyfill: false })
 export const fetchPaid = Fetch.from({ methods, funders: [MppxFunder.from({ funders: [funder] })] })
 // @ts-expect-error funders are required
 MppxFunder.from({})

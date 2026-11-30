@@ -19,7 +19,8 @@ import { join } from 'node:path'
  * registry, audits them, and each supported TypeScript compiles an import of every entry point plus
  * the contracts in `test/types/` against the packed declarations, emitting declarations so an
  * inferred type a consumer cannot name fails (TS2742). Last, in a project with the same peers but
- * without the optional `mppx` peer, every other entry point must type-check and import.
+ * without the optional `mppx` peer, every other entry point must type-check, and every entry point
+ * must import (`machine-fetch/mppx` imports only Mppx's types).
  * Needs the npm registry. Run after `pnpm build`.
  */
 const root = process.cwd()
@@ -224,7 +225,8 @@ try {
       }
     }
 
-    // The same peers without Mppx: every other entry point must type-check and import.
+    // The same peers without Mppx: every other entry point must type-check, and every entry point,
+    // including `machine-fetch/mppx`, which imports only Mppx's types, must import.
     const { mppx: _, ...withoutMppx } = peers
     const bare = project(`${name}-without-mppx`, withoutMppx)
     const subpaths = Object.keys(exports)
@@ -256,13 +258,13 @@ try {
 
     writeFileSync(
       join(bare, 'import.mjs'),
-      `for (const name of ${JSON.stringify(subpaths)}) {
+      `// Mppx must fail to load here, or this project resolved it after all.
+const mppx = await import('mppx/client').then(() => undefined, (error) => error.code)
+if (mppx !== 'ERR_MODULE_NOT_FOUND') throw Error('mppx is installed in the project without mppx')
+for (const name of ${JSON.stringify([...subpaths, 'machine-fetch/mppx'])}) {
   const entry = await import(name)
   if (!Object.keys(entry).length) throw Error(\`\${name} exports nothing\`)
 }
-// The Mppx entry must fail here, or this project resolved Mppx after all.
-const mppx = await import('machine-fetch/mppx').then(() => undefined, (error) => error.code)
-if (mppx !== 'ERR_MODULE_NOT_FOUND') throw Error('machine-fetch/mppx loaded without mppx')
 `,
     )
     try {

@@ -97,8 +97,9 @@ new export.
   critical advisories fail unless accepted in the script with a reason) and type-checks every entry
   point and `test/types/` with TypeScript 5.0, 5.9, 6.0, and 7 under `NodeNext` and `Bundler`
   resolution, emitting declarations so a public type a consumer cannot name fails (TS2742). A project
-  without `mppx` must then type-check and import every other entry point. It needs the npm registry;
-  run it after `pnpm build`.
+  without `mppx` must then type-check every other entry point and import every entry point, since
+  `machine-fetch/mppx` imports only Mppx's types. It needs the npm registry; run it after
+  `pnpm build`.
 - `pnpm check:size` bundles each entry point, and each module of a multi-module entry alone, and
   fails past its gzipped budget or when an entry other than `machine-fetch/mppx` pulls in Mppx.
   `pnpm test:workerd` loads every entry point in workerd.
