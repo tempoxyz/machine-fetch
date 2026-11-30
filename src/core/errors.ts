@@ -273,8 +273,9 @@ export type FundingLimitSetting = 'maxFundingSpend' | 'spendLimit'
  * Funding would debit more of one asset than a limit allows, so it was refused before anything was
  * signed. With `setting: 'maxFundingSpend'`, a route's quote exceeds that policy ceiling: `required`
  * is its maximum debit of `asset`, fees and gas included, and `limit` the ceiling, zero for an
- * asset with no entry. With `setting: 'spendLimit'`, a Tempo auto-swap input's remaining signer
- * spending limit, `limit`, is below the `required` budget of the swap's approve and pull.
+ * asset with no entry. With `setting: 'spendLimit'`, a route's `spendLimit` reader returned a
+ * remaining signer spending limit for the source asset, `limit`, below the `required` budget of
+ * the route's approvals and pulls of its input.
  */
 export class FundingLimitError extends FundingError {
   /** The error's literal name, for narrowing without `instanceof`. */
@@ -289,7 +290,7 @@ export class FundingLimitError extends FundingError {
   readonly limit: bigint
   /**
    * The setting that set `limit`: policy `maxFundingSpend`, or the signer's remaining spending
-   * limit that an auto-swap `spendLimit` reader returned, such as an access key's.
+   * limit that a route's `spendLimit` reader returned, such as an access key's.
    */
   readonly setting: FundingLimitSetting
 

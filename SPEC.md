@@ -202,8 +202,8 @@ Unless `allowRepay` is `true`, each paid Fetch function prepares at most
 one payment per operation ID: a later preparation under an ID whose payment already passed
 preparation, such as a protocol client's paid retry or a repeated call, rejects with
 `Policy.LimitExceededError` before signing. A failed preparation does not count, nor one whose
-credential creation then fails or is cancelled, which the client reports with `paymentFailed` (the
-mppx and x402 adapters do), so the request may be retried under the same ID; a produced credential
+credential creation then fails or is cancelled, which the client reports with `paymentFailed`
+(`X402Fetch.client` does), so the request may be retried under the same ID; a produced credential
 counts. Tracking is in memory, per wrapper,
 and keeps the latest 10,000 IDs whose payment passed preparation; only a preparation that succeeds
 forgets the oldest, never one that fails. A non-boolean `allowRepay` throws
@@ -1213,7 +1213,7 @@ An implementation conforms to this specification when:
   funder, and per-asset limits reject unlisted assets.
 - Only `charge` payments pass policy, and without `allowRepay` one wrapper prepares at most one
   payment per operation ID.
-- mppx and x402 adapters preserve their upstream clients' payment responsibilities.
+- `MppxFunder` and the x402 adapter preserve their upstream clients' payment responsibilities.
 - A disposed wrapper rejects with `MachineFetch.DisposedError`; the x402 adapter prevents simultaneous bindings to one
   client, and a disposed binding rejects before any upstream call.
 - EVM acquisition uses exact output, bounded input, a bounded deadline, and post-balance

@@ -100,8 +100,10 @@ sign with a source client whose account is an access key for that root. Give the
 cannot cover the approve and the pull is refused before signing. On the destination, the x402 payer
 on Base must be `to.owner`: funds are delivered only to the account that signs the payment. Any
 amount delivered beyond the payment (slippage, rounding, a later failed payment) stays in the
-custody of that Base payer key; Relay refunds go to `from.owner` (the root) on the source chain.
-Sweep or cap the payer's balance accordingly; machine-fetch never moves leftovers back.
+custody of that Base payer key. A Relay order must refund `from.owner` (the root) on the source
+chain in the source asset, and may also refund the same address on the destination chain in the
+destination asset, so reconcile a refund on both chains. Sweep or cap the payer's balance
+accordingly; machine-fetch never moves leftovers back.
 
 ## Payment operations and recovery
 

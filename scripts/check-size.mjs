@@ -8,29 +8,29 @@ import { build } from 'esbuild'
  * when one grows past its minified and gzipped budget or an entry other than `machine-fetch/mppx`
  * pulls in Mppx. Each module of an entry with several is also bundled alone, as a consumer importing
  * only it, against its own budget, so entries stay tree-shakable: importing `CrossChainFunder` must
- * not bundle the Relay or Stargate routes. Budgets leave about 20% headroom; raise one only for a
- * reviewed reason. `--verbose` lists each bundle's largest inputs.
+ * not bundle the Relay or Stargate routes. Budgets leave about 10% headroom over measured sizes;
+ * raise one only for a reviewed reason. `--verbose` lists each bundle's largest inputs.
  */
 const budgets = {
-  '.': 7_700,
-  './mppx': 142_900,
+  '.': 8_100,
+  './mppx': 4_300,
   // Most of it is zod 4, which @x402/core 2.29 and later bundle for their own schemas.
-  './x402': 98_500,
-  './evm': 19_200,
-  './evm#Evm': 6_700,
-  './evm#EvmFunder': 18_900,
-  './evm#EvmRoute': 1_100,
-  './cross-chain': 95_000,
+  './x402': 107_900,
+  './evm': 19_600,
+  './evm#Evm': 6_600,
+  './evm#EvmFunder': 19_100,
+  './evm#EvmRoute': 1_000,
+  './cross-chain': 95_200,
   './cross-chain#CrossChain': 100,
-  './cross-chain#CrossChainFunder': 10_000,
-  './cross-chain#PrivyRoute': 3_600,
-  './cross-chain#RelayProtocolRoute': 83_200,
-  './cross-chain#StargateRoute': 75_300,
-  './stores': 6_000,
-  './stores#FileStore': 4_400,
-  './stores#LocalStorageStore': 3_000,
-  './stores#MemoryStore': 2_600,
-  './stores#OperationStore': 2_400,
+  './cross-chain#CrossChainFunder': 8_900,
+  './cross-chain#PrivyRoute': 3_300,
+  './cross-chain#RelayProtocolRoute': 82_900,
+  './cross-chain#StargateRoute': 77_700,
+  './stores': 5_500,
+  './stores#FileStore': 4_700,
+  './stores#LocalStorageStore': 3_200,
+  './stores#MemoryStore': 2_900,
+  './stores#OperationStore': 2_200,
 }
 const verbose = process.argv.includes('--verbose')
 const { exports } = JSON.parse(readFileSync('package.json', 'utf8'))

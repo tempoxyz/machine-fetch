@@ -314,8 +314,10 @@ CrossChainFunder.create({
 `from.owner` is the root account and the source client signs with the access key. With
 `spendLimit`, a quote the key's limit cannot cover, for both the approval and the pull, is refused
 before signing. `to.owner` must be the x402 payer, the account that signs on Base. Anything
-delivered beyond the payment stays with that payer, and Relay refunds go to the root on Tempo;
-machine-fetch never moves leftovers back. `StargateRoute.create` takes `spendLimit` the same way.
+delivered beyond the payment stays with that payer. Relay refunds go to the root address: always on
+Tempo in the source asset, and possibly also on Base in the destination asset, so check both chains
+when reconciling a refund. machine-fetch never moves leftovers back. `StargateRoute.create` takes
+`spendLimit` the same way.
 
 ### Recover from an operation ID mismatch
 
