@@ -123,7 +123,6 @@ jobs:
         uses: tempoxyz/gh-actions/vendor/changesets/action@35019557465e3c38ee3468be171771fd73577584 # 2026-10-20T06-22-38Z-35019557
         env:
           NPM_CONFIG_IGNORE_SCRIPTS: "true"
-          NPM_CONFIG_PROVENANCE: "true"
         with:
           create-github-releases: true
           publish-script: pnpm changeset:publish
