@@ -120,6 +120,8 @@ export function relay(options: RelayOptions) {
       const transfer = transfers.get(request.operationId)
       if (!transfer) throw new Error('Inventory relay can execute only its own quotes')
       const balanceBefore = await readBaseUsdcBalance()
+      // The balance read can outlast a cancellation or the funding deadline.
+      if (request.signal.aborted) throw new Error('Inventory relay operation was aborted')
 
       const source = await Actions.token.transferSync(tempoClient, {
         amount: quote.amountIn,

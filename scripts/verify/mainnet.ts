@@ -33,6 +33,7 @@ import {
   zeroAddress,
 } from 'viem'
 import { prepareTransactionRequest, sendTransaction, waitForTransactionReceipt } from 'viem/actions'
+import { estimateL1Fee } from 'viem/op-stack'
 import { withServer } from '../../test/e2e/servers/runtime.js'
 import { x402Server } from '../../test/e2e/servers/x402-server.js'
 import { type ChainId, chainIds, chains, isChainId } from './chains.js'
@@ -55,6 +56,7 @@ import { errorSummary } from './relay-diagnostics.js'
 import { canResumeFunding, canRetryCase, canUseRunDirectory } from './relay-retry.js'
 import { quoteRejection, readSettledBalance } from './relay-rpc.js'
 import { authorizationEvents, verifySettlement } from './relay-settlement.js'
+import { gasBudget, sendBounded } from './relay-submit.js'
 import { relayCalls } from './relay-validation.js'
 import { runLockFileName, withRunLock } from './run-state.js'
 import { read, save, stringify } from './store.js'
@@ -240,8 +242,8 @@ export async function verify() {
     const statuses = new Map<string, string>()
     const resumeOnlyCases = new Set<string>()
 
-    function reserve(amount: bigint) {
-      const reserved = reserveDebit(ledgerFile, ledger, activeCase, amount)
+    function reserve(amount: bigint, caseId = activeCase) {
+      const reserved = reserveDebit(ledgerFile, ledger, caseId, amount)
       log('budget.reserved', {
         debitMicroUsd: amount.toString(),
         reservedMicroUsd: reserved.toString(),
@@ -258,10 +260,19 @@ export async function verify() {
       assert(value)
       return value
     }
+    /**
+     * Signs one source call within the saved gas fee. Books the debit and the transaction under the
+     * request's operation ID, which names its case, since `activeCase` can move on while this awaits.
+     */
     async function sendCall(
       chainId: ChainId,
       call: { to: Address; data: Hex; value: bigint },
       inputDebit: bigint,
+      {
+        operationId,
+        signal,
+        budget,
+      }: { operationId: string; signal: AbortSignal; budget: { remaining: bigint } },
     ) {
       phase = 'prepare-source-transaction'
       log('transaction.preparing', { chainId, inputDebit: inputDebit.toString() })
@@ -270,29 +281,44 @@ export async function verify() {
         chain: chains[chainId].chain,
         transport: http(chains[chainId].rpc),
       })
-      const prepared = await prepareTransactionRequest(
-        wallet,
-        chainId === 4217
-          ? ({
-              account: payerKey,
-              calls: [call],
-              nonceKey: 'expiring',
-              validBefore: Math.floor(Date.now() / 1000) + quoteValiditySeconds,
-            } as never)
-          : { account: payerKey, ...call },
-      )
-      const gas = prepared.gas ?? 0n
-      const maxFee = prepared.maxFeePerGas ?? 0n
-      assert(gas > 0n && maxFee > 0n)
-      const gasUsd =
-        chainId === 4217 ? tempoFeeMicroUsd(gas, maxFee) : await feeBound(chainId, payer.address)
-      assert(gasUsd <= (chainId === 4217 ? maxTempoGasPerCall : maxEvmGasPerCall))
-      reserve(inputDebit + gasUsd)
-      phase = 'submit-source-transaction'
-      const hash = await sendTransaction(wallet, { ...prepared, account: payerKey } as never)
+      const { hash, gasUsd } = await sendBounded({
+        prepare: () =>
+          prepareTransactionRequest(
+            wallet,
+            chainId === 4217
+              ? ({
+                  account: payerKey,
+                  calls: [call],
+                  nonceKey: 'expiring',
+                  validBefore: Math.floor(Date.now() / 1000) + quoteValiditySeconds,
+                } as never)
+              : { account: payerKey, ...call },
+          ),
+        // Tempo charges the fee token; Base adds its L1 data fee to native execution gas.
+        cost: async ({ gas = 0n, maxFeePerGas = 0n }) =>
+          chainId === 4217
+            ? tempoFeeMicroUsd(gas, maxFeePerGas)
+            : gas * maxFeePerGas +
+              (chainId === 8453 ? await estimateL1Fee(wallet, { account: payerKey, ...call }) : 0n),
+        async debit({ gas = 0n, maxFeePerGas = 0n }) {
+          const gasUsd =
+            chainId === 4217
+              ? tempoFeeMicroUsd(gas, maxFeePerGas)
+              : await feeBound(chainId, payer.address)
+          assert(gasUsd <= (chainId === 4217 ? maxTempoGasPerCall : maxEvmGasPerCall))
+          return gasUsd
+        },
+        budget,
+        signal,
+        reserve: (gasUsd) => reserve(inputDebit + gasUsd, operationId),
+        send: (prepared) => {
+          phase = 'submit-source-transaction'
+          return sendTransaction(wallet, { ...prepared, account: payerKey } as never)
+        },
+      })
       const path = join(runDir, 'source-transactions.json')
       const transactions = existsSync(path) ? read<unknown[]>(path) : []
-      transactions.push({ case: activeCase, chainId, hash, inputDebit, maximumGasUsd: gasUsd })
+      transactions.push({ case: operationId, chainId, hash, inputDebit, maximumGasUsd: gasUsd })
       save(path, transactions)
       log('transaction.submitted', { chainId, hash })
       phase = 'wait-source-receipt'
@@ -340,7 +366,7 @@ export async function verify() {
             ],
           }
         },
-        async submit({ quote, request }) {
+        async submit({ quote, limits, request }) {
           assert(
             !resumeOnlyCases.has(activeCase),
             'Recovery must never submit a new source deposit',
@@ -358,12 +384,20 @@ export async function verify() {
           const gasPerCall =
             source === 4217 ? maxTempoGasPerCall : await feeBound(source, request.from.owner)
           assertCapacity(ledger, input + gasPerCall * BigInt(calls.length))
+          const budget = {
+            remaining: gasBudget(
+              limits,
+              request,
+              source === 4217 ? chains[4217].ousd : zeroAddress,
+            ),
+          }
           for (const [index, call] of calls.entries()) {
             request.signal.throwIfAborted()
             await sendCall(
               source,
               call,
               index === calls.length - 1 ? BigInt(quote.details?.currencyIn?.amount ?? '0') : 0n,
+              { operationId: request.operationId, signal: request.signal, budget },
             )
           }
           const reference = quote.steps?.find((step) => step.requestId)?.requestId

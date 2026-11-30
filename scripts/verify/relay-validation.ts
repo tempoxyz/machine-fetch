@@ -67,8 +67,9 @@ export function relayCalls(
   assert(protocol)
   const order = protocol.orderData
   assert.equal(order.inputs.length, 1)
-  const payment = order.inputs[0]?.payment
-  assert(payment)
+  const input = order.inputs[0]
+  assert(input)
+  const { payment } = input
   assert.equal(payment.chainId, chainName(request.from.chainId))
   assert.equal(payment.currency.toLowerCase(), request.from.asset.toLowerCase())
   assert.equal(BigInt(payment.amount), amount)
@@ -82,18 +83,26 @@ export function relayCalls(
   assert(order.output.deadline > Math.floor(Date.now() / 1000))
   assert.equal(order.output.calls.length, 0)
   assert.equal(order.fees.length, 0)
-  for (const input of order.inputs)
-    for (const refund of input.refunds) {
-      const endpoint =
-        refund.chainId === chainName(request.from.chainId)
-          ? request.from
-          : refund.chainId === chainName(request.to.chainId)
-            ? request.to
-            : undefined
-      assert(endpoint, 'Unexpected refund chain')
-      assert.equal(refund.recipient.toLowerCase(), endpoint.owner.toLowerCase())
-      assert.equal(refund.currency.toLowerCase(), endpoint.asset.toLowerCase())
-    }
+  // Same rules as the library's order check: every refund goes to the sender, one is on the
+  // source chain, and each stays claimable until the output deadline.
+  assert(
+    input.refunds.some((refund) => refund.chainId === chainName(request.from.chainId)),
+    'No source-chain refund',
+  )
+  for (const refund of input.refunds) {
+    const asset =
+      refund.chainId === chainName(request.from.chainId)
+        ? request.from.asset
+        : refund.chainId === chainName(request.to.chainId)
+          ? request.to.asset
+          : undefined
+    assert(asset, 'Unexpected refund chain')
+    assert.equal(refund.recipient.toLowerCase(), request.from.owner.toLowerCase())
+    assert.equal(refund.currency.toLowerCase(), asset.toLowerCase())
+    assert(/^\d+$/.test(refund.minimumAmount), 'Invalid refund minimum')
+    // The order hash below rejects a deadline outside uint32.
+    assert(refund.deadline >= order.output.deadline, 'Refund closes before the output deadline')
+  }
   const orderId = getOrderId(order, protocolChains)
   assert.equal(orderId.toLowerCase(), protocol.orderId.toLowerCase())
   assert.equal(protocol.paymentDetails.depository.toLowerCase(), depository.toLowerCase())

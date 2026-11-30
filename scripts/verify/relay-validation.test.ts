@@ -116,6 +116,22 @@ function fixture() {
     ],
   }
 }
+/** Recomputes the order ID and the deposit that commits to it after an order change. */
+function rehash(quote: ReturnType<typeof fixture>) {
+  const orderId = getOrderId(quote.protocol.v2.orderData, {
+    tempo: 'ethereum-vm',
+    base: 'ethereum-vm',
+    ethereum: 'ethereum-vm',
+  })
+  quote.protocol.v2.orderId = orderId
+  item(item(quote.steps).items, 1).data.data = encodeFunctionData({
+    abi: parseAbi([
+      'function depositErc20(address depositor,address token,uint256 amount,bytes32 id)',
+    ]),
+    functionName: 'depositErc20',
+    args: [payer, token, 105n, orderId],
+  })
+}
 describe('live Relay executor validation', () => {
   test('reconstructs only the bounded approval and order-bound deposit', () => {
     const quote = fixture()
@@ -124,42 +140,77 @@ describe('live Relay executor validation', () => {
       quote.steps[0]?.items.map(({ data }) => data.data),
     )
   })
-  test.each(['valid', 'recipient', 'currency', 'chain'] as const)(
-    'destination refund validates its endpoint: %s',
-    (variant) => {
-      const quote = fixture()
-      const order = quote.protocol.v2.orderData
-      item(order.output.payments).recipient = address
-      item(order.inputs).refunds.push({
-        chainId: variant === 'chain' ? 'ethereum' : 'base',
-        recipient: variant === 'recipient' ? payer : address,
-        currency: variant === 'currency' ? token : output,
-        minimumAmount: '0',
-        deadline: 2_000_000_000,
-        extraData: '0x',
-      })
-      const orderId = getOrderId(order, {
-        tempo: 'ethereum-vm',
-        base: 'ethereum-vm',
-        ethereum: 'ethereum-vm',
-      })
-      quote.protocol.v2.orderId = orderId
-      item(item(quote.steps).items, 1).data.data = encodeFunctionData({
-        abi: parseAbi([
-          'function depositErc20(address depositor,address token,uint256 amount,bytes32 id)',
-        ]),
-        functionName: 'depositErc20',
-        args: [payer, token, 105n, orderId],
-      })
-      const destinationRequest: CrossChain.Request = {
-        ...request,
-        to: { ...request.to, owner: address },
-      }
-      if (variant === 'valid')
-        expect(relayCalls(quote, destinationRequest, depository)).toHaveLength(2)
-      else expect(() => relayCalls(quote, destinationRequest, depository)).toThrow()
-    },
-  )
+  test.each([
+    ['valid', undefined],
+    ['recipient', 'Expected values to be strictly equal'],
+    ['currency', 'Expected values to be strictly equal'],
+    ['chain', 'Unexpected refund chain'],
+  ] as const)('destination refund goes to the sender: %s', (variant, error) => {
+    const quote = fixture()
+    const order = quote.protocol.v2.orderData
+    item(order.output.payments).recipient = address
+    item(order.inputs).refunds.push({
+      chainId: variant === 'chain' ? 'ethereum' : 'base',
+      recipient: variant === 'recipient' ? address : payer,
+      currency: variant === 'currency' ? token : output,
+      minimumAmount: '0',
+      deadline: 2_000_000_000,
+      extraData: '0x',
+    })
+    rehash(quote)
+    const destinationRequest: CrossChain.Request = {
+      ...request,
+      to: { ...request.to, owner: address },
+    }
+    if (error === undefined)
+      expect(relayCalls(quote, destinationRequest, depository)).toHaveLength(2)
+    else expect(() => relayCalls(quote, destinationRequest, depository)).toThrow(error)
+  })
+  test.each([
+    ['unchanged', () => {}, undefined],
+    [
+      'multi-digit refund minimum',
+      (order: Order) => {
+        item(item(order.inputs).refunds).minimumAmount = '100'
+      },
+      undefined,
+    ],
+    [
+      'no refund',
+      (order: Order) => {
+        item(order.inputs).refunds = []
+      },
+      'No source-chain refund',
+    ],
+    [
+      'destination refund only',
+      (order: Order) => {
+        item(item(order.inputs).refunds).chainId = 'base'
+        item(item(order.inputs).refunds).currency = output
+      },
+      'No source-chain refund',
+    ],
+    [
+      'refund closing before the output deadline',
+      (order: Order) => {
+        item(item(order.inputs).refunds).deadline = order.output.deadline - 30
+      },
+      'Refund closes before the output deadline',
+    ],
+    [
+      'refund minimum that is not decimal',
+      (order: Order) => {
+        item(item(order.inputs).refunds).minimumAmount = '0x10'
+      },
+      'Invalid refund minimum',
+    ],
+  ] as const)('source refund schedule: %s', (_name, mutate, error) => {
+    const quote = fixture()
+    mutate(quote.protocol.v2.orderData)
+    rehash(quote)
+    if (error === undefined) expect(relayCalls(quote, request, depository)).toHaveLength(2)
+    else expect(() => relayCalls(quote, request, depository)).toThrow(error)
+  })
   test.each([
     [
       'recipient',
