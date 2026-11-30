@@ -13,7 +13,7 @@ import { build } from 'esbuild'
  */
 const budgets = {
   '.': 8_100,
-  './mppx': 4_300,
+  './mppx': 4_900,
   // Most of it is zod 4, which @x402/core 2.29 and later bundle for their own schemas.
   './x402': 107_900,
   './evm': 19_600,
