@@ -1,6 +1,5 @@
 import { MppxFunder } from 'machine-fetch/mppx'
 import { type evm, Mppx } from 'mppx/client'
-import { base } from 'viem/chains'
 import { usdc } from 'viem/tokens'
 import { type TempoBaseRelaySourceOptions, tempoOusdToBaseUsdc } from './tempo-base-relay.js'
 
@@ -16,8 +15,9 @@ export function createCrossChainMppx(
 ) {
   return Mppx.create({
     methods: [method],
-    // Lets the USD limit count Base USDC offers.
-    tokens: [usdc(base.id)],
+    // Lets the USD limit count USDC offers, Base's included. Viem 2.57 resolves `usdc(chainId)`
+    // without the chain ID mppx needs, so pass the token itself.
+    tokens: [usdc],
     maxPayment: { value: '0.25', currency: 'USD' },
     funders: [
       MppxFunder.from({

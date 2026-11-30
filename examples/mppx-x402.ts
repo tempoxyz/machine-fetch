@@ -1,6 +1,5 @@
 import { Budget, evm, Mppx, tempo } from 'mppx/client'
 import { privateKeyToAccount } from 'viem/accounts'
-import { base } from 'viem/chains'
 import { usdc } from 'viem/tokens'
 
 const account = privateKeyToAccount(process.env.EVM_PRIVATE_KEY as `0x${string}`)
@@ -10,8 +9,9 @@ const account = privateKeyToAccount(process.env.EVM_PRIVATE_KEY as `0x${string}`
 const mppx = Mppx.create({
   methods: [tempo.charge({ account }), evm({ account })],
   // Tempo stablecoins are known; USDC's configured metadata lets the same USD limit count x402
-  // offers on Base.
-  tokens: [usdc(base.id)],
+  // offers on Base. Viem 2.57 resolves `usdc(chainId)` without the chain ID mppx needs, so pass
+  // the token itself.
+  tokens: [usdc],
   maxPayment: { value: '1', currency: 'USD' },
   authorize: Budget.create({ total: { value: '10', currency: 'USD' } }),
   // Pays once per request: mppx otherwise pays each new 402 a paid retry gets, up to three times.
