@@ -44,7 +44,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install dependencies
-        uses: ./.github/actions/install-dependencies # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+        uses: $/.github/actions/install-dependencies
       - name: Run mutation tests
         env:
           MUTATE: ${{ matrix.mutate }}
