@@ -27,7 +27,7 @@ jobs:
           persist-credentials: false
 
       - name: Install dependencies
-        uses: ./.github/actions/install-dependencies # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+        uses: $/.github/actions/install-dependencies
 
       - name: Check for changeset
         if: "${{ github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]' && !(github.event.pull_request.head.ref == 'changeset-release/main' && github.event.pull_request.title == 'chore: version packages') && !contains(github.event.pull_request.labels.*.name, 'skip-changeset') }}"
@@ -57,7 +57,7 @@ jobs:
           persist-credentials: false
 
       - name: Install dependencies
-        uses: ./.github/actions/install-dependencies # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+        uses: $/.github/actions/install-dependencies
 
       - name: Build and test
         run: pnpm run "/^(build|test)$/"
@@ -89,7 +89,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install dependencies
-        uses: ./.github/actions/install-dependencies # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+        uses: $/.github/actions/install-dependencies
       - name: Build and check packed package
         env:
           PEERS: ${{ matrix.peers }}
@@ -119,7 +119,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install dependencies
-        uses: ./.github/actions/install-dependencies # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+        uses: $/.github/actions/install-dependencies
       # `pnpm add` saves the peer ranges but keeps locked versions that satisfy them, so `pnpm update`
       # then resolves the newest versions the ranges and the minimum release age allow.
       - name: Install newest in-range peers
@@ -151,7 +151,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install dependencies
-        uses: ./.github/actions/install-dependencies # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+        uses: $/.github/actions/install-dependencies
       # Each peer range is `>=floor <ceiling`; the floors are the oldest releases consumers may use.
       # @x402/evm is a dev dependency released in lockstep with @x402/core, so it moves with it.
       - name: Install lowest supported peers
@@ -190,6 +190,6 @@ jobs:
         with:
           persist-credentials: false
       - name: Install dependencies
-        uses: ./.github/actions/install-dependencies # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+        uses: $/.github/actions/install-dependencies
       - name: Run all four local examples
         run: pnpm test:e2e
