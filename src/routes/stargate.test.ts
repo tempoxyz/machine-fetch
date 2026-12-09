@@ -469,11 +469,14 @@ describe('quote', () => {
     // estimate gives would declare 220, less than the 288 the filled send can charge.
     expect(quote.fees[1]).toMatchObject({ kind: 'gas', amount: 528n })
     expect(result).toStrictEqual({ reference: expect.any(String) })
-    // The quote fills the same request the submission signs, but for the random expiring nonce.
+    // The quote fills the same request the submission signs, but for the random expiring nonce
+    // and the `validAfter` that older viem releases set at each prepare.
     const fills = f.source.calls
       .filter(({ method }) => method === 'eth_fillTransaction')
       .map(({ params }) => {
-        const [{ nonce: _nonce, ...filled }] = params as [Record<string, unknown>]
+        const [{ nonce: _nonce, validAfter: _validAfter, ...filled }] = params as [
+          Record<string, unknown>,
+        ]
         return filled
       })
     expect(fills).toHaveLength(2)
