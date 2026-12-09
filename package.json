@@ -110,7 +110,7 @@
     "@x402/core": ">=2.25.0 <3",
     "@x402/fetch": ">=2.25.0 <3",
     "mppx": ">=0.22.0 <0.23",
-    "viem": ">=2.57.1 <3"
+    "viem": ">=2.58.10 <3"
   },
   "peerDependenciesMeta": {
     "@x402/core": {
@@ -158,7 +158,7 @@
     "typescript-5.0": "npm:typescript@5.0.4",
     "typescript-5.9": "npm:typescript@5.9.3",
     "typescript-6.0": "npm:typescript@6.0.3",
-    "viem": "2.58.4",
+    "viem": "2.58.10",
     "vite": "^8.0.0",
     "vitest": "5.1.1"
   },
