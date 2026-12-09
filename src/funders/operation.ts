@@ -1,4 +1,4 @@
-import { FundingError, FundingRecoveryError } from '../core/errors.js'
+import { FundingError, FundingRecoveryError, UnsubmittedError } from '../core/errors.js'
 import { immutableSnapshot } from '../core/immutable.js'
 import { sleep } from '../core/time.js'
 import { isRecord, isText } from '../core/validate.js'
@@ -24,9 +24,10 @@ export type Settlement = Readonly<{
  * status other than `pending` or `completed` without a reference, it rereads the operation and polls
  * again with a reference saved since, such as by the worker that claimed it, when the reread is the
  * same claim rather than a later one for the same ID after a release. A claimed operation
- * that cannot be submitted (expired quote or cancellation) is released when the store supports it,
- * because nothing was broadcast, and then fails with a plain FundingError; otherwise it stays
- * claimed for reconciliation. A bounded route that reports spending more than its quote's
+ * that cannot be submitted (expired quote or cancellation), or whose built-in route refused it
+ * before signing or saving a reference, is released when the store supports it, because nothing
+ * was broadcast, and then fails with a plain FundingError; otherwise it stays claimed for
+ * reconciliation. A bounded route that reports spending more than its quote's
  * `maxAmountIn` needs reconciliation too.
  */
 export async function settleOperation(
@@ -117,6 +118,12 @@ export async function settleOperation(
       await sleep(options.pollIntervalMs, signal)
     }
   } catch (cause) {
+    // A built-in route refused before it signed or saved anything, so nothing can land.
+    if (cause instanceof UnsubmittedError && reference === undefined)
+      await releaseUnsubmitted(operation, store, {
+        reason: cause,
+        error: new FundingError(cause.shortMessage),
+      })
     throw recoveryError(operation.id, reference, { cause })
   }
 }

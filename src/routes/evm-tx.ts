@@ -1,5 +1,5 @@
 import { type Account, type Address, type Chain, erc20Abi, type Hex, zeroAddress } from 'viem'
-import { estimateGas, getBalance } from 'viem/actions'
+import { estimateGas, getBalance, prepareTransactionRequest } from 'viem/actions'
 import { estimateL1Fee, chainConfig as opStackConfig } from 'viem/op-stack'
 import { InvalidConfigurationError, SourceBalanceError } from '../core/errors.js'
 import { readWithoutSender } from '../core/read.js'
@@ -146,8 +146,54 @@ export async function estimateSourceGas(
   request: Pick<CrossChainRequest, 'from'>,
   debit: bigint,
 ): Promise<bigint> {
+  return refusingShortfall(client, request, debit, () => estimateGas(client, parameters as never))
+}
+
+/**
+ * Gas for one Tempo source transaction of `calls`, sized on the path its signature takes. A client
+ * that signs for the owner prepares the expiring transaction that submission signs, so the gas
+ * covers what its node fills, such as an access key's signature checks. A client that only reads
+ * estimates the calls as the owner. A shortfall is reported as {@link estimateSourceGas} reports it.
+ */
+export async function tempoSourceGas(
+  client: EvmClient,
+  transaction: Readonly<{
+    calls: readonly Readonly<{ to: Address; data: Hex; value?: bigint | undefined }>[]
+    /** Token that pays the fees. */
+    feeToken: Address
+    /** Unix seconds before which the signed transaction is valid: the quote's expiry. */
+    validBefore: number
+  }>,
+  request: Pick<CrossChainRequest, 'from'>,
+  debit: bigint,
+): Promise<bigint> {
+  const { calls, feeToken, validBefore } = transaction
+  const account = estimatingAccount(client, request.from.owner)
+  return refusingShortfall(client, request, debit, async () => {
+    if (typeof account === 'string')
+      return estimateGas(client, { account, calls, feeToken } as never)
+    // The same request as submission prepares, so a node that fills for the signer, such as one
+    // filling for an access key, sizes both alike.
+    const prepared = (await prepareTransactionRequest(client, {
+      account,
+      calls,
+      feeToken,
+      nonceKey: 'expiring',
+      validBefore,
+    } as never)) as unknown as { gas: bigint }
+    return prepared.gas
+  })
+}
+
+/** Runs `measure`, reporting a failure because the funding account cannot pay as a refusal. */
+async function refusingShortfall(
+  client: EvmClient,
+  request: Pick<CrossChainRequest, 'from'>,
+  debit: bigint,
+  measure: () => Promise<bigint>,
+): Promise<bigint> {
   try {
-    return await estimateGas(client, parameters as never)
+    return await measure()
   } catch (error) {
     throw (await balanceRefusal(client, error, request, debit)) ?? error
   }

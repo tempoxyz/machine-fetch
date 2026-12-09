@@ -17,7 +17,7 @@ import {
   signTransaction,
   waitForTransactionReceipt,
 } from 'viem/actions'
-import { FundingError, InvalidConfigurationError } from '../core/errors.js'
+import { FundingError, InvalidConfigurationError, UnsubmittedError } from '../core/errors.js'
 import { immutableSnapshot } from '../core/immutable.js'
 import { assertRenamed } from '../core/policy.js'
 import { readWithoutSender } from '../core/read.js'
@@ -42,13 +42,12 @@ import {
 import {
   clientFor,
   clientsOf,
-  estimateSourceGas,
-  estimatingAccount,
   feeAmount,
   feeHeadroom,
   gasBudget,
   isTempo,
   preparedCost,
+  tempoSourceGas,
 } from './evm-tx.js'
 import {
   assertCovers,
@@ -243,13 +242,9 @@ export function stargateRoute(
       const data: StargateQuoteData = { dstEid, amountLD, nativeFee, validBefore }
       // Fees are paid in the source token, which the account holds by construction.
       const asset = request.from.asset
-      const gas = await estimateSourceGas(
+      const gas = await tempoSourceGas(
         client,
-        {
-          account: estimatingAccount(client, request.from.owner),
-          calls: sendCalls(settings, request, data),
-          feeToken: asset,
-        },
+        { calls: sendCalls(settings, request, data), feeToken: asset, validBefore },
         request,
         debit,
       )
@@ -324,11 +319,14 @@ export function stargateRoute(
         nonceKey: 'expiring',
         validBefore: data.validBefore,
       } as never)) as unknown as { gas: bigint; maxFeePerGas?: bigint }
-      // Gas limit times fee cap is the most the signed transaction can charge.
+      // Gas limit times fee cap is the most the signed transaction can charge. Refused before
+      // anything is signed or saved, so the funder can release the claim.
       const cost = preparedCost(client, prepared)
-      check(cost > 0n && cost <= budget, 'Stargate gas exceeds the quoted fee')
+      if (cost <= 0n || cost > budget)
+        throw new UnsubmittedError('Stargate gas exceeds the quoted fee')
       request.signal.throwIfAborted()
-      check(data.validBefore * 1_000 > Date.now(), 'Stargate quote expired before signing')
+      if (data.validBefore * 1_000 <= Date.now())
+        throw new UnsubmittedError('Stargate quote expired before signing')
       const serialized = await signTransaction(client, prepared as never)
       request.signal.throwIfAborted()
       const hash = keccak256(serialized)

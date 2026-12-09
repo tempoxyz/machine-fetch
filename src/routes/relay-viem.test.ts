@@ -38,6 +38,7 @@ import {
   InvalidConfigurationError,
   NoRouteError,
   SourceBalanceError,
+  UnsubmittedError,
 } from '../core/errors.js'
 import { cheapestRefusal } from '../core/refusals.js'
 import { crossChainFunder } from '../funders/cross-chain.js'
@@ -701,6 +702,45 @@ describe('guarantees', () => {
         feeToken: ousd,
         calls: [{ to: request.from.asset }, { to: depository }],
       },
+    ])
+  })
+
+  test('sizes a Tempo quote without gas as the signing client prepares it', async () => {
+    const { route, request, source } = setup({
+      quote: (request) => relayQuote(request, 36_014n, { gas: [undefined, undefined] }),
+    })
+    // A node filling for an access key returns more gas than it estimates for the owner.
+    source.state.filledGas = 120_000n
+    const quote = (await route.quote(request)) as BoundedCrossChainQuote
+    // 120,000 gas at 2.2 gwei-equivalent, doubled: an estimate's 50,000 would declare 220, less
+    // than the 288 the filled transaction can charge.
+    expect(quote.fees).toMatchObject([{ amount: 528n }])
+    await expect(route.submit({ quote, request })).resolves.toEqual({ reference: requestId })
+    const fills = source.calls.filter(({ method }) => method === 'eth_fillTransaction')
+    expect(fills).toHaveLength(2)
+    expect(fills[0]?.params).toMatchObject([
+      {
+        from: relayAccount.address,
+        feeToken: ousd,
+        validBefore: `0x${(now + 25).toString(16)}`,
+        calls: [{ to: request.from.asset }, { to: depository }],
+      },
+    ])
+    expect(source.calls.map(({ method }) => method)).not.toContain('eth_estimateGas')
+    expect(Transaction.deserialize(source.sent[0] as never)).toMatchObject({ gas: 120_000n })
+  })
+
+  test('estimates a Tempo quote without gas as the owner with a client that only reads', async () => {
+    const { route, request, source } = setup({
+      sourceAccount: undefined,
+      quote: (request) => relayQuote(request, 36_014n, { gas: [undefined, undefined] }),
+    })
+    source.state.filledGas = 120_000n
+    await expect(route.quote(request)).resolves.toMatchObject({ fees: [{ amount: 220n }] })
+    const methods = source.calls.map(({ method }) => method)
+    expect(methods).not.toContain('eth_fillTransaction')
+    expect(source.calls.find(({ method }) => method === 'eth_estimateGas')?.params).toMatchObject([
+      { from: relayAccount.address },
     ])
   })
 
@@ -1381,7 +1421,8 @@ describe('submit', () => {
     const budget = quote.fees[0]?.amount as bigint
     source.state.gas = budget / 2n / 2_200_000_000n + 1n
     source.sent.length = 0
-    await expect(route.submit({ quote, request })).rejects.toThrow(
+    // Once the approval is out, the refusal is no longer one before signing.
+    await expect(route.submit({ quote, request })).rejects.toStrictEqual(
       error('Relay Protocol gas exceeds the quoted fee'),
     )
     expect(source.sent).toHaveLength(1)
@@ -1396,8 +1437,8 @@ describe('submit', () => {
     // Each transaction costs 50,000 gas at 2.2 gwei: 110,000,000,000,000 wei before its L1 fee.
     const budget = quote.fees[0]?.amount as bigint
     source.state.l1Fee = budget - 110_000_000_000_000n + 1n
-    await expect(route.submit({ quote, request })).rejects.toThrow(
-      error('Relay Protocol gas exceeds the quoted fee'),
+    await expect(route.submit({ quote, request })).rejects.toStrictEqual(
+      new UnsubmittedError('Relay Protocol gas exceeds the quoted fee'),
     )
     expect(source.sent).toHaveLength(0)
     source.state.l1Fee = budget / 2n - 110_000_000_000_000n
@@ -1423,11 +1464,13 @@ describe('submit', () => {
       'a fee in another asset',
       (q: BoundedCrossChainQuote) => ({ ...q, fees: [{ ...q.fees[0], asset: other }] }),
     ],
-  ])('refuses to sign with %s', async (_name, change) => {
+  ])('refuses to sign with %s, before saving the request ID', async (_name, change) => {
     const { route, request, quote, source } = await quoted()
+    const saveReference = vi.fn(async () => undefined)
     await expect(
-      route.submit({ quote: change(quote) as BoundedCrossChainQuote, request }),
-    ).rejects.toThrow(error('Relay Protocol gas exceeds the quoted fee'))
+      route.submit({ quote: change(quote) as BoundedCrossChainQuote, request, saveReference }),
+    ).rejects.toStrictEqual(new UnsubmittedError('Relay Protocol gas exceeds the quoted fee'))
+    expect(saveReference).not.toHaveBeenCalled()
     expect(source.sent).toHaveLength(0)
   })
 
@@ -1500,6 +1543,28 @@ describe('submit', () => {
     expect(source.sent).toHaveLength(0)
   })
 
+  test('refuses to sign the deposit after cancellation once its approval is out', async () => {
+    const request = relayRequest({
+      from: baseUsdcAccount(relayAccount.address),
+      to: tempoOusdAccount(relayAccount.address),
+    })
+    const { route, quote, source } = await quoted({ request })
+    const controller = new AbortController()
+    const cause = new Error('stop')
+    const client = source.client as unknown as {
+      request(args: { method: string }): Promise<unknown>
+    }
+    const send = client.request
+    vi.spyOn(client, 'request').mockImplementation(async (args) => {
+      if (args.method === 'eth_sendRawTransaction') controller.abort(cause)
+      return send(args)
+    })
+    await expect(
+      route.submit({ quote, request: { ...request, signal: controller.signal } }),
+    ).rejects.toBe(cause)
+    expect(source.sent).toHaveLength(1)
+  })
+
   test('sends the deposit after its approval even once the quote expires', async () => {
     const request = relayRequest({
       from: baseUsdcAccount(relayAccount.address),
@@ -1518,12 +1583,26 @@ describe('submit', () => {
     expect(source.sent).toHaveLength(2)
   })
 
-  test('refuses to sign an expired quote', async () => {
+  test('refuses to sign an expired quote, before saving the request ID', async () => {
     const { route, request, quote, source } = await quoted()
     vi.setSystemTime((now + 25) * 1_000)
-    await expect(route.submit({ quote, request })).rejects.toThrow(
-      error('Relay Protocol quote expired before signing'),
+    const saveReference = vi.fn(async () => undefined)
+    await expect(route.submit({ quote, request, saveReference })).rejects.toStrictEqual(
+      new UnsubmittedError('Relay Protocol quote expired before signing'),
     )
+    expect(saveReference).not.toHaveBeenCalled()
+    expect(source.sent).toHaveLength(0)
+  })
+
+  test('refuses to sign after cancellation while saving the request ID', async () => {
+    const { route, request, quote, source } = await quoted()
+    const controller = new AbortController()
+    const cause = new Error('stop')
+    const saveReference = vi.fn(async () => controller.abort(cause))
+    await expect(
+      route.submit({ quote, request: { ...request, signal: controller.signal }, saveReference }),
+    ).rejects.toBe(cause)
+    expect(saveReference).toHaveBeenCalledOnce()
     expect(source.sent).toHaveLength(0)
   })
 
@@ -2113,6 +2192,29 @@ describe('with CrossChainFunder', () => {
       input: { quotedAmount: 10_050n },
     })
     expect(source.sent).toHaveLength(1)
+  })
+
+  test('releases the claim of a deposit refused before signing, then fails plainly', async () => {
+    const { route, source } = setup({ quote: atParity })
+    const store = memoryStore()
+    const operations = {
+      ...store,
+      // Gas rises between the quote and the submission it claims for.
+      claim: async (operation: CrossChainOperation) => {
+        source.state.gas = 3_000_000n
+        return store.claim(operation)
+      },
+    }
+    const funding = crossChainFunder({
+      from: tempoOusdAccount(relayAccount.address),
+      to: baseUsdcAccount(relayAccount.address),
+      routes: [route],
+      operations,
+      pollIntervalMs: 1,
+    }).ensureBalance({ minimum: 10_000n, target: 10_000n, operationId: 'top-up' })
+    await expect(funding).rejects.toStrictEqual(error('Relay Protocol gas exceeds the quoted fee'))
+    expect(source.sent).toHaveLength(0)
+    await expect(store.get('top-up')).resolves.toBeUndefined()
   })
 
   test('recovers a delivery a payment already spent from its destination transaction', async () => {

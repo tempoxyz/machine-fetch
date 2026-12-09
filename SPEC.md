@@ -896,7 +896,10 @@ orchestrator first releases the claim through the store's optional `release`, th
 plain `Funder.FundingError` (cancellation keeps its reason as `cause`), and the ID can be retried
 with a fresh quote. A store without `release`, or a failed release, leaves the claim for
 reconciliation through `Funder.FundingRecoveryError`. Cancellation after submission starts raises
-`Funder.FundingRecoveryError`.
+`Funder.FundingRecoveryError`. A built-in route's `submit` (the default Relay Protocol `submit` and
+Stargate) that refuses before it signs anything or saves a reference, because the prepared gas does
+not fit the quote's gas fee or the quote expired, is released the same way and rejects with a plain
+`Funder.FundingError` that carries the route's message.
 
 `status` returns `pending`, `completed`, `refunded`, or `actionRequired`. Only `completed` followed
 by an independent destination balance check allows payment. Pending operations are polled until the
@@ -1016,7 +1019,10 @@ verified order's deadline, which must be an integer. On Tempo it also expires af
 seconds, the longest an expiring nonce allows; elsewhere those deadlines are its only bound, so a
 sequence of separate transactions is never cut off between an approval and its deposit. The gas fee is twice the source client's estimated cost of every call, priced at the
 client's estimated maximum fee per gas. Each call's gas is the quote's gas figure. Where the quote
-gives none, Tempo estimates every call together as the one transaction it sends; elsewhere the
+gives none, Tempo sizes every call together as the one transaction it sends: a source client that
+signs as the `from` owner prepares that expiring transaction as the default `submit` does, so the
+gas covers what its node fills for the signer, such as an access key, and a client that only reads
+estimates it as the owner; elsewhere the
 first call is estimated, and a later call, which depends on the approval before it, is bounded at
 500,000 gas. On Tempo the fee is in the
 chain's configured fee token, or else the source asset, in its atomic units; elsewhere it is
@@ -1029,9 +1035,10 @@ Elsewhere it sends each call in order and waits for its receipt. Before each sig
 gas limit times its maximum fee per gas must be positive and fit in what remains of the saved gas
 fee, and the request must not be cancelled. The quote must not have expired before the first
 signature; once an approval is broadcast, its deposit follows. A reverted source transaction fails
-the submission. It returns Relay's request ID as the reference. With the default `submit` or the
-default `status`, the route awaits `saveReference` with that request ID first, so nothing is signed
-until the reference is saved; a failed save submits nothing. The default `status` polls Relay by
+the submission. It returns Relay's request ID as the reference. The default `submit` awaits
+`saveReference` with that request ID once the first transaction passes these checks, and before it
+signs. With a custom `submit` and the default `status`, the route awaits it before the callback
+runs. Either way nothing is signed until the reference is saved, and a failed save submits nothing. The default `status` polls Relay by
 that request ID, so with it the route returns the request ID whatever a custom `submit` returns,
 and never polls Relay with another reference. Only a custom `submit` with a custom `status` keeps
 its own reference: the route does not save the request ID, and the funder saves the reference the
@@ -1113,8 +1120,10 @@ options as `this`), a balance below the amount plus the fee rejects with `Funder
 before gas is estimated, and a balance below that plus the declared gas fee rejects the same way
 after it. The quote's `amountIn` and `maxAmountIn` are the amount plus the messaging fee, which is
 listed as an included `provider` fee, as is the pool's fee, the amount beyond the exact output, when
-positive; the `gas` fee, outside the input, is twice the estimated gas
-of the five calls together at the client's maximum fee per gas, in the source token. With
+positive; the `gas` fee, outside the input, is twice the gas of the five calls together at the
+client's estimated maximum fee per gas, in the source token. A source client that signs as the
+`from` owner sizes that gas by preparing the transaction `submit` signs, and a client that only
+reads estimates it as the owner. With
 `spendLimit`, the signer's remaining limit must cover twice the amount plus messaging fee of
 `token`, and twice the fee of `feeWrapper` (LZD), before gas is estimated, otherwise the quote is
 refused with `Funder.FundingLimitError` (`setting: 'spendLimit'`); `undefined` means

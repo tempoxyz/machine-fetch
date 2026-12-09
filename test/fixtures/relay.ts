@@ -68,6 +68,11 @@ export type FakeChainState = {
   receiptTransfers: Map<string, readonly Transfer[]>
   /** L1 data fee, in wei, the OP-stack gas price oracle reports for any transaction. */
   l1Fee: bigint
+  /**
+   * Gas limit `eth_fillTransaction` fills, like a node filling for an access key; when unset, the
+   * method is unsupported and Viem estimates gas instead.
+   */
+  filledGas: bigint | undefined
 }
 
 /** The OP-stack gas price oracle predeploy, which an L1 data fee estimate calls. */
@@ -123,6 +128,7 @@ export function fakeChain(
     failReceipts: false,
     receiptTransfers: new Map(),
     l1Fee: 0n,
+    filledGas: undefined,
   }
   const calls: RpcCall[] = []
   const sent: Hex[] = []
@@ -137,6 +143,18 @@ export function fakeChain(
             return hex(BigInt(chain.id))
           case 'eth_estimateGas':
             return hex(state.gas)
+          case 'eth_fillTransaction':
+            if (state.filledGas === undefined) break
+            return {
+              raw: '0x',
+              tx: {
+                ...(first as Record<string, unknown>),
+                chainId: hex(BigInt(chain.id)),
+                gas: hex(state.filledGas),
+                maxFeePerGas: hex(state.baseFee + state.priorityFee),
+                maxPriorityFeePerGas: hex(state.priorityFee),
+              },
+            }
           case 'eth_gasPrice':
             return hex(state.baseFee)
           case 'eth_maxPriorityFeePerGas':
