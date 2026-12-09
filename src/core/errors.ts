@@ -215,6 +215,13 @@ export class FundingError extends BaseError {
   }
 }
 
+/**
+ * A built-in route refused a submission before it signed, saved, or broadcast anything, so the
+ * funder can release the claim. Internal: no entry point exports it, and the funder reports it as
+ * a plain FundingError.
+ */
+export class UnsubmittedError extends FundingError {}
+
 /** No trusted route could acquire the required asset; `cause` preserves quote failures. */
 export class NoRouteError extends FundingError {
   /** The error's literal name, for narrowing without `instanceof`. */

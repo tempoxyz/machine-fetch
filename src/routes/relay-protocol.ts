@@ -252,12 +252,9 @@ export function relayProtocolRoute(
     settled: new Map(),
   })
   const guarantees = options.guarantees?.bind(options) ?? viemGuarantees.bind(undefined, viem)
-  const submit = options.submit?.bind(options) ?? viemSubmit.bind(undefined, viem)
+  const submit = options.submit?.bind(options)
   // The default status polls Relay by request ID, so it must never see another reference.
   const relayStatus = options.status === undefined
-  // Only a custom submit with a custom status names its own submission; otherwise Relay's request
-  // ID is saved first.
-  const savesRequestId = options.submit === undefined || relayStatus
   const quoteOptions: RelayQuoteOptions = Object.freeze({ ...options, fetch, url })
   const sourceBalance =
     options.balance === true
@@ -319,11 +316,17 @@ export function relayProtocolRoute(
       const parsed = parseQuote(immutableSnapshot(quote.data), request)
       if (parsed.amountIn > limits.maxAmountIn)
         throw new FundingError('Relay Protocol quote exceeds its maximum input')
-      // Relay's request ID names the default submission before anything is signed, so it is saved
-      // first: a crash after broadcasting stays reconcilable, and one before it resolves as
-      // `refunded`.
-      if (savesRequestId) await saveReference?.(parsed.reference)
-      const submitted = await submit({ quote: parsed.quote, limits, request })
+      // Relay's request ID names the submission before anything is signed, so it is saved first:
+      // a crash after broadcasting stays reconcilable, and one before it resolves as `refunded`.
+      // Only a custom submit with a custom status names its own submission.
+      const save = async () => {
+        await saveReference?.(parsed.reference)
+      }
+      const input = { quote: parsed.quote, limits, request }
+      // The default submit saves it once its checks pass, so a refusal leaves the claim releasable.
+      if (!submit) return viemSubmit(viem, { ...input, save })
+      if (relayStatus) await save()
+      const submitted = await submit(input)
       return relayStatus ? { reference: parsed.reference } : submitted
     },
     status: options.status?.bind(options) ?? viemStatus.bind(undefined, viem),

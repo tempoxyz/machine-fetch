@@ -1,6 +1,11 @@
 import { describe, expect, test, vi } from 'vitest'
 import { storedOperation } from '../../test/fixtures/store.js'
-import { FundingError, FundingRecoveryError, OperationStoreError } from '../core/errors.js'
+import {
+  FundingError,
+  FundingRecoveryError,
+  OperationStoreError,
+  UnsubmittedError,
+} from '../core/errors.js'
 import type {
   CrossChainOperation,
   CrossChainRequest,
@@ -326,6 +331,67 @@ describe('settleOperation', () => {
       expect(route.submit).not.toHaveBeenCalled()
     },
   )
+
+  describe('a submission a route refused before signing', () => {
+    const refusal = new UnsubmittedError('Route gas exceeds the quoted fee')
+
+    test('is released, then fails plainly', async () => {
+      const { route, store, settle } = harness()
+      route.submit.mockRejectedValue(refusal)
+      await rejectsExactly(
+        settle({ submit: true }),
+        new FundingError('Route gas exceeds the quoted fee'),
+      )
+      expect(store.release).toHaveBeenCalledWith(id)
+      expect(store.setReference).not.toHaveBeenCalled()
+      expect(route.status).not.toHaveBeenCalled()
+    })
+
+    test('stays claimed when the store cannot release it', async () => {
+      const {
+        route,
+        store: { release: _release, ...store },
+        settle,
+      } = harness()
+      route.submit.mockRejectedValue(refusal)
+      await rejectsExactly(
+        settle({ store, submit: true }),
+        new FundingRecoveryError(id, { cause: refusal }),
+      )
+    })
+
+    test('stays claimed when release fails', async () => {
+      const { route, store, settle } = harness()
+      const cause = new Error('storage down')
+      route.submit.mockRejectedValue(refusal)
+      store.release.mockRejectedValue(cause)
+      await rejectsExactly(settle({ submit: true }), new FundingRecoveryError(id, { cause }))
+    })
+
+    test('stays claimed once a reference was saved', async () => {
+      const { route, store, settle } = harness()
+      route.submit.mockImplementation(async (input) => {
+        const { saveReference } = input as Readonly<{
+          saveReference?: ((reference: string) => Promise<void>) | undefined
+        }>
+        await saveReference?.('signed')
+        throw refusal
+      })
+      await rejectsExactly(
+        settle({ submit: true }),
+        new FundingRecoveryError(id, { cause: refusal, reference: 'signed' }),
+      )
+      expect(store.release).not.toHaveBeenCalled()
+    })
+
+    test('stays claimed for any other submission failure', async () => {
+      const { route, store, settle } = harness()
+      const cause = new FundingError('Route gas exceeds the quoted fee')
+      route.submit.mockRejectedValue(cause)
+      await rejectsExactly(settle({ submit: true }), new FundingRecoveryError(id, { cause }))
+      expect(store.release).not.toHaveBeenCalled()
+    })
+  })
 
   test('polls an expired claim without releasing it when only reconciling', async () => {
     const { store, settle } = harness()

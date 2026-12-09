@@ -22,6 +22,7 @@ import {
   InvalidConfigurationError,
   NoRouteError,
   SourceBalanceError,
+  UnsubmittedError,
 } from '../core/errors.js'
 import { cheapestRefusal } from '../core/refusals.js'
 import { crossChainFunder } from '../funders/cross-chain.js'
@@ -459,6 +460,48 @@ describe('quote', () => {
     expect(tx.feeToken.toLowerCase()).toBe(token.toLowerCase())
   })
 
+  test('sizes gas as the signing client prepares the send, which may fill more than an estimate', async () => {
+    const f = setup()
+    // A node filling for an access key returns more gas than it estimates for the owner.
+    f.source.state.filledGas = 120_000n
+    const { quote, result } = await sent(f)
+    // 120,000 gas at a 2.2 gwei-equivalent fee cap, doubled, in six-decimal units; the 50,000 an
+    // estimate gives would declare 220, less than the 288 the filled send can charge.
+    expect(quote.fees[1]).toMatchObject({ kind: 'gas', amount: 528n })
+    expect(result).toStrictEqual({ reference: expect.any(String) })
+    // The quote fills the same request the submission signs, but for the random expiring nonce
+    // and the `validAfter` that older viem releases set at each prepare.
+    const fills = f.source.calls
+      .filter(({ method }) => method === 'eth_fillTransaction')
+      .map(({ params }) => {
+        const [{ nonce: _nonce, validAfter: _validAfter, ...filled }] = params as [
+          Record<string, unknown>,
+        ]
+        return filled
+      })
+    expect(fills).toHaveLength(2)
+    expect(fills[0]).toStrictEqual(fills[1])
+    expect(fills[0]).toMatchObject({
+      from: owner,
+      feeToken: token,
+      validBefore: `0x${(now + 25).toString(16)}`,
+      calls: { length: 5 },
+    })
+    expect(f.log).not.toContain('eth_estimateGas')
+    const signed = Transaction.deserialize(f.raw[0] as never) as Record<string, unknown>
+    expect(signed).toMatchObject({ gas: 120_000n, validBefore: now + 25 })
+  })
+
+  test('estimates gas as the owner with a client that only reads', async () => {
+    const f = setup({ sourceAccount: undefined })
+    f.source.state.filledGas = 120_000n
+    const quote = await f.route.quote(request())
+    expect(quote.fees[1]).toMatchObject({ kind: 'gas', amount: 220n })
+    expect(f.log).not.toContain('eth_fillTransaction')
+    const estimate = f.source.calls.find(({ method }) => method === 'eth_estimateGas')
+    expect(estimate?.params).toMatchObject([{ from: owner }])
+  })
+
   test.each<[string, (amountLD: bigint) => bigint, readonly bigint[], bigint]>([
     ['no fee', (amountLD) => amountLD, [10_000n], 10_000n],
     // 9_900 scales to 10_102, which steps down twice, the most it may.
@@ -843,7 +886,7 @@ describe('submit', () => {
     } as BoundedCrossChainQuote
     await expect(
       f.route.submit({ quote: under, request: request(), saveReference: async () => undefined }),
-    ).rejects.toStrictEqual(error('Stargate gas exceeds the quoted fee'))
+    ).rejects.toStrictEqual(new UnsubmittedError('Stargate gas exceeds the quoted fee'))
   })
 
   test('sums every gas fee in the source token on the source network into the budget', async () => {
@@ -871,7 +914,7 @@ describe('submit', () => {
         request: request(),
         saveReference: async () => undefined,
       }),
-    ).rejects.toStrictEqual(error('Stargate gas exceeds the quoted fee'))
+    ).rejects.toStrictEqual(new UnsubmittedError('Stargate gas exceeds the quoted fee'))
   })
 
   test('refuses to sign when gas exceeds the quoted fee', async () => {
@@ -881,7 +924,7 @@ describe('submit', () => {
     const save = vi.fn(async () => undefined)
     await expect(
       f.route.submit({ quote, request: request(), saveReference: save }),
-    ).rejects.toStrictEqual(error('Stargate gas exceeds the quoted fee'))
+    ).rejects.toStrictEqual(new UnsubmittedError('Stargate gas exceeds the quoted fee'))
     expect(save).not.toHaveBeenCalled()
     expect(f.raw).toEqual([])
   })
@@ -894,7 +937,7 @@ describe('submit', () => {
     f.source.state.legacy = true
     await expect(
       f.route.submit({ quote, request: request(), saveReference: async () => undefined }),
-    ).rejects.toStrictEqual(error('Stargate gas exceeds the quoted fee'))
+    ).rejects.toStrictEqual(new UnsubmittedError('Stargate gas exceeds the quoted fee'))
     expect(f.source.calls.some(({ method }) => method === 'eth_sendRawTransaction')).toBe(false)
   })
 
@@ -905,7 +948,7 @@ describe('submit', () => {
     const save = vi.fn(async () => undefined)
     await expect(
       f.route.submit({ quote, request: request(), saveReference: save }),
-    ).rejects.toStrictEqual(error('Stargate quote expired before signing'))
+    ).rejects.toStrictEqual(new UnsubmittedError('Stargate quote expired before signing'))
     expect(save).not.toHaveBeenCalled()
   })
 
@@ -1322,5 +1365,46 @@ describe('through CrossChainFunder', () => {
     expect(order[0]).toBe('saved')
     expect(f.log.indexOf('eth_sendRawTransaction')).toBeGreaterThan(-1)
     await expect(operations.get('operation')).resolves.toMatchObject({ reference: hash })
+  })
+
+  test('releases the claim of a send refused before signing, then fails plainly', async () => {
+    const f = setup()
+    const store = memoryStore()
+    const operations = {
+      ...store,
+      // Gas rises between the quote and the submission it claims for.
+      claim: async (operation: CrossChainOperation) => {
+        f.source.state.gas = 100_001n
+        return store.claim(operation)
+      },
+    }
+    const funder = crossChainFunder({
+      from: request().from,
+      to: request().to,
+      routes: [f.route],
+      operations,
+      pollIntervalMs: 1,
+      balance: () => 0n,
+    })
+    const failure = await rejection(
+      funder.prepare(
+        {
+          protocol: 'x402',
+          method: 'exact',
+          intent: 'charge',
+          network: request().to.network,
+          asset: request().to.asset,
+          amount: 10_000n,
+        },
+        {
+          operationId: 'operation',
+          signal,
+          policy: { sameCurrencyOnly: true, maxSlippageBps: 50, deadlineMs: 30_000 },
+        },
+      ),
+    )
+    expect(failure).toStrictEqual(error('Stargate gas exceeds the quoted fee'))
+    expect(f.raw).toEqual([])
+    await expect(store.get('operation')).resolves.toBeUndefined()
   })
 })
