@@ -25,4 +25,3 @@ minimumReleaseAgeExclude:
   - "mppx@0.22.0"
   - ox@0.14.45
   - qs@6.16.0
-  - viem@2.57.1
