@@ -8,6 +8,10 @@ updates:
     cooldown:
       default-days: 7
     open-pull-requests-limit: 10
+    # Match engines.node until the minimum supported runtime moves.
+    ignore:
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       # Formatting rules may require source changes. Keep the formatter
       # out of the batch so it cannot block unrelated development updates.
