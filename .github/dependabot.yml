@@ -13,6 +13,9 @@ updates:
       # out of the batch so it cannot block unrelated development updates.
       biome:
         patterns: ['@biomejs/biome']
+      # Font updates require regenerating the embedded SVG subsets.
+      diagram-fonts:
+        patterns: ["@fontsource/*", "subset-font", "opentype.js"]
       npm-production:
         dependency-type: production
       npm-development:

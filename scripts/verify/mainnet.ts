@@ -546,7 +546,7 @@ export async function verify() {
             fromBlock: from.toString(),
             toBlock: to.toString(),
           })
-          const matches = await client.getContractEvents({
+          const matches: readonly { transactionHash: Hex }[] = await client.getContractEvents({
             address: baseUsdc,
             abi: authorizationEvents,
             eventName: 'AuthorizationUsed',
