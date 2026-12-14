@@ -9,6 +9,11 @@ updates:
       default-days: 7
     open-pull-requests-limit: 10
     groups:
+      # Formatting rules may require source changes. Keep the formatter
+      # out of the batch so it cannot block unrelated development updates.
+      biome:
+        patterns: ['@biomejs/biome']
+        update-types: [minor, patch]
       npm-production:
         dependency-type: production
       npm-development:
