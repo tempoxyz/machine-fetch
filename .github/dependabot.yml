@@ -13,7 +13,6 @@ updates:
       # out of the batch so it cannot block unrelated development updates.
       biome:
         patterns: ['@biomejs/biome']
-        update-types: [minor, patch]
       npm-production:
         dependency-type: production
       npm-development:
