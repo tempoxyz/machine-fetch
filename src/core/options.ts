@@ -5,6 +5,7 @@ import { InvalidConfigurationError } from './errors.js'
  * Every option of `MachineFetch.create` besides `client`. The `satisfies` check keeps the list
  * complete as options are added, so an adapter rejects each one.
  */
+// Stryker disable BooleanLiteral: only the keys are read; each value is `true` for the type check alone
 const machineFetchKeys = Object.keys({
   allowRepay: true,
   authorize: true,
@@ -22,6 +23,7 @@ const machineFetchKeys = Object.keys({
   sameCurrencyOnly: true,
   tokens: true,
 } satisfies Record<keyof MachineFetchOptions<unknown>, true>)
+// Stryker restore BooleanLiteral
 
 /** Adapter-only options, each with the constructor that takes it. */
 const adapterKeys: Readonly<Record<string, string>> = {

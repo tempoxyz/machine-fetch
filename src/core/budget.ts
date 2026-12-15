@@ -57,6 +57,7 @@ export function createBudget<const total extends BudgetTotal>(
   let spent = 0n
   let reserved = 0n
   const rescale = (decimals: number) => {
+    // Stryker disable next-line EqualityOperator: at decimals === scale the factor is 1, so rescaling changes nothing
     if (decimals <= scale) return
     const factor = 10n ** BigInt(decimals - scale)
     limit *= factor

@@ -160,6 +160,10 @@ test.each<{ name: string; value: unknown; message?: string }>([
     value: Array.from({ length: 33 }).reduce<unknown>((inner) => ({ inner }), {}),
   },
   {
+    name: 'deep array nesting',
+    value: { inner: Array.from({ length: 32 }).reduce<unknown>((inner) => [inner], {}) },
+  },
+  {
     name: 'oversized JSON',
     value: { text: 'é'.repeat(maxMetadataBytes / 2) },
     message: 'Operation metadata exceeds 4096 bytes',
@@ -177,6 +181,10 @@ test.each<{ name: string; value: unknown }>([
   {
     name: 'the deepest nesting',
     value: Array.from({ length: 32 }).reduce<unknown>((inner) => ({ inner }), {}),
+  },
+  {
+    name: 'the deepest array nesting',
+    value: { inner: Array.from({ length: 31 }).reduce<unknown>((inner) => [inner], {}) },
   },
   { name: 'metadata as given', value: metadata },
 ])('accepts $name as operation metadata', ({ value }) => {
@@ -210,6 +218,42 @@ test('browser prune leaves unreadable records for list to report', async () => {
   expect(await store.prune?.({ completedBefore: new Date(10_000) })).toEqual([])
   expect(options.values.get(key)).toBe('{}')
 })
+
+test('browser prune of an empty store takes no locks', async () => {
+  const options = browserStorage()
+  const request = vi.spyOn(options.locks, 'request')
+  expect(await localStorageStore(options).prune?.({ completedBefore: new Date(10_000) })).toEqual(
+    [],
+  )
+  expect(request).not.toHaveBeenCalled()
+})
+
+test.each<{ name: string; changes: Readonly<Record<string, unknown>> }>([
+  { name: 'without a quote', changes: { quote: undefined } },
+  {
+    name: 'with a fractional deadline',
+    changes: { request: { ...operation.request, deadlineAt: 1.5 } },
+  },
+])('encodes an operation $name as given, for validation to reject', ({ changes }) => {
+  const invalid = { ...operation, ...changes } as CrossChainOperation
+  const record = JSON.parse(encode(invalid))
+  expect(record).toMatchObject({ version: 1, operation: { id: operation.id } })
+  expect(record).not.toHaveProperty('milliseconds')
+  expect(() => deserialize(encode(invalid), operation.id)).toThrow(
+    new OperationStoreError('Invalid operation record'),
+  )
+})
+
+test.each([null, undefined])(
+  'encodes a %s operation as given, for validation to reject',
+  (value) => {
+    const invalid = value as unknown as CrossChainOperation
+    expect(encode(invalid)).toBe(JSON.stringify({ version: 1, operation: value }))
+    expect(() => deserialize(encode(invalid), operation.id)).toThrow(
+      new OperationStoreError('Invalid operation record'),
+    )
+  },
+)
 
 test('file prune removes every generation of a pruned ID and leaves corrupt records', async () => {
   const path = directory()

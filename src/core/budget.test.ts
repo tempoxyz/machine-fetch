@@ -150,6 +150,58 @@ describe('createBudget', () => {
     )
   })
 
+  test('counts reservations against the remaining total', async () => {
+    const budget = createBudget({ total: { value: '1', currency: 'USD' } })
+    const held = budget(await plan(600_000n, usd), context)
+    const over = await plan(500_000n, usd)
+    expect(() => budget(over, context)).toThrowError(
+      new LimitExceededError('Payment exceeds the remaining budget', {
+        hint: 'Raise the budget total, or skip the request.',
+      }),
+    )
+    held.release?.()
+    budget(over, context).commit?.()
+    expect(budget.spent()).toEqual({ value: '0.5', currency: 'USD' })
+  })
+
+  test('accepts a payment equal to the remaining total', async () => {
+    const budget = createBudget({ total: { value: '1', currency: 'USD' } })
+    budget(await plan(400_000n, usd), context).commit?.()
+    budget(await plan(600_000n, usd), context).commit?.()
+    expect(budget.remaining()).toEqual({ value: '0', currency: 'USD' })
+  })
+
+  test('keeps reservations when a payment raises the scale', async () => {
+    const budget = createBudget({ total: { value: '3', currency: 'USD' } })
+    const held = budget(await plan(1n, { currency: 'USD', decimals: 0 }), context)
+    budget(await plan(25n, { currency: 'USD', decimals: 2 }), context)
+    expect(budget.reserved()).toEqual({ value: '1.25', currency: 'USD' })
+    held.release?.()
+    expect(budget.reserved()).toEqual({ value: '0.25', currency: 'USD' })
+    expect(budget.remaining()).toEqual({ value: '2.75', currency: 'USD' })
+  })
+
+  test.each([
+    { total: '1.25', spend: 125n, decimals: 2, remaining: '0' },
+    { total: '1.05', spend: 1n, decimals: 2, remaining: '1.04' },
+    { total: '10.5', spend: 5n, decimals: 1, remaining: '10' },
+  ])('keeps the decimals of a $total total', async ({ total, spend, decimals, remaining }) => {
+    const budget = createBudget({ total: { value: total, currency: 'USD' } })
+    expect(budget.total).toEqual({ value: total, currency: 'USD' })
+    budget(await plan(spend, { currency: 'USD', decimals }), context).commit?.()
+    expect(budget.remaining()).toEqual({ value: remaining, currency: 'USD' })
+  })
+
+  test.each([
+    { total: { value: '1', currency: ' ' }, message: 'total currency must be a non-empty string' },
+    {
+      total: { value: '-1', currency: 'USD' },
+      message: 'total value must be a non-negative decimal string',
+    },
+  ])('names the total in the error for $total.value $total.currency', ({ total, message }) => {
+    expect(() => createBudget({ total })).toThrowError(new InvalidConfigurationError(message))
+  })
+
   test.each([
     { name: 'an empty currency', total: { value: '1', currency: ' ' } },
     { name: 'a negative amount', total: { value: '-1', currency: 'USD' } },

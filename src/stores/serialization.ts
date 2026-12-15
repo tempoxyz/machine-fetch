@@ -95,7 +95,7 @@ function isMetadata(value: unknown): boolean {
   try {
     checkMetadata(value)
     return true
-  } catch {
+  } /* Stryker disable next-line BlockStatement: an empty catch returns undefined, which every caller reads as false */ catch {
     return false
   }
 }
@@ -213,6 +213,7 @@ export function pruneCutoff(options: Readonly<{ completedBefore: Date }>): numbe
 
 /** Whether prune deletes an operation: only settled ones completed before the cutoff. */
 export function isPrunable(operation: CrossChainOperation, cutoff: number): boolean {
+  // Stryker disable next-line ConditionalExpression: undefined < cutoff is false too; the check only narrows the type
   return operation.completedAt !== undefined && operation.completedAt < cutoff
 }
 

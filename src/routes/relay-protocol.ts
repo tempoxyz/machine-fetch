@@ -522,6 +522,7 @@ function isList(shape: Shape | readonly [Shape]): shape is readonly [Shape] {
 /** Source transactions the quote's steps ask for: one per item carrying transaction data. */
 function transactionCount(quote: RelayApiQuote): number {
   return quote.steps.reduce(
+    // Stryker disable next-line ArrayDeclaration: a placeholder item in the fallback has no data, so the filter drops it
     (count, step) => count + (step.items ?? []).filter((item) => item.data !== undefined).length,
     0,
   )

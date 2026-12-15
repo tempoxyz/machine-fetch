@@ -44,7 +44,7 @@ export function localStorageStore(
   const readable = (id: string) => {
     try {
       return get(id)
-    } catch {
+    } /* Stryker disable next-line BlockStatement: an empty catch returns undefined too */ catch {
       return undefined
     }
   }

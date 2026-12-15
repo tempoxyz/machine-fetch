@@ -371,9 +371,10 @@ async function statusOf(
   signal: AbortSignal,
 ): Promise<CrossChainStatus | undefined> {
   try {
+    // Stryker disable next-line OptionalChaining: a missing route throws here, and the catch below reports undefined either way
     const status: unknown = await route?.status(operation, { signal })
     return isRecord(status) ? immutableSnapshot(status as CrossChainStatus) : undefined
-  } catch {
+  } /* Stryker disable next-line BlockStatement: an empty catch falls through to the same implicit undefined */ catch {
     return undefined
   }
 }
@@ -384,6 +385,7 @@ async function statusOf(
  * record it loses nothing: the operation stays listed for `recover`, which confirms it again.
  */
 async function markComplete(settings: Settings, operationId: string): Promise<void> {
+  // Stryker disable next-line ConditionalExpression: calling a missing complete throws, which the catch below ignores
   if (!settings.store.complete) return
   try {
     await settings.store.complete(operationId)
@@ -642,7 +644,8 @@ async function rankedQuotes(
   const ranked = results
     .filter(({ quote, request }) => validQuote(quote, request))
     .map((candidate) => ({ candidate, ...rank(candidate) }))
-    .sort((a, b) => a.group - b.group || (a.cost < b.cost ? -1 : a.cost > b.cost ? 1 : 0))
+    // Number() of a nonzero bigint difference keeps its sign, which is all the sort reads.
+    .sort((a, b) => a.group - b.group || Number(a.cost - b.cost))
     .map(({ candidate }) => candidate)
   return { ranked, failures }
 }
@@ -713,6 +716,7 @@ async function beforeDeadline<result>(
     },
   })
   if (cancel.aborted) forward()
+  // Stryker disable next-line ObjectLiteral,BooleanLiteral: a signal aborts at most once, and the listener is removed when the work settles
   cancel.addEventListener('abort', forward, { once: true })
   try {
     return await withTimeout((signal) => run(signal, deferral), {
@@ -789,6 +793,7 @@ function settingsOf(options: CrossChainFunderOptions): Settings {
   const sources = (Array.isArray(from) ? from : [from]).map(accountSnapshot)
   if (sources.length === 0)
     throw new InvalidConfigurationError('At least one cross-chain source account is required')
+  // Stryker disable next-line MethodExpression: any consistent case fold yields equal keys for equal owners
   const keys = sources.map((source) => `${assetKey(source)}:${source.owner.toLowerCase()}`)
   if (new Set(keys).size !== keys.length)
     throw new InvalidConfigurationError('Cross-chain source accounts must be distinct')
@@ -884,6 +889,7 @@ function validGuarantees(
       limits === undefined &&
       (fees === undefined || validFees(fees)) &&
       (maxAmountIn === undefined ||
+        // Stryker disable next-line ArrayDeclaration: a non-fee entry has no provider kind, so withinParity filters it out
         (typeof maxAmountIn === 'bigint' && withinParity(maxAmountIn, fees ?? [], request)))
     )
   if (
@@ -915,6 +921,7 @@ function withinParity(
   if (from.currency.toUpperCase() !== to.currency.toUpperCase()) return true
   const output = addSlippage(request.amountOut, request.maxSlippageBps)
   const scale = 10n ** BigInt(Math.abs(from.decimals - to.decimals))
+  // Stryker disable next-line EqualityOperator: at equal decimals the scale is 1, so both branches return the output
   const parity = from.decimals >= to.decimals ? output * scale : (output + scale - 1n) / scale
   const source = assetKey(from)
   const declared = fees

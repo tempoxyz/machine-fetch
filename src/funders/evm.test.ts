@@ -219,6 +219,122 @@ test('releases the account lock when a payment is cancelled before route executi
   expect(execute).toHaveBeenCalledOnce()
 })
 
+test('releases the account lock when a payment is cancelled while reading a balance', async () => {
+  const controller = new AbortController()
+  const reason = new Error('cancelled')
+  let held = 0n
+  let reading = () => {}
+  const read = new Promise<void>((resolve) => {
+    reading = resolve
+  })
+  const balance = vi
+    .fn<NonNullable<EvmFunderOptions['balance']>>()
+    .mockImplementationOnce(() => {
+      reading()
+      return new Promise<bigint>(() => undefined)
+    })
+    .mockImplementation(({ token }) => (token.address === targetAddress ? held : 1000n))
+  const funder = evmFunder({
+    outputs: [target],
+    inputs: [usdc],
+    client: () => client,
+    balance,
+    routes: [
+      route({
+        execute: () => {
+          held = 100n
+          return undefined
+        },
+      }),
+    ],
+  })
+  const first = funder.prepare(requirement, { ...context, signal: controller.signal })
+  await read
+  const queued = funder.prepare(requirement, context)
+  controller.abort(reason)
+
+  await expect(first).rejects.toBe(reason)
+  // The first payment's balance read never settles; only the released lock lets this one run.
+  await expect(queued).resolves.toMatchObject({ funding: { status: 'acquired' } })
+})
+
+test('reads no balance for a payment cancelled while queued behind the account lock', async () => {
+  const controller = new AbortController()
+  const reason = new Error('cancelled')
+  let held = 0n
+  let settle = () => {}
+  const execute = vi.fn(
+    () =>
+      new Promise<undefined>((resolve) => {
+        settle = () => {
+          held = 100n
+          resolve(undefined)
+        }
+      }),
+  )
+  const balance = vi.fn(({ token }: Readonly<{ token: EvmToken }>) =>
+    token.address === targetAddress ? held : 1000n,
+  )
+  const funder = evmFunder({
+    outputs: [target],
+    inputs: [usdc],
+    client: () => client,
+    balance,
+    routes: [route({ execute })],
+  })
+  const first = funder.prepare(requirement, context)
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce())
+  const queued = funder.prepare(requirement, { ...context, signal: controller.signal })
+  // Let the queued payment reach the account lock before cancelling it.
+  await new Promise((resolve) => setImmediate(resolve))
+  controller.abort(reason)
+  await expect(queued).rejects.toBe(reason)
+  const reads = balance.mock.calls.length
+
+  settle()
+  await expect(first).resolves.toMatchObject({ funding: { status: 'acquired' } })
+  await new Promise((resolve) => setImmediate(resolve))
+  // Only the first payment's verification read: the cancelled one stops once it gets the lock.
+  expect(balance).toHaveBeenCalledTimes(reads + 1)
+})
+
+test('does not execute a route for a payment cancelled after its quotes settle', async () => {
+  const controller = new AbortController()
+  const reason = new Error('cancelled')
+  const execute = vi.fn()
+  let quoted = false
+  const now = Date.now.bind(Date)
+  // The deadline check after quote selection is the last step before execution.
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => {
+    if (quoted) controller.abort(reason)
+    return now()
+  })
+  try {
+    const funder = evmFunder({
+      outputs: [target],
+      inputs: [usdc],
+      client: () => client,
+      balance: ({ token }) => (token.address === targetAddress ? 0n : 1000n),
+      routes: [
+        route({
+          quote: () => {
+            quoted = true
+            return { amountIn: 50n }
+          },
+          execute,
+        }),
+      ],
+    })
+    await expect(
+      funder.prepare(requirement, { ...context, signal: controller.signal }),
+    ).rejects.toBe(reason)
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(execute).not.toHaveBeenCalled()
+  } finally {
+    clock.mockRestore()
+  }
+})
+
 test('cancels EVM quotes before submission', async () => {
   const controller = new AbortController()
   const reason = new Error('cancelled')
@@ -1287,6 +1403,53 @@ describe('evmFunder', () => {
         'latest',
       ],
     })
+  })
+
+  test('applies no same-currency price bound between tokens without a currency', async () => {
+    let funded = false
+    const source = evmFunder({
+      outputs: [defineToken({ addresses: { 8453: targetAddress }, decimals: 6, symbol: 'T' })],
+      inputs: [tokenWithoutCurrency],
+      routes: [
+        route({
+          quote: () => ({ amountIn: 150n }),
+          execute: () => {
+            funded = true
+            return undefined
+          },
+        }),
+      ],
+      client: () => client,
+      balance: ({ token }) => (token.address === targetAddress ? (funded ? 100n : 0n) : 1_000n),
+    })
+
+    await expect(source.prepare(requirement, crossCurrencyContext)).resolves.toMatchObject({
+      funding: {
+        input: { asset: tokenWithoutCurrencyAddress, quotedAmount: 150n },
+        status: 'acquired',
+      },
+    })
+  })
+
+  test('rejects a route quote that expires at the moment it is checked', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+      const execute = vi.fn()
+      const source = evmFunder({
+        outputs: [target],
+        inputs: [usdc],
+        routes: [route({ quote: () => ({ amountIn: 50n, expiresAt: Date.now() }), execute })],
+        client: () => client,
+        balance: ({ token }) => (token.address === targetAddress ? 0n : 60n),
+      })
+      await expect(source.prepare(requirement, context)).rejects.toStrictEqual(
+        new NoRouteError('No trusted route can acquire the required payment asset'),
+      )
+      expect(execute).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   test('allows cross-currency acquisition when configured', async () => {

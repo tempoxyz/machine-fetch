@@ -73,6 +73,9 @@ describe('estimateSourceGas', () => {
       required,
     })
     expect((refusal as Error).cause).toBeInstanceOf(Error)
+    expect((refusal as Error).message).toContain(
+      `The funding account holds ${held} atomic units of ${request.from.asset}, less than the 36014 the transactions spend`,
+    )
   })
 
   test.each<{ name: string; message: string; required: bigint }>([
@@ -83,8 +86,9 @@ describe('estimateSourceGas', () => {
     },
     { name: 'without one', message: 'InsufficientFundsError', required: 4n },
   ])('reports a native gas shortfall $name', async ({ message, required }) => {
-    const { client } = failing(base, new Error(message), { native: 3n })
+    const { client, reads } = failing(base, new Error(message), { native: 3n })
     const refusal = await estimateSourceGas(client, call, request, 1n).catch((e) => e)
+    expect(reads).toEqual([['eth_getBalance', [request.from.owner, 'latest']]])
     expect(refusal).toStrictEqual(
       new SourceBalanceError(
         { network: request.from.network, asset: zeroAddress, required, held: 3n },
@@ -113,6 +117,55 @@ describe('estimateSourceGas', () => {
     const { client } = failing(base, failure, balances)
     const rejection = await estimateSourceGas(client, call, request, 1n).catch((e) => e)
     expect(rejection).not.toBeInstanceOf(SourceBalanceError)
+    expect(rejection).toMatchObject({ name: 'EstimateGasExecutionError' })
+  })
+
+  /** Names and messages of an error and its causes, as the shortfall patterns read them. */
+  const chainText = (error: unknown): string => {
+    const parts: string[] = []
+    for (let current = error; current instanceof Error; current = current.cause)
+      parts.push(current.name, current.message)
+    return parts.join('\n')
+  }
+  /** A failure whose shortfall is reported `depth` causes below a padded one. */
+  const nested = (depth: number, padding = 0): Error => {
+    let failure = new Error('insufficient funds')
+    for (let level = 1; level < depth; level++) failure = new Error('cause', { cause: failure })
+    return new Error('estimation failed', {
+      cause: new Error('x'.repeat(padding), { cause: failure }),
+    })
+  }
+
+  // Viem wraps the transport's failure twice, so with the padding cause it sits three causes deep.
+  test.each([
+    ['within the matched causes', 4, true],
+    ['below the matched causes', 5, false],
+  ])('matches a shortfall %s', async (_name, depth, refused) => {
+    const { client } = failing(base, nested(depth), { native: 3n })
+    const rejection = await estimateSourceGas(client, call, request, 1n).catch((e) => e)
+    expect(rejection instanceof SourceBalanceError).toBe(refused)
+  })
+
+  test.each([
+    ['ending at the bound', 0, true],
+    ['ending past the bound', 1, false],
+  ])('matches a shortfall %s of the matched text', async (_name, extra, refused) => {
+    const keyword = 'insufficient funds'
+    const probe = failing(base, nested(1), { native: 3n })
+    const viemError = (await estimateSourceGas(probe.client, call, request, 1n).catch((e) => e))
+      .cause
+    const end = chainText(viemError).indexOf(keyword) + keyword.length
+    const { client } = failing(base, nested(1, 16_384 - end + extra), { native: 3n })
+    const rejection = await estimateSourceGas(client, call, request, 1n).catch((e) => e)
+    expect(rejection instanceof SourceBalanceError).toBe(refused)
+  })
+
+  test('reads the wanted amount only where it starts a line of the matched text', async () => {
+    const failure = new Error('insufficient funds', { cause: new Error('want 900') })
+    const { client } = failing(base, failure, { native: 3n })
+    await expect(estimateSourceGas(client, call, request, 1n)).rejects.toMatchObject({
+      required: 900n,
+    })
   })
 })
 

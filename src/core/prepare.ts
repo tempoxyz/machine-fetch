@@ -137,7 +137,8 @@ function sameCurrency(left: string, right: string): boolean {
 
 /** Whether a plan was issued by `Payment.plan` or the payment pipeline, unmodified. */
 export function isPlan(plan: unknown): plan is PaymentPlan<unknown> {
-  return typeof plan === 'object' && plan !== null && plans.has(plan)
+  // WeakSet.has returns false for any non-object, so no type guard is needed before it.
+  return plans.has(plan as object)
 }
 
 /** A funder's resolution; a bare requirement vouches for no field. */
@@ -192,6 +193,7 @@ function sameOptional<value>(
   resolved: value | undefined,
   same: (left: value, right: value) => boolean,
 ): boolean {
+  // Stryker disable next-line ConditionalExpression: callers never pass a set value against an unset one (assertSamePayment rejects that first; token metadata is always set)
   return selected === undefined || resolved === undefined || same(selected, resolved)
 }
 
@@ -310,11 +312,8 @@ function rankQuotes(quotes: readonly PaymentQuote[]): PaymentQuote[] {
     group: group(quote),
     amount: quote.maxDebit[0]?.amount ?? 0n,
   }))
-  ranked.sort(
-    (left, right) =>
-      left.group - right.group ||
-      Number(left.amount > right.amount) - Number(left.amount < right.amount),
-  )
+  // Number() of a nonzero bigint difference keeps its sign, which is all the sort reads.
+  ranked.sort((left, right) => left.group - right.group || Number(left.amount - right.amount))
   return ranked.map(({ quote }) => quote)
 }
 
@@ -541,6 +540,7 @@ function authorizationOf(value: unknown): PaymentAuthorization | undefined {
 /** Runs one settlement hook; its errors cannot change the payment's outcome. */
 function settle(authorization: PaymentAuthorization | undefined, kind: 'commit' | 'release'): void {
   try {
+    // Stryker disable next-line OptionalChaining: the catch below swallows the TypeError a missing authorization or hook would throw
     authorization?.[kind]?.()
   } catch {
     // Settlement is bookkeeping beside a payment that already succeeded or failed.

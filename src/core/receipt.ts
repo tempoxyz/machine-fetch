@@ -29,10 +29,14 @@ function receipt(
   const known = typeof reference === 'string' && reference !== '' ? reference : undefined
   return Object.freeze({
     protocol,
-    ...(known === undefined ? {} : { reference: known }),
-    ...(known !== undefined && transactionHashPattern.test(known)
-      ? { transactionHash: known as `0x${string}` }
-      : {}),
+    ...(known === undefined
+      ? {}
+      : {
+          reference: known,
+          ...(transactionHashPattern.test(known)
+            ? { transactionHash: known as `0x${string}` }
+            : {}),
+        }),
     raw: Object.freeze(raw),
   })
 }
@@ -41,13 +45,15 @@ function receipt(
 function decodeHeader(value: string | null): Readonly<Record<string, unknown>> | undefined {
   if (value === null || value.length > maxReceiptHeaderLength) return undefined
   try {
-    const binary = atob(value.trim().replaceAll('-', '+').replaceAll('_', '/'))
+    // atob ignores ASCII whitespace, so surrounding whitespace needs no trimming.
+    const binary = atob(value.replaceAll('-', '+').replaceAll('_', '/'))
     const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0))
     const decoded: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
-    return isRecord(decoded) ? decoded : undefined
+    if (isRecord(decoded)) return decoded
   } catch {
-    return undefined
+    // Malformed base64, UTF-8, or JSON carries no receipt.
   }
+  return undefined
 }
 
 /** Receipt for a payment asset that was already held. */

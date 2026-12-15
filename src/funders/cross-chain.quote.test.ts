@@ -311,12 +311,57 @@ describe('quote', () => {
     ).resolves.toMatchObject([{ route: 'relay', maxDebit: [{ amount: 101n }, { amount: 3n }] }])
   })
 
-  test.each<[string, Partial<QuoteContext>, PaymentRequirement]>([
-    ['another destination', {}, { ...requirement, asset: ousd.asset }],
-    ['no same-currency source', { policy: resolvePolicy({ sameCurrencyOnly: true }) }, requirement],
-  ])('returns nothing for %s', async (_name, context, payment) => {
-    const f = funder({ from: [eur] })
-    await expect(f.funder.quote(payment, quoteContext(context))).resolves.toStrictEqual([])
+  test.each<[string, Partial<QuoteContext>, PaymentRequirement, EvmTokenAccount]>([
+    ['another destination', {}, { ...requirement, asset: ousd.asset }, ousd],
+    [
+      'no same-currency source',
+      { policy: resolvePolicy({ sameCurrencyOnly: true }) },
+      requirement,
+      eur,
+    ],
+  ])(
+    'returns nothing for %s without reading the balance',
+    async (_name, context, payment, from) => {
+      const f = funder({ from: [from] })
+      await expect(f.funder.quote(payment, quoteContext(context))).resolves.toStrictEqual([])
+      expect(f.balance).not.toHaveBeenCalled()
+    },
+  )
+
+  test('quotes only the shortfall the destination does not already hold', async () => {
+    const relay = route('relay', () => 61n)
+    const f = funder({ routes: [relay], balance: () => 40n })
+    await expect(f.funder.quote(requirement, quoteContext())).resolves.toMatchObject([
+      { route: 'relay' },
+    ])
+    expect(vi.mocked(relay.quote).mock.calls.map(([request]) => request.amountOut)).toStrictEqual([
+      60n,
+    ])
+  })
+
+  test('drops a quote that expires at the moment it is ranked', async () => {
+    const expiring = route('expiring', () => 101n, {
+      quote: (request: CrossChainRequest) => ({ ...bounded(request, 101n), expiresAt: now }),
+    })
+    const f = funder({ routes: [expiring] })
+    await expect(f.funder.quote(requirement, quoteContext())).resolves.toStrictEqual([])
+  })
+
+  test('ranks routes by cost within each currency group, in source order', async () => {
+    const f = funder({
+      from: [ousd, eur],
+      routes: [route('expensive', () => 102n), route('cheap', () => 101n)],
+    })
+    const quotes = await f.funder.quote(
+      requirement,
+      quoteContext({ policy: resolvePolicy({ sameCurrencyOnly: false }) }),
+    )
+    expect(quotes.map(({ route, maxDebit }) => [route, maxDebit[0]?.asset])).toStrictEqual([
+      ['cheap', ousd.asset],
+      ['expensive', ousd.asset],
+      ['cheap', eur.asset],
+      ['expensive', eur.asset],
+    ])
   })
 
   test('returns an empty debit when the destination already holds the payment', async () => {

@@ -240,6 +240,7 @@ async function acquire(acquisition: Acquisition): Promise<PaymentPreparation> {
     })
   if (
     selected.route.executionMode === 'bounded' &&
+    // Stryker disable next-line ConditionalExpression: undefined > bigint is false, so the guard only documents intent
     amountIn !== undefined &&
     amountIn > selected.maxAmountIn
   )
@@ -312,11 +313,13 @@ async function selectCandidate(acquisition: Acquisition, amountOut: bigint): Pro
       const parityBound = isSameCurrency(tokenIn, resolved.token)
         ? addSlippage(atDecimals(amountOut, resolved.token, tokenIn), slippageBps)
         : undefined
+      // Stryker disable next-line ConditionalExpression: bigint > undefined is false, so the guard only documents intent
       if (parityBound !== undefined && quote.amountIn > parityBound)
         throw new FundingError(
           `EVM route ${route.name} quote exceeds the same-currency price bound`,
         )
       const slipped = addSlippage(quote.amountIn, slippageBps)
+      // Stryker disable next-line ConditionalExpression,EqualityOperator: undefined < bigint is false, and at equality both branches yield the same amount
       const maxAmountIn = parityBound !== undefined && parityBound < slipped ? parityBound : slipped
       if (limits) {
         const debit = { network: requirement.network, asset: tokenIn.address }
@@ -327,6 +330,7 @@ async function selectCandidate(acquisition: Acquisition, amountOut: bigint): Pro
       return maxAmountIn <= balance ? { route, tokenIn, quote, maxAmountIn } : undefined
     },
   )
+  // Stryker disable next-line CallExpression: acquire rechecks the signal before executing, and an abort already settled the caller; this only skips ranking
   context.signal.throwIfAborted()
   const preferred = isPreferred(currencyOf(resolved.token))
   // The first configured candidate wins ties.
@@ -503,11 +507,13 @@ async function withLock<value>(
   const abort = () => {
     if (!holding()) release()
   }
+  // Stryker disable next-line ObjectLiteral,BooleanLiteral: a signal aborts at most once, and a repeated release is a no-op
   signal.addEventListener('abort', abort, { once: true })
   try {
     await previous
     return await run()
   } finally {
+    // Stryker disable next-line CallExpression,StringLiteral: the linked signal never aborts after the work settles, and a left-behind listener would only repeat a no-op release
     signal.removeEventListener('abort', abort)
     release()
   }

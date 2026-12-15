@@ -976,8 +976,11 @@ describe('createBeforePayment', () => {
 
     const first = beforePayment(requirement, context())
     await expect(beforePayment(requirement, context())).rejects.toStrictEqual(repaid)
+    // The rejected call must not release the reservation the first one holds.
+    await expect(beforePayment(requirement, context())).rejects.toStrictEqual(repaid)
     release()
     await expect(first).resolves.toBeUndefined()
+    expect(prepare).toHaveBeenCalledTimes(1)
   })
 
   test('lets an operation pay again after its preparation failed', async () => {

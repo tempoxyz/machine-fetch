@@ -592,6 +592,13 @@ describe('privyEvmRoute', () => {
       message: `Privy swap was rejected: "${'x'.repeat(199)}…`,
     },
     {
+      name: 'failed with a reason at the length bound',
+      terminal: raw(action({ status: 'rejected' }), {
+        failure_reason: { message: 'x'.repeat(198) },
+      }),
+      message: `Privy swap was rejected: "${'x'.repeat(198)}"`,
+    },
+    {
       name: 'failed with a malformed reason',
       terminal: raw(action({ status: 'failed' }), { failure_reason: { message: 1 } }),
       message: 'Privy swap was failed',

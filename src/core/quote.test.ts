@@ -56,6 +56,85 @@ describe('quotePayment', () => {
     expect((await quotePayment(plan)).map((quote) => quote.route)).toEqual(['fits'])
   })
 
+  test('keeps quotes of equal cost in the order the funder returned them', async () => {
+    const quotes: FundingQuote[] = ['first', 'second', 'third'].map((route) => ({
+      route,
+      maxDebit: [{ ...usdc, amount: 110n }],
+    }))
+    const plan = await planPayment(requirement, { funders: [funder(quotes)] })
+    expect((await quotePayment(plan)).map((quote) => quote.route)).toEqual([
+      'first',
+      'second',
+      'third',
+    ])
+  })
+
+  test('ranks a dearer quote after a cheaper one it precedes', async () => {
+    const quotes: FundingQuote[] = [
+      { route: 'dear', maxDebit: [{ ...usdc, amount: 120n }] },
+      { route: 'cheap', maxDebit: [{ ...usdc, amount: 110n }] },
+      { route: 'huge', maxDebit: [{ ...usdc, amount: 2n ** 200n }] },
+      { route: 'huger', maxDebit: [{ ...usdc, amount: 2n ** 200n + 1n }] },
+      { route: 'free', maxDebit: [{ ...usdc, amount: 0n }] },
+    ]
+    const plan = await planPayment(requirement, { funders: [funder(quotes)] })
+    expect((await quotePayment(plan)).map((quote) => quote.route)).toEqual([
+      'free',
+      'cheap',
+      'dear',
+      'huge',
+      'huger',
+    ])
+  })
+
+  test('drops a quote that expires now', async () => {
+    vi.useFakeTimers({ now: 1_000_000 })
+    try {
+      const quotes: FundingQuote[] = [
+        { route: 'now', maxDebit: [], expiresAt: 1_000_000 },
+        { route: 'later', maxDebit: [], expiresAt: 1_000_001 },
+      ]
+      const plan = await planPayment(requirement, { funders: [funder(quotes)] })
+      expect((await quotePayment(plan)).map((quote) => quote.route)).toEqual(['later'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('drops a quote when any debit exceeds maxFundingSpend', async () => {
+    const quotes: FundingQuote[] = [
+      {
+        route: 'over',
+        maxDebit: [
+          { ...usdc, amount: 1n },
+          { ...dai, amount: 201n },
+        ],
+      },
+      {
+        route: 'unlimited',
+        maxDebit: [
+          { ...usdc, amount: 1n },
+          { ...dai, network: 'eip155:10', amount: 1n },
+        ],
+      },
+      {
+        route: 'fits',
+        maxDebit: [
+          { ...usdc, amount: 200n },
+          { ...dai, amount: 200n },
+        ],
+      },
+    ]
+    const plan = await planPayment(requirement, {
+      funders: [funder(quotes, { enforcesFundingSpend: true })],
+      maxFundingSpend: [
+        { ...usdc, amount: 200n },
+        { ...dai, amount: 200n },
+      ],
+    })
+    expect((await quotePayment(plan)).map((quote) => quote.route)).toEqual(['fits'])
+  })
+
   test('passes policy, signal, and payer but no operation', async () => {
     const quote = vi.fn((_: PaymentRequirement, __: QuoteContext) => [])
     const signal = new AbortController().signal
@@ -86,11 +165,16 @@ describe('quotePayment', () => {
   test.each([
     { name: 'a non-array', quotes: {} },
     { name: 'a non-object quote', quotes: [1] },
+    { name: 'a null quote', quotes: [null] },
     { name: 'a missing route', quotes: [{ maxDebit: [] }] },
     { name: 'a non-array maxDebit', quotes: [{ route: 'r', maxDebit: {} }] },
     { name: 'a negative debit', quotes: [{ route: 'r', maxDebit: [{ ...usdc, amount: -1n }] }] },
     { name: 'non-array fees', quotes: [{ route: 'r', maxDebit: [], fees: 1 }] },
     { name: 'a malformed fee', quotes: [{ route: 'r', maxDebit: [], fees: [{ ...usdc }] }] },
+    {
+      name: 'a malformed fee after a valid one',
+      quotes: [{ route: 'r', maxDebit: [], fees: [{ ...usdc, amount: 1n }, { ...usdc }] }],
+    },
     { name: 'a non-finite expiry', quotes: [{ route: 'r', maxDebit: [], expiresAt: Number.NaN }] },
   ])('rejects $name', async ({ quotes }) => {
     const plan = await planPayment(requirement, { funders: [funder(quotes)] })
@@ -108,6 +192,16 @@ describe('quotePayment', () => {
       new InvalidConfigurationError('Payer must be a non-empty string'),
     )
     await expect(quotePayment(plan, { signal: AbortSignal.abort() })).rejects.toThrow()
+  })
+
+  test('rejects an aborted signal before calling the funder', async () => {
+    const quote = vi.fn(() => [])
+    const aborted = AbortSignal.abort(new Error('stopped'))
+    const direct = await planPayment(requirement)
+    await expect(quotePayment(direct, { signal: aborted })).rejects.toThrow('stopped')
+    const plan = await planPayment(requirement, { funders: [funder(undefined, { quote })] })
+    await expect(quotePayment(plan, { signal: aborted })).rejects.toThrow('stopped')
+    expect(quote).not.toHaveBeenCalled()
   })
 
   test('rejects when the signal aborts while quoting', async () => {

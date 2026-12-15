@@ -233,6 +233,7 @@ async function lock(state: ClientState, signal: AbortSignal): Promise<() => void
     signal.addEventListener('abort', abort, { once: true })
     void previous.then(() => {
       signal.removeEventListener('abort', abort)
+      // Stryker disable next-line BooleanLiteral: previous has settled here, so the release that waits for it releases too, one microtask later
       resolve(true)
     })
   })
