@@ -310,17 +310,17 @@ async function selectCandidate(acquisition: Acquisition, amountOut: bigint): Pro
       // Within one currency, a route's own quote cannot raise the price above par plus slippage:
       // a quote above that bound is refused, and the on-chain maximum input is clamped to it, so
       // fees and price impact use up the slippage allowance rather than adding to it.
+      // Across currencies the bound is the quote plus slippage, which neither refuses nor clamps.
+      const slipped = addSlippage(quote.amountIn, slippageBps)
       const parityBound = isSameCurrency(tokenIn, resolved.token)
         ? addSlippage(atDecimals(amountOut, resolved.token, tokenIn), slippageBps)
-        : undefined
-      // Stryker disable next-line ConditionalExpression: bigint > undefined is false, so the guard only documents intent
-      if (parityBound !== undefined && quote.amountIn > parityBound)
+        : slipped
+      if (quote.amountIn > parityBound)
         throw new FundingError(
           `EVM route ${route.name} quote exceeds the same-currency price bound`,
         )
-      const slipped = addSlippage(quote.amountIn, slippageBps)
-      // Stryker disable next-line ConditionalExpression,EqualityOperator: undefined < bigint is false, and at equality both branches yield the same amount
-      const maxAmountIn = parityBound !== undefined && parityBound < slipped ? parityBound : slipped
+      // Stryker disable next-line EqualityOperator: at equality both branches yield the same amount
+      const maxAmountIn = parityBound < slipped ? parityBound : slipped
       if (limits) {
         const debit = { network: requirement.network, asset: tokenIn.address }
         const limit = limits.find((entry) => assetKey(entry) === assetKey(debit))?.amount ?? 0n

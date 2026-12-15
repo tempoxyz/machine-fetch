@@ -45,8 +45,7 @@ function receipt(
 function decodeHeader(value: string | null): Readonly<Record<string, unknown>> | undefined {
   if (value === null || value.length > maxReceiptHeaderLength) return undefined
   try {
-    // atob ignores ASCII whitespace, so surrounding whitespace needs no trimming.
-    const binary = atob(value.replaceAll('-', '+').replaceAll('_', '/'))
+    const binary = atob(value.trim().replaceAll('-', '+').replaceAll('_', '/'))
     const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0))
     const decoded: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
     if (isRecord(decoded)) return decoded

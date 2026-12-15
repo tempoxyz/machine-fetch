@@ -532,6 +532,23 @@ test('a prune interrupted while deleting hides the operation and the next prune 
   expect(await store.get(operation.id)).toStrictEqual(operation)
 })
 
+test('a sweep after a finished prune reads nothing from the first live generation', async () => {
+  const path = directory()
+  const store = fileStore({ directory: path })
+  await store.claim(operation)
+  await store.complete?.(operation.id)
+  expect(await store.prune?.({ completedBefore: new Date(Date.now() + 1) })).toEqual([operation.id])
+  await store.claim(operation)
+  const reads: string[] = []
+  vi.mocked(promises.readFile).mockImplementation(async (file, options) => {
+    reads.push(String(file))
+    return actual.readFile(file, options)
+  })
+  expect(await store.prune?.({ completedBefore: new Date(0) })).toEqual([])
+  // Only the live read touches generation 1's record; the sweep stops before it.
+  expect(reads.filter((file) => file === join(path, `${digest}.1.json`))).toHaveLength(1)
+})
+
 /** The opaque file-name stem of `operation`. */
 const digest = createHash('sha256').update(operation.id).digest('hex')
 

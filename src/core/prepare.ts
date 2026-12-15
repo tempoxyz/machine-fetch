@@ -187,14 +187,17 @@ function assertSamePayment(selected: PaymentRequirement, resolved: PaymentRequir
     throw new InvalidPaymentError('Payment currency or decimals conflict with funder configuration')
 }
 
-/** Whether two values agree; either side may be unset. */
+/**
+ * Whether a resolved value agrees with the selected one; an unset selected value agrees with any.
+ * Callers never resolve a set value to an unset one: assertSamePayment rejects that first, and
+ * token metadata is always set.
+ */
 function sameOptional<value>(
   selected: value | undefined,
   resolved: value | undefined,
   same: (left: value, right: value) => boolean,
 ): boolean {
-  // Stryker disable next-line ConditionalExpression: callers never pass a set value against an unset one (assertSamePayment rejects that first; token metadata is always set)
-  return selected === undefined || resolved === undefined || same(selected, resolved)
+  return selected === undefined || same(selected, resolved as value)
 }
 
 /**

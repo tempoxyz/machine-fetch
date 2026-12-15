@@ -385,10 +385,9 @@ async function statusOf(
  * record it loses nothing: the operation stays listed for `recover`, which confirms it again.
  */
 async function markComplete(settings: Settings, operationId: string): Promise<void> {
-  // Stryker disable next-line ConditionalExpression: calling a missing complete throws, which the catch below ignores
-  if (!settings.store.complete) return
   try {
-    await settings.store.complete(operationId)
+    // Stryker disable next-line OptionalChaining: calling a missing complete throws, which the catch below ignores
+    await settings.store.complete?.(operationId)
   } catch {
     // Kept for reconciliation, as above.
   }
@@ -920,9 +919,10 @@ function withinParity(
   const { from, to } = request
   if (from.currency.toUpperCase() !== to.currency.toUpperCase()) return true
   const output = addSlippage(request.amountOut, request.maxSlippageBps)
-  const scale = 10n ** BigInt(Math.abs(from.decimals - to.decimals))
-  // Stryker disable next-line EqualityOperator: at equal decimals the scale is 1, so both branches return the output
-  const parity = from.decimals >= to.decimals ? output * scale : (output + scale - 1n) / scale
+  // Scale up to more source decimals, or down, rounding up, to fewer; the other factor is 1.
+  const up = 10n ** BigInt(Math.max(from.decimals - to.decimals, 0))
+  const down = 10n ** BigInt(Math.max(to.decimals - from.decimals, 0))
+  const parity = (output * up + down - 1n) / down
   const source = assetKey(from)
   const declared = fees
     .filter((fee) => fee.kind === 'provider' && fee.includedInAmountIn && assetKey(fee) === source)

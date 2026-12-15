@@ -227,7 +227,6 @@ export function fileStore(options: FileStoreOptions): CrossChainOperationStore {
   const sweep = async (digest: string) => {
     let generation = 0
     const end = await startOf(digest)
-    // Stryker disable next-line EqualityOperator: generation end has no marker, so next is NaN and removeRange deletes nothing before the loop ends
     while (generation < end) {
       const next = Number(await read(path(digest, generation, 'pruned')))
       if ((await read(path(digest, generation, 'json'))) !== undefined)

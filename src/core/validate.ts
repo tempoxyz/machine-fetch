@@ -6,8 +6,11 @@ import { InvalidConfigurationError } from './errors.js'
 const maxTokenDecimals = 255
 
 /** Whether a value is a valid token decimal count. */
-export function isTokenDecimals(value: number): boolean {
-  return Number.isSafeInteger(value) && value >= 0 && value <= maxTokenDecimals
+export function isTokenDecimals(value: unknown): value is number {
+  // Number.isSafeInteger rejects every non-number, so the casts below see only numbers.
+  return (
+    Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= maxTokenDecimals
+  )
 }
 
 /** Whether a value is a 0x-prefixed 20-byte hex EVM address, ignoring checksum case. */

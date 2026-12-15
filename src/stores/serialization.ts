@@ -303,7 +303,7 @@ function isAccount(value: unknown): boolean {
     (value.chainId as number) > 0 &&
     value.network === `eip155:${value.chainId}` &&
     isText(value.currency) &&
-    isTokenDecimals(value.decimals as number)
+    isTokenDecimals(value.decimals)
   )
 }
 

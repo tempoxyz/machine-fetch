@@ -68,6 +68,20 @@ describe('readReceipt', () => {
       expected: { protocol: 'mpp', reference: `${hash}00` },
     },
     {
+      name: 'an MPP receipt padded with vertical tabs',
+      headers: {
+        'Payment-Receipt': `${base64url({ status: 'success', reference: 'pi_123' })}`,
+      },
+      expected: { protocol: 'mpp', reference: 'pi_123' },
+    },
+    {
+      name: 'an x402 receipt padded with no-break spaces',
+      headers: {
+        'PAYMENT-RESPONSE': ` ${base64({ success: true, transaction: hash })} `,
+      },
+      expected: { protocol: 'x402', reference: hash, transactionHash: hash },
+    },
+    {
       name: 'a header at the size limit',
       headers: { 'PAYMENT-RESPONSE': sized(8_192) },
       expected: { protocol: 'x402' },
