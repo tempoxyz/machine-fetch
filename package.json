@@ -148,7 +148,7 @@
     "esbuild": "0.28.2",
     "fast-check": "4.11.0",
     "miniflare": "4.20260730.0",
-    "mppx": "0.22.0",
+    "mppx": "0.22.8",
     "opentype.js": "2.0.0",
     "pkg-pr-new": "0.0.95",
     "publint": "0.3.25",
