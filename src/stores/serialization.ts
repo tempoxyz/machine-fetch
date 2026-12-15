@@ -139,11 +139,10 @@ function fromVersion1(operation: unknown, milliseconds: unknown): unknown {
   if (typeof deadline !== 'number' || typeof expiresAt !== 'number') return operation
   const exact = isRecord(milliseconds) ? milliseconds : {}
   // A pair that disagrees with the seconds was not written by this format, so it fails closed.
+  // A missing time disagrees (NaN); one that agrees but is not a safe integer fails validation.
   if (
     milliseconds !== undefined &&
-    (!Number.isSafeInteger(exact.deadlineAt) ||
-      !Number.isSafeInteger(exact.expiresAt) ||
-      Math.ceil((exact.deadlineAt as number) / 1_000) !== deadline ||
+    (Math.ceil((exact.deadlineAt as number) / 1_000) !== deadline ||
       Math.floor((exact.expiresAt as number) / 1_000) !== expiresAt)
   )
     return undefined

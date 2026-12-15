@@ -573,6 +573,16 @@ test.each<{ name: string; change: (record: Json) => void }>([
     change: (record) => (record.milliseconds = { deadlineAt: '1', expiresAt: 2_000_000_000_000 }),
   },
   {
+    name: 'a fractional exact expiry in the same second',
+    change: (record) =>
+      (record.milliseconds = { deadlineAt: 2_000_000_000_000, expiresAt: 2_000_000_000_000.5 }),
+  },
+  {
+    name: 'a numeric string exact deadline in the same second',
+    change: (record) =>
+      (record.milliseconds = { deadlineAt: '2000000000000', expiresAt: 2_000_000_000_000 }),
+  },
+  {
     name: 'a missing exact expiry',
     change: (record) => (record.milliseconds = { deadlineAt: 2_000_000_000_000 }),
   },
