@@ -95,7 +95,7 @@ function isMetadata(value: unknown): boolean {
   try {
     checkMetadata(value)
     return true
-  } catch {
+  } /* Stryker disable next-line BlockStatement: an empty catch returns undefined, which every caller reads as false */ catch {
     return false
   }
 }
@@ -139,11 +139,10 @@ function fromVersion1(operation: unknown, milliseconds: unknown): unknown {
   if (typeof deadline !== 'number' || typeof expiresAt !== 'number') return operation
   const exact = isRecord(milliseconds) ? milliseconds : {}
   // A pair that disagrees with the seconds was not written by this format, so it fails closed.
+  // A missing time disagrees (NaN); one that agrees but is not a safe integer fails validation.
   if (
     milliseconds !== undefined &&
-    (!Number.isSafeInteger(exact.deadlineAt) ||
-      !Number.isSafeInteger(exact.expiresAt) ||
-      Math.ceil((exact.deadlineAt as number) / 1_000) !== deadline ||
+    (Math.ceil((exact.deadlineAt as number) / 1_000) !== deadline ||
       Math.floor((exact.expiresAt as number) / 1_000) !== expiresAt)
   )
     return undefined
@@ -213,6 +212,7 @@ export function pruneCutoff(options: Readonly<{ completedBefore: Date }>): numbe
 
 /** Whether prune deletes an operation: only settled ones completed before the cutoff. */
 export function isPrunable(operation: CrossChainOperation, cutoff: number): boolean {
+  // Stryker disable next-line ConditionalExpression: undefined < cutoff is false too; the check only narrows the type
   return operation.completedAt !== undefined && operation.completedAt < cutoff
 }
 
@@ -302,7 +302,7 @@ function isAccount(value: unknown): boolean {
     (value.chainId as number) > 0 &&
     value.network === `eip155:${value.chainId}` &&
     isText(value.currency) &&
-    isTokenDecimals(value.decimals as number)
+    isTokenDecimals(value.decimals)
   )
 }
 

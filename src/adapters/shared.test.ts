@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { InvalidPaymentError } from '../core/errors.js'
-import { invalidPayment, parseAtomicAmount, parseNetwork } from './shared.js'
+import { invalidPayment, isMppxWrapper, parseAtomicAmount, parseNetwork } from './shared.js'
 
 const uint256Max = (1n << 256n) - 1n
 
@@ -58,6 +58,31 @@ describe('parseNetwork', () => {
       )
     },
   )
+})
+
+const wrapperTag = Symbol.for('mppx.fetch.wrapper')
+
+test.each([
+  {
+    name: 'a tagged function',
+    value: Object.assign(async () => new Response(), { [wrapperTag]: true }),
+    expected: true,
+  },
+  {
+    name: 'a function tagged false',
+    value: Object.assign(async () => new Response(), { [wrapperTag]: false }),
+    expected: false,
+  },
+  { name: 'an untagged function', value: async () => new Response(), expected: false },
+  {
+    name: 'a tagged object that is not a function',
+    value: { [wrapperTag]: true },
+    expected: false,
+  },
+  { name: 'undefined', value: undefined, expected: false },
+  { name: 'null', value: null, expected: false },
+])('isMppxWrapper recognizes $name: $expected', ({ value, expected }) => {
+  expect(isMppxWrapper(value)).toBe(expected)
 })
 
 test('invalidPayment preserves an optional cause', () => {

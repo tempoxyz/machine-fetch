@@ -26,6 +26,7 @@ vi.mock('node:fs/promises', async (original) => {
     ...actual,
     link: vi.fn(actual.link),
     open: vi.fn(actual.open),
+    readdir: vi.fn(actual.readdir),
     readFile: vi.fn(actual.readFile),
     unlink: vi.fn(actual.unlink),
   }
@@ -56,6 +57,7 @@ afterEach(() => {
   vi.mocked(fs.unlinkSync).mockReset().mockImplementation(actualUnlinkSync)
   vi.mocked(promises.link).mockReset().mockImplementation(actual.link)
   vi.mocked(promises.open).mockReset().mockImplementation(actual.open)
+  vi.mocked(promises.readdir).mockReset().mockImplementation(actual.readdir)
   vi.mocked(promises.readFile).mockReset().mockImplementation(actual.readFile)
   vi.mocked(promises.unlink).mockReset().mockImplementation(actual.unlink)
   for (const path of directories.splice(0)) fs.rmSync(path, { recursive: true, force: true })
@@ -422,14 +424,37 @@ test('creation removes only stale temporary files it wrote', () => {
     stale: '00000000-0000-4000-8000-000000000000.tmp',
     fresh: '11111111-1111-4111-8111-111111111111.tmp',
     foreign: 'interrupted.tmp',
+    prefixed: 'x00000000-0000-4000-8000-000000000000.tmp',
+    suffixed: '00000000-0000-4000-8000-000000000000.tmp.old',
   }
   for (const name of Object.values(names)) fs.writeFileSync(join(path, name), '{partial')
-  fs.utimesSync(join(path, names.stale), stale, stale)
-  fs.utimesSync(join(path, names.foreign), stale, stale)
+  for (const name of [names.stale, names.foreign, names.prefixed, names.suffixed])
+    fs.utimesSync(join(path, name), stale, stale)
 
   fileStore({ directory: path })
 
-  expect(fs.readdirSync(path).sort()).toEqual([names.fresh, names.foreign].sort())
+  expect(fs.readdirSync(path).sort()).toEqual(
+    [names.fresh, names.foreign, names.prefixed, names.suffixed].sort(),
+  )
+})
+
+test('creation removes a temporary file only once it is more than an hour old', () => {
+  const path = directory()
+  const now = 1_700_000_000_000
+  const hour = 60 * 60 * 1000
+  vi.spyOn(Date, 'now').mockReturnValue(now)
+  const names = {
+    hour: '22222222-2222-4222-8222-222222222222.tmp',
+    older: '33333333-3333-4333-8333-333333333333.tmp',
+  }
+  for (const name of Object.values(names)) fs.writeFileSync(join(path, name), '{partial')
+  fs.utimesSync(join(path, names.hour), (now - hour) / 1000, (now - hour) / 1000)
+  fs.utimesSync(join(path, names.older), (now - hour - 1) / 1000, (now - hour - 1) / 1000)
+  expect(fs.statSync(join(path, names.hour)).mtimeMs).toBe(now - hour)
+
+  fileStore({ directory: path })
+
+  expect(fs.readdirSync(path)).toEqual([names.hour])
 })
 
 test.each([
@@ -445,11 +470,19 @@ test.each([
   fs.writeFileSync(name, '')
   const stale = new Date(0)
   fs.utimesSync(name, stale, stale)
+  const failure = Object.assign(new Error('unlink failed'), { code })
   vi.mocked(fs.unlinkSync).mockImplementationOnce(() => {
-    throw Object.assign(new Error('unlink failed'), { code })
+    throw failure
   })
-  if (error) expect(() => fileStore({ directory: path })).toThrow(error)
-  else expect(() => fileStore({ directory: path })).not.toThrow()
+  if (error) {
+    expect(() => fileStore({ directory: path })).toThrow(error)
+    vi.mocked(fs.unlinkSync).mockImplementationOnce(() => {
+      throw failure
+    })
+    expect(() => fileStore({ directory: path })).toThrow(
+      expect.objectContaining({ cause: failure }),
+    )
+  } else expect(() => fileStore({ directory: path })).not.toThrow()
 })
 
 test('an ID stops accepting claims at its generation limit', async () => {
@@ -497,6 +530,23 @@ test('a prune interrupted while deleting hides the operation and the next prune 
   expect(await store.claim(operation)).toBe(true)
   expect(fs.existsSync(join(path, `${digest}.2.json`))).toBe(true)
   expect(await store.get(operation.id)).toStrictEqual(operation)
+})
+
+test('a sweep after a finished prune reads nothing from the first live generation', async () => {
+  const path = directory()
+  const store = fileStore({ directory: path })
+  await store.claim(operation)
+  await store.complete?.(operation.id)
+  expect(await store.prune?.({ completedBefore: new Date(Date.now() + 1) })).toEqual([operation.id])
+  await store.claim(operation)
+  const reads: string[] = []
+  vi.mocked(promises.readFile).mockImplementation(async (file, options) => {
+    reads.push(String(file))
+    return actual.readFile(file, options)
+  })
+  expect(await store.prune?.({ completedBefore: new Date(0) })).toEqual([])
+  // Only the live read touches generation 1's record; the sweep stops before it.
+  expect(reads.filter((file) => file === join(path, `${digest}.1.json`))).toHaveLength(1)
 })
 
 /** The opaque file-name stem of `operation`. */
@@ -571,18 +621,137 @@ test.each<{ name: string; write: (store: CrossChainOperationStore) => Promise<vo
   expect(await store.get(operation.id)).toBeUndefined()
 })
 
-test('a prune that loses its marker to a different one deletes nothing', async () => {
+test.each([
+  { name: 'a different one deletes nothing', marker: 7, pruned: false },
+  { name: 'the same one still deletes and reports the ID', marker: 1, pruned: true },
+])('a prune that loses its marker to $name', async ({ marker, pruned }) => {
   const path = directory()
   const store = fileStore({ directory: path })
   await store.claim(operation)
   await store.setReference(operation.id, 'tx')
   await store.complete?.(operation.id)
   vi.mocked(promises.link).mockImplementationOnce(async (temporary, destination) => {
-    concurrentPrune(path, 7)
+    concurrentPrune(path, marker)
     await actual.link(temporary, destination)
   })
-  expect(await store.prune?.({ completedBefore: new Date(Date.now() + 1) })).toEqual([])
-  expect(fs.existsSync(join(path, `${digest}.json`))).toBe(true)
+  expect(await store.prune?.({ completedBefore: new Date(Date.now() + 1) })).toEqual(
+    pruned ? [operation.id] : [],
+  )
+  expect(fs.existsSync(join(path, `${digest}.json`))).toBe(!pruned)
+})
+
+test.each(['reference', 'completed'])(
+  'an unreadable %s file without a record is never read',
+  async (suffix) => {
+    const path = directory()
+    const store = fileStore({ directory: path })
+    fs.mkdirSync(join(path, `${digest}.${suffix}`))
+    expect(await store.get(operation.id)).toBeUndefined()
+    expect(await store.claim(operation)).toBe(true)
+  },
+)
+
+test.each([
+  { name: 'a prefixed', file: `0${digest}.json` },
+  { name: 'a suffixed', file: `${digest}.json.bak` },
+])('a stray file with $name record name is not an ID', async ({ file }) => {
+  const path = directory()
+  const store = fileStore({ directory: path })
+  await store.claim(operation)
+  fs.writeFileSync(join(path, `${digest}.json`), '{broken')
+  fs.writeFileSync(join(path, file), '{broken')
+  vi.mocked(promises.readdir).mockImplementation(async () => [file, `${digest}.json`] as never)
+  expect((await store.list()).errors.map(({ key }) => key)).toEqual([`${digest}.json`])
+})
+
+test('a sweep deletes only the generations an interrupted prune left, once', async () => {
+  const path = directory()
+  const store = fileStore({ directory: path })
+  await store.claim(operation)
+  await store.setReference(operation.id, 'tx')
+  await store.complete?.(operation.id)
+  const error = Object.assign(new Error('Permission denied'), { code: 'EACCES' })
+  vi.mocked(promises.unlink).mockImplementation(async (file) => {
+    if (file === join(path, `${digest}.json`)) throw error
+    await actual.unlink(file)
+  })
+  await expect(store.prune?.({ completedBefore: new Date(Date.now() + 1) })).rejects.toMatchObject({
+    cause: error,
+  })
+  vi.mocked(promises.unlink).mockImplementation(actual.unlink)
+  expect(await store.claim(operation)).toBe(true)
+
+  expect(await store.prune?.({ completedBefore: new Date(0) })).toEqual([])
+  expect(fs.readdirSync(path).sort()).toEqual([`${digest}.1.json`, `${digest}.pruned`])
+  expect(await store.get(operation.id)).toStrictEqual(operation)
+  // The pruned range is gone now, so later sweeps delete nothing.
+  vi.mocked(promises.unlink).mockClear()
+  expect(await store.prune?.({ completedBefore: new Date(0) })).toEqual([])
+  expect(promises.unlink).not.toHaveBeenCalled()
+})
+
+test.each([
+  { name: 'nothing', completedBefore: new Date(0), pruned: [] as string[], syncs: 0 },
+  {
+    name: 'an operation',
+    completedBefore: new Date(Date.now() + 60_000),
+    pruned: [operation.id],
+    syncs: 2,
+  },
+])(
+  'a prune of $name syncs the directory after deleting',
+  async ({ completedBefore, pruned, syncs }) => {
+    const path = directory()
+    const store = fileStore({ directory: path })
+    await store.claim(operation)
+    await store.complete?.(operation.id)
+    vi.mocked(promises.open).mockClear()
+    expect(await store.prune?.({ completedBefore })).toEqual(pruned)
+    // Publishing the marker syncs once; the deletions sync once more.
+    expect(vi.mocked(promises.open).mock.calls.filter(([, flags]) => flags === 'r')).toEqual(
+      Array(syncs).fill([path, 'r']),
+    )
+  },
+)
+
+test('completing a completed operation writes nothing', async () => {
+  const store = fileStore({ directory: directory() })
+  await store.claim(operation)
+  vi.spyOn(Date, 'now').mockReturnValue(5)
+  await store.complete?.(operation.id)
+  vi.mocked(promises.link).mockClear()
+  vi.mocked(promises.open).mockClear()
+  await store.complete?.(operation.id)
+  expect(promises.link).not.toHaveBeenCalled()
+  expect(promises.open).not.toHaveBeenCalled()
+  expect(await store.get(operation.id)).toStrictEqual({ ...operation, completedAt: 5 })
+})
+
+test('a released reference whose completion file cannot be read back fails closed', async () => {
+  const path = directory()
+  const store = fileStore({ directory: path })
+  await store.claim(operation)
+  fs.writeFileSync(join(path, `${digest}.reference`), releasedReference)
+  fs.writeFileSync(join(path, `${digest}.completed`), '9')
+  const completed = join(path, `${digest}.completed`)
+  vi.mocked(promises.readFile).mockImplementation(async (file, options) => {
+    if (file === completed) throw Object.assign(new Error('Vanished'), { code: 'ENOENT' })
+    return actual.readFile(file, options)
+  })
+  await expect(store.get(operation.id)).rejects.toThrow(OperationStoreError)
+})
+
+test('reading a release that lost to a completion writes nothing', async () => {
+  const path = directory()
+  const store = fileStore({ directory: path })
+  await store.claim(operation)
+  fs.writeFileSync(join(path, `${digest}.reference`), releasedReference)
+  fs.writeFileSync(join(path, `${digest}.completed`), '9')
+  vi.mocked(promises.link).mockClear()
+  vi.mocked(promises.open).mockClear()
+  expect(await store.get(operation.id)).toStrictEqual({ ...operation, completedAt: 9 })
+  expect(promises.link).not.toHaveBeenCalled()
+  expect(promises.open).not.toHaveBeenCalled()
 })
 
 test.each(['soon', '0', ''])(
@@ -734,6 +903,8 @@ test('a release finishes a release of the same operation interrupted before its 
 
 test.each<{ name: string; reference?: string; completed: string }>([
   { name: 'a time that is not a number', reference: 'tx', completed: 'soon' },
+  { name: 'a time with a leading non-digit', reference: 'tx', completed: 'x9' },
+  { name: 'a time with a trailing non-digit', reference: 'tx', completed: '9x' },
   { name: 'a release marker without a released reference', completed: releasedReference },
   { name: 'a release marker beside a reference', reference: 'tx', completed: releasedReference },
 ])('a completion file with $name is reported', async ({ reference, completed }) => {

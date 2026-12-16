@@ -50,6 +50,7 @@ export type MppxFunderOptions = Readonly<{
 const mppxKeys = new Set(['authorize', 'maxPayment', 'tokens'])
 
 /** `MachineFetch.create` options that apply to the whole paid request, not to funding. */
+// Stryker disable BooleanLiteral: only the keys are read; the `true` values exist for the exhaustiveness check
 const machineFetchKeys = Object.keys({
   allowRepay: true,
   authorize: true,
@@ -61,6 +62,7 @@ const machineFetchKeys = Object.keys({
   onPaymentRequired: true,
   tokens: true,
 } satisfies Record<Exclude<keyof MachineFetchOptions, keyof MppxFunderOptions>, true>)
+// Stryker restore BooleanLiteral
 
 /**
  * Adapts machine-fetch funders into one mppx funder. mppx checks `maxPayment` and `authorize`

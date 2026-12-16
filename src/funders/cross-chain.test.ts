@@ -656,10 +656,15 @@ describe('receipts and operation identity', () => {
       name: 'CrossChainFunder.OperationMismatchError',
       shortMessage: 'Operation ID attempt belongs to a different funding intent',
       hint: 'Reconcile `error.operation.id` with `recover`, then retry under a new operation ID.',
+      docsUrl:
+        'https://github.com/tempoxyz/machine-fetch/blob/main/docs/API.md#class-crosschainfunderoperationmismatcherror',
       operation: f.entries.get('attempt'),
       status: { status: 'completed' },
     })
     expect(f.status).toHaveBeenCalledOnce()
+    expect(f.status).toHaveBeenCalledWith(f.entries.get('attempt'), {
+      signal: expect.any(AbortSignal),
+    })
     expect(f.submit).toHaveBeenCalledOnce()
   })
 
@@ -692,6 +697,20 @@ describe('receipts and operation identity', () => {
     const error = await rejectionOf(other.prepare({ ...requirement, amount: 101n }, context()))
     expect(error).toMatchObject({ operation: { route: 'relay' }, status: undefined })
   })
+})
+
+test('removes its cancellation listener from the caller signal once funding settles', async () => {
+  const f = setup()
+  const controller = new AbortController()
+  const add = vi.spyOn(controller.signal, 'addEventListener')
+  const remove = vi.spyOn(controller.signal, 'removeEventListener')
+  await expect(
+    f.funder.prepare(requirement, context({ signal: controller.signal })),
+  ).resolves.toMatchObject({ funding: { status: 'acquired' } })
+  expect(add).toHaveBeenCalled()
+  expect(remove.mock.calls.map(([type, listener]) => [type, listener])).toStrictEqual(
+    add.mock.calls.map(([type, listener]) => [type, listener]),
+  )
 })
 
 describe('quote selection', () => {
@@ -1119,6 +1138,7 @@ describe('quote guarantees and funding limits', () => {
     name: string
     source?: Partial<typeof from>
     fees?: readonly CrossChainFee[]
+    maxSlippageBps?: number
     maxAmountIn: bigint
     accepted: boolean
   }>([
@@ -1144,6 +1164,21 @@ describe('quote guarantees and funding limits', () => {
       name: 'fewer source decimals above the bound',
       source: { decimals: 2 },
       maxAmountIn: 2n,
+      accepted: false,
+    },
+    // Without slippage the output is exactly 10 source units, so rounding up must not add one.
+    {
+      name: 'fewer source decimals at an exact bound',
+      source: { decimals: 5 },
+      maxSlippageBps: 0,
+      maxAmountIn: 10n,
+      accepted: true,
+    },
+    {
+      name: 'fewer source decimals above an exact bound',
+      source: { decimals: 5 },
+      maxSlippageBps: 0,
+      maxAmountIn: 11n,
       accepted: false,
     },
     {
@@ -1172,14 +1207,14 @@ describe('quote guarantees and funding limits', () => {
     },
   ])(
     'bounds a same-currency input by the output plus slippage: $name',
-    async ({ source = {}, fees = [], maxAmountIn, accepted }) => {
+    async ({ source = {}, fees = [], maxSlippageBps = 50, maxAmountIn, accepted }) => {
       const f = setup(
         { quote: (request) => quote(request, { amountIn: maxAmountIn, maxAmountIn, fees }) },
         { from: { ...from, ...source } },
       )
       const work = f.funder.prepare(
         requirement,
-        context({ policy: resolvePolicy({ maxSlippageBps: 50, sameCurrencyOnly: false }) }),
+        context({ policy: resolvePolicy({ maxSlippageBps, sameCurrencyOnly: false }) }),
       )
       if (accepted) await expect(work).resolves.toMatchObject({ funding: { status: 'acquired' } })
       else await rejectsExactly(work, noRoute)

@@ -732,10 +732,12 @@ describe('fromX402', () => {
     },
   ])('rejects with $name thrown by preparation', async ({ failure, expected }) => {
     const { client, sign } = signingClient()
+    const paymentFailed = vi.fn()
     const bound = fromX402(client, { fetch: paywall() }).bind({
       beforePayment: async () => {
         throw failure
       },
+      paymentFailed,
     })
 
     const result = bound.fetch('https://api.example.com', undefined, context('failure'))
@@ -743,6 +745,144 @@ describe('fromX402', () => {
     if (expected) await expect(result).rejects.toStrictEqual(expected)
     else await expect(result).rejects.toBe(failure)
     expect(sign).not.toHaveBeenCalled()
+    // Nothing was prepared, so there is no unsigned payment to report.
+    expect(paymentFailed).not.toHaveBeenCalled()
+    bound.dispose?.()
+  })
+
+  test('a request cancelled during its unpaid request never prepares or signs', async () => {
+    const { client, sign } = signingClient()
+    const transport = paywall()
+    const controller = new AbortController()
+    const reason = new Error('cancelled')
+    const beforePayment = vi.fn(free)
+    const bound = fromX402(client, {
+      fetch: async (input, init) => {
+        controller.abort(reason)
+        return transport(input, init)
+      },
+    }).bind({ beforePayment })
+
+    await expect(
+      bound.fetch('https://api.example.com', undefined, context('unpaid', controller.signal)),
+    ).rejects.toBe(reason)
+    expect(beforePayment).not.toHaveBeenCalled()
+    expect(sign).not.toHaveBeenCalled()
+    bound.dispose?.()
+  })
+
+  test.each([
+    { name: 'cancelled', dispose: false },
+    { name: 'disposed', dispose: true },
+  ])(
+    'a payment $name as its preparation settles rejects without waiting behind a hung signer',
+    async ({ dispose }) => {
+      const gate = deferred()
+      const signing = vi.fn()
+      const { client } = signingClient(
+        exactScheme(
+          vi.fn(async (x402Version) => {
+            signing()
+            await gate.promise
+            return { x402Version, payload: {} }
+          }),
+        ),
+      )
+      const controller = new AbortController()
+      const reason = new Error('cancelled')
+      const bound: ReturnType<ReturnType<typeof fromX402>['bind']> = fromX402(client, {
+        fetch: paywall(),
+      }).bind({
+        async beforePayment(_, context) {
+          if (context.operationId === 'second') {
+            if (dispose) bound.dispose?.()
+            else controller.abort(reason)
+          }
+          return undefined
+        },
+      })
+      const first = bound.fetch('https://api.example.com/first', undefined, context('first'))
+      first.catch(() => undefined)
+      await vi.waitFor(() => expect(signing).toHaveBeenCalledOnce())
+
+      const second = bound.fetch(
+        'https://api.example.com/second',
+        undefined,
+        context('second', controller.signal),
+      )
+      const outcome = await Promise.race([
+        second.then(
+          () => 'paid',
+          (error: unknown) => error,
+        ),
+        new Promise((resolve) => setTimeout(resolve, 200, 'waiting')),
+      ])
+
+      expect(outcome).toStrictEqual(dispose ? disposed : reason)
+      gate.resolve()
+      if (dispose) await expect(first).rejects.toStrictEqual(disposed)
+      else expect(await (await first).text()).toBe('paid')
+      expect(signing).toHaveBeenCalledOnce()
+      bound.dispose?.()
+    },
+  )
+
+  test('the signing lock stops listening for cancellation once it is acquired', async () => {
+    const any = AbortSignal.any
+    const signals: AbortSignal[] = []
+    const spy = vi.spyOn(AbortSignal, 'any').mockImplementation((list) => {
+      const signal = any.call(AbortSignal, list)
+      vi.spyOn(signal, 'addEventListener')
+      vi.spyOn(signal, 'removeEventListener')
+      signals.push(signal)
+      return signal
+    })
+    try {
+      const { client } = signingClient()
+      const bound = fromX402(client, { fetch: paywall() }).bind({ beforePayment: free })
+
+      const response = await bound.fetch('https://api.example.com', undefined, context('lock'))
+
+      expect(await response.text()).toBe('paid')
+      expect(signals).toHaveLength(1)
+      const [signal] = signals as [AbortSignal]
+      const added = vi.mocked(signal.addEventListener).mock.calls
+      expect(added).toStrictEqual([['abort', expect.any(Function), { once: true }]])
+      expect(signal.removeEventListener).toHaveBeenCalledExactlyOnceWith('abort', added[0]?.[1])
+      bound.dispose?.()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  class SignerError extends Error {}
+
+  test.each<{ name: string; failure: unknown }>([
+    {
+      name: 'a non-Error carrying the spend control message',
+      failure: {
+        constructor: Error,
+        message: 'All payment requirements were rejected by spendControls',
+      },
+    },
+    {
+      name: 'an Error subclass with the spend control message',
+      failure: new SignerError('All payment requirements were rejected by spendControls'),
+    },
+    {
+      name: 'an Error whose message only contains the spend control message',
+      failure: new Error('Signer: All payment requirements were filtered out by policies'),
+    },
+    { name: 'null', failure: null },
+  ])('passes through $name thrown by the signer unchanged', async ({ failure }) => {
+    const sign = vi.fn<SchemeNetworkClient['createPaymentPayload']>().mockRejectedValue(failure)
+    const { client } = signingClient(exactScheme(sign))
+    const bound = fromX402(client, { fetch: paywall() }).bind({ beforePayment: free })
+
+    await expect(bound.fetch('https://api.example.com', undefined, context('signer'))).rejects.toBe(
+      failure,
+    )
+    expect(sign).toHaveBeenCalledOnce()
     bound.dispose?.()
   })
 })

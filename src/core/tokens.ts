@@ -22,7 +22,7 @@ export function tokenMetadata(
     if (!isText(network)) throw new InvalidConfigurationError('Token network is required')
     if (!isText(asset)) throw new InvalidConfigurationError('Token asset is required')
     if (!isText(currency)) throw new InvalidConfigurationError('Token currency is required')
-    if (typeof decimals !== 'number' || !isTokenDecimals(decimals))
+    if (!isTokenDecimals(decimals))
       throw new InvalidConfigurationError('Token decimals must be an integer from 0 to 255')
     const key = assetKey({ network, asset })
     const existing = metadata.get(key)

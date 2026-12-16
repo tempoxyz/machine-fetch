@@ -104,5 +104,6 @@ function noDepositPossible(
   const deadlineAt =
     (viem.useDepositAddress ? undefined : orderDeadlineOf(operation.quote.data)) ??
     (client && isTempo(client) ? operation.quote.expiresAt : undefined)
+  // Stryker disable next-line ConditionalExpression: without a deadline the sum is NaN, so the comparison is false either way
   return deadlineAt !== undefined && Date.now() > deadlineAt + noDepositGraceMs
 }

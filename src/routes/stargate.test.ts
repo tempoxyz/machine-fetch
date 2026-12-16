@@ -1048,6 +1048,7 @@ describe('submit', () => {
     ['a zero fee', (data) => ({ ...data, amountLD: 11_001n, nativeFee: 0n })],
     ['a debit other than the maximum input', (data) => ({ ...data, nativeFee: 999n })],
     ['a validity other than the expiry', (data) => ({ ...data, validBefore: now + 24 })],
+    ['a validity that is not a number', (data) => ({ ...data, validBefore: String(now + 25) })],
   ])('refuses quote data with %s', async (_name, change) => {
     const f = setup()
     const quote = await f.route.quote(request())

@@ -614,6 +614,11 @@ describe('spend limit', () => {
         ),
       36_014n,
     ],
+    [
+      'an approval without transaction data and a deposit',
+      (request) => edit(relayQuote(request), ['steps', 0, 'items', 0, 'data'], undefined),
+      36_014n,
+    ],
   ])('counts every transaction of %s against the limit', async (_name, build, required) => {
     const request = relayRequest()
     const quote = build(request)
@@ -1231,6 +1236,14 @@ describe('step verification', () => {
       })
       await expect(route.quote(request)).resolves.toMatchObject({ maxAmountIn: 36_014n })
     })
+
+    test('accepts a refund minimum of several digits', async () => {
+      const { route, request } = setup({
+        quote: (request) =>
+          withRawOrderId(edit(relayQuote(request), [...refund, 0, 'minimumAmount'], '10')),
+      })
+      await expect(route.quote(request)).resolves.toMatchObject({ maxAmountIn: 36_014n })
+    })
   })
 
   test('refuses a destination refund to the recipient rather than the sender', async () => {
@@ -1755,6 +1768,16 @@ describe('status', () => {
       await expect(viemStatus({ ...viem, clients }, waiting, context)).resolves.toEqual({
         status: expected,
       })
+    },
+  )
+
+  test.each(['depositing', 'pending', 'submitted', 'delayed'])(
+    'keeps Relay %s pending for an order past its deadline and grace',
+    async (relay) => {
+      const { viem } = check({ status: relay })
+      const base = operation()
+      const late = { ...base, quote: { ...base.quote, data: orderData(now - 61) } }
+      await expect(viemStatus(viem, late, context)).resolves.toEqual({ status: 'pending' })
     },
   )
 

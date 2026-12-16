@@ -929,6 +929,20 @@ describe('explicit recovery', () => {
     },
   )
 
+  test('rejects the renamed recovery deadlineSeconds before reading the operation', async () => {
+    const f = setup()
+    const get = vi.spyOn(f.store, 'get')
+    await rejectsExactly(
+      crossChainFunder(f.options).recover('operation', {
+        deadlineSeconds: 20,
+      } as Parameters<ReturnType<typeof crossChainFunder>['recover']>[1]),
+      new InvalidConfigurationError(
+        'deadlineSeconds was renamed deadlineMs; pass the duration in milliseconds',
+      ),
+    )
+    expect(get).not.toHaveBeenCalled()
+  })
+
   test('retains estimated spend separately from provider-reported actual spend', async () => {
     const f = setup()
     await crossChainFunder(f.options).prepare(requirement, context())

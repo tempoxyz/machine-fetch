@@ -240,6 +240,7 @@ async function acquire(acquisition: Acquisition): Promise<PaymentPreparation> {
     })
   if (
     selected.route.executionMode === 'bounded' &&
+    // Stryker disable next-line ConditionalExpression: undefined > bigint is false, so the guard only documents intent
     amountIn !== undefined &&
     amountIn > selected.maxAmountIn
   )
@@ -309,15 +310,17 @@ async function selectCandidate(acquisition: Acquisition, amountOut: bigint): Pro
       // Within one currency, a route's own quote cannot raise the price above par plus slippage:
       // a quote above that bound is refused, and the on-chain maximum input is clamped to it, so
       // fees and price impact use up the slippage allowance rather than adding to it.
+      // Across currencies the bound is the quote plus slippage, which neither refuses nor clamps.
+      const slipped = addSlippage(quote.amountIn, slippageBps)
       const parityBound = isSameCurrency(tokenIn, resolved.token)
         ? addSlippage(atDecimals(amountOut, resolved.token, tokenIn), slippageBps)
-        : undefined
-      if (parityBound !== undefined && quote.amountIn > parityBound)
+        : slipped
+      if (quote.amountIn > parityBound)
         throw new FundingError(
           `EVM route ${route.name} quote exceeds the same-currency price bound`,
         )
-      const slipped = addSlippage(quote.amountIn, slippageBps)
-      const maxAmountIn = parityBound !== undefined && parityBound < slipped ? parityBound : slipped
+      // Stryker disable next-line EqualityOperator: at equality both branches yield the same amount
+      const maxAmountIn = parityBound < slipped ? parityBound : slipped
       if (limits) {
         const debit = { network: requirement.network, asset: tokenIn.address }
         const limit = limits.find((entry) => assetKey(entry) === assetKey(debit))?.amount ?? 0n
@@ -327,6 +330,7 @@ async function selectCandidate(acquisition: Acquisition, amountOut: bigint): Pro
       return maxAmountIn <= balance ? { route, tokenIn, quote, maxAmountIn } : undefined
     },
   )
+  // Stryker disable next-line CallExpression: acquire rechecks the signal before executing, and an abort already settled the caller; this only skips ranking
   context.signal.throwIfAborted()
   const preferred = isPreferred(currencyOf(resolved.token))
   // The first configured candidate wins ties.
@@ -503,11 +507,13 @@ async function withLock<value>(
   const abort = () => {
     if (!holding()) release()
   }
+  // Stryker disable next-line ObjectLiteral,BooleanLiteral: a signal aborts at most once, and a repeated release is a no-op
   signal.addEventListener('abort', abort, { once: true })
   try {
     await previous
     return await run()
   } finally {
+    // Stryker disable next-line CallExpression,StringLiteral: the linked signal never aborts after the work settles, and a left-behind listener would only repeat a no-op release
     signal.removeEventListener('abort', abort)
     release()
   }

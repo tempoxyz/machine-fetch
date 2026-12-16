@@ -150,8 +150,10 @@ describe('settleOperation', () => {
   test.each<{
     name: string
     executionMode?: 'bounded' | 'providerManaged'
+    operation?: CrossChainOperation
     amountIn: bigint
     overspent: boolean
+    settlement?: object
   }>([
     { name: 'a bounded spend above the maximum input', amountIn: 102n, overspent: true },
     {
@@ -167,25 +169,50 @@ describe('settleOperation', () => {
       amountIn: 102n,
       overspent: false,
     },
-  ])('checks $name', async ({ executionMode, amountIn, overspent }) => {
-    const { route, settle } = harness()
-    route.status.mockReturnValue({ ...completed, amountIn })
-    const work = settle({
-      operation: submitted,
-      route: { ...route, executionMode } as unknown as CrossChainRoute,
-    })
-    if (overspent)
-      await rejectsExactly(
-        work,
-        new FundingRecoveryError(id, {
-          reference: 'saved',
-          cause: new FundingError(
-            'Cross-chain route reported spending more than the quoted maximum input',
-          ),
-        }),
-      )
-    else await expect(work).resolves.toStrictEqual({ reference: 'saved', amountIn })
-  })
+    {
+      // A number compares numerically with a bigint, so only its type keeps it from counting.
+      name: 'a non-bigint spend above the maximum input',
+      amountIn: 102 as unknown as bigint,
+      overspent: false,
+      settlement: { reference: 'saved' },
+    },
+    {
+      name: 'a bounded spend above a non-bigint maximum input',
+      operation: {
+        ...submitted,
+        quote: { ...submitted.quote, maxAmountIn: 101 as unknown as bigint },
+      },
+      amountIn: 102n,
+      overspent: false,
+    },
+  ])(
+    'checks $name',
+    async ({
+      executionMode,
+      operation = submitted,
+      amountIn,
+      overspent,
+      settlement = { reference: 'saved', amountIn },
+    }) => {
+      const { route, settle } = harness()
+      route.status.mockReturnValue({ ...completed, amountIn })
+      const work = settle({
+        operation,
+        route: { ...route, executionMode } as unknown as CrossChainRoute,
+      })
+      if (overspent)
+        await rejectsExactly(
+          work,
+          new FundingRecoveryError(id, {
+            reference: 'saved',
+            cause: new FundingError(
+              'Cross-chain route reported spending more than the quoted maximum input',
+            ),
+          }),
+        )
+      else await expect(work).resolves.toStrictEqual(settlement)
+    },
+  )
 
   test('submits the claimed quote with the live signal and saves the reference first', async () => {
     const { route, store, settle } = harness()
@@ -302,6 +329,18 @@ describe('settleOperation', () => {
       expect(onSubmit).not.toHaveBeenCalled()
     },
   )
+
+  test('releases a claim whose quote expires at the moment of submission', async () => {
+    const { route, store, settle } = harness()
+    const now = vi.spyOn(Date, 'now').mockReturnValue(storedOperation.quote.expiresAt)
+    try {
+      await rejectsExactly(settle({ submit: true }), expiredBeforeSubmission)
+    } finally {
+      now.mockRestore()
+    }
+    expect(store.release).toHaveBeenCalledWith(id)
+    expect(route.submit).not.toHaveBeenCalled()
+  })
 
   test.each(unsubmittable)(
     'keeps $name for reconciliation when the store cannot release it',

@@ -57,12 +57,11 @@ export function createBudget<const total extends BudgetTotal>(
   let spent = 0n
   let reserved = 0n
   const rescale = (decimals: number) => {
-    if (decimals <= scale) return
-    const factor = 10n ** BigInt(decimals - scale)
+    const factor = 10n ** BigInt(Math.max(decimals - scale, 0))
     limit *= factor
     spent *= factor
     reserved *= factor
-    scale = decimals
+    scale = Math.max(scale, decimals)
   }
   const units = (amount: bigint, decimals: number) => amount * 10n ** BigInt(scale - decimals)
   const amount = (value: bigint): BudgetTotal =>

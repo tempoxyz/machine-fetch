@@ -56,9 +56,8 @@ export type FileStoreOptions = Readonly<{
 type Snapshot = Readonly<{
   /** First generation that no prune removed; prune markers lead past the rest. */
   start: number
-  /** The newest generation since `start`, when one exists. */
-  generation: number | undefined
-  record: string | undefined
+  /** The newest generation since `start` and its record, when one exists. */
+  newest: Readonly<{ generation: number; record: string }> | undefined
   reference: string | undefined
   /** A completion time, or the release marker once a release settled against completion. */
   completed: string | undefined
@@ -146,32 +145,32 @@ export function fileStore(options: FileStoreOptions): CrossChainOperationStore {
   const latest = async (digest: string): Promise<Snapshot> => {
     for (;;) {
       const start = await startOf(digest)
-      let generation: number | undefined
-      let record: string | undefined
-      for (let next = start; ; next++) {
-        const found = await read(path(digest, next, 'json'))
-        if (found === undefined) break
-        generation = next
-        record = found
+      let newest: Snapshot['newest']
+      for (let generation = start; ; generation++) {
+        const record = await read(path(digest, generation, 'json'))
+        if (record === undefined) break
+        newest = { generation, record }
       }
-      const reference =
-        generation === undefined ? undefined : await read(path(digest, generation, 'reference'))
-      let completed =
-        generation === undefined ? undefined : await read(path(digest, generation, 'completed'))
-      // Finishes a release that 0.4 or an interrupted worker left, so no completion can follow it.
-      // A prune deleting this generation can make it land among pruned files, never read again.
-      if (generation !== undefined && reference === releasedReference && completed === undefined)
-        completed = await settleCompletion(digest, generation, releasedReference)
+      let reference: string | undefined
+      let completed: string | undefined
+      if (newest !== undefined) {
+        reference = await read(path(digest, newest.generation, 'reference'))
+        completed = await read(path(digest, newest.generation, 'completed'))
+        // Finishes a release that 0.4 or an interrupted worker left, so no completion can follow it.
+        // A prune deleting this generation can make it land among pruned files, never read again.
+        if (reference === releasedReference && completed === undefined)
+          completed = await settleCompletion(digest, newest.generation, releasedReference)
+      }
       // Markers are never removed, so no marker now means no deletion overlapped these reads.
       if (await moved(digest, start)) continue
-      return { start, generation, record, reference, completed }
+      return { start, newest, reference, completed }
     }
   }
   /** The newest generation's operation, unless it was released; `id` is validated against it. */
   const live = async (digest: string, id?: string) => {
-    const current = await latest(digest)
-    const { start, generation, record, reference, completed } = current
-    if (generation === undefined || record === undefined) return undefined
+    const { start, newest, reference, completed } = await latest(digest)
+    if (newest === undefined) return undefined
+    const { generation, record } = newest
     if (completed === releasedReference) {
       // Only a release that won the reference file settles in the completion file.
       if (reference !== releasedReference) throw new OperationStoreError('Invalid operation record')
@@ -237,6 +236,7 @@ export function fileStore(options: FileStoreOptions): CrossChainOperationStore {
   }
   const complete = async (id: string): Promise<void> => {
     const { start, generation, operation } = await known(id)
+    // Stryker disable next-line CallExpression: known already rejects an unknown operation
     checkComplete(operation)
     if (operation.completedAt !== undefined) return
     // The first completion wins, as a concurrent one recorded nearly the same time, unless a
@@ -269,10 +269,9 @@ export function fileStore(options: FileStoreOptions): CrossChainOperationStore {
         for (;;) {
           const current = await latest(digest)
           // A release counts once it settled against completion, which every read finishes.
-          if (current.generation !== undefined && current.completed !== releasedReference)
-            return false
+          if (current.newest !== undefined && current.completed !== releasedReference) return false
           const generation =
-            current.generation === undefined ? current.start : current.generation + 1
+            current.newest === undefined ? current.start : current.newest.generation + 1
           if (generation - current.start >= maxGenerations)
             throw new OperationStoreError('Operation ID has reached its generation limit')
           const published = await publish(root, path(digest, generation, 'json'), record)
@@ -309,7 +308,7 @@ export function fileStore(options: FileStoreOptions): CrossChainOperationStore {
         try {
           await sweep(digest)
           current = await live(digest)
-        } catch {
+        } /* Stryker disable next-line BlockStatement: without continue, current stays undefined and the next line skips the ID the same way */ catch {
           // Unreadable records are left for list to report; prune never deletes what it cannot read.
           continue
         }
