@@ -82,7 +82,7 @@ new export.
 
 - Add table-driven tests or fixtures for behavior changes.
 - `pnpm test` enforces 100% coverage of `src/`. `pnpm test:mutation` runs Stryker over `src/`; it is
-  too slow for pull requests, so the daily Mutation workflow runs it on `main` and tracks surviving
+  too slow for pull requests, so the weekly Mutation workflow runs it on `main` and tracks surviving
   mutants in one "Surviving mutants on main" issue. Run it locally (`--mutate <glob>` narrows it) when
   changing payment, policy, or funding logic. Kill new survivors with tests; mark a mutant
   equivalent inline (`// Stryker disable next-line <Mutator>: <reason>`) only when no test can

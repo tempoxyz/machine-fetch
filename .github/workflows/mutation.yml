@@ -1,10 +1,10 @@
 name: Mutation
 
-# Mutation testing is too slow for every pull request. It runs daily on main and tracks surviving
+# Mutation testing is too slow for every pull request. It runs weekly on main and tracks surviving
 # mutants in one open issue, which closes when a later run is clean.
 on:
   schedule:
-    - cron: "0 7 * * *"
+    - cron: "0 7 * * 1"
   workflow_dispatch:
 
 permissions: {}
